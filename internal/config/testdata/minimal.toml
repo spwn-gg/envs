@@ -1,0 +1,11 @@
+version = 1
+
+[ports.web]
+env = "PORT"
+
+[[hooks.create]]
+run = "npm ci"
+
+[services.web]
+run = "npm run dev"
+ready = { http = "/" }

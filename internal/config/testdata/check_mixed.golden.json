@@ -1,0 +1,29 @@
+{
+  "ok": false,
+  "diagnostics": [
+    {
+      "severity": "warning",
+      "key": "services.legacy",
+      "message": "services.legacy = false only makes sense in a profile or spwn.local.toml; the service is disabled",
+      "file": "../config/testdata/check_mixed.toml",
+      "line": 4,
+      "column": 1
+    },
+    {
+      "severity": "error",
+      "key": "services.api.run",
+      "message": "unknown template name \"ports.api\"",
+      "file": "../config/testdata/check_mixed.toml",
+      "line": 7,
+      "column": 21
+    },
+    {
+      "severity": "error",
+      "key": "services.api.stage",
+      "message": "must be one of \"infra\", \"app\"; got \"infr\" (did you mean \"infra\"?)",
+      "file": "../config/testdata/check_mixed.toml",
+      "line": 8,
+      "column": 1
+    }
+  ]
+}

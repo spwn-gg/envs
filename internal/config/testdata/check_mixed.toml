@@ -1,0 +1,8 @@
+version = 1
+
+[services]
+legacy = false
+
+[services.api]
+run = "serve --port {{ ports.api }}"
+stage = "infr"

@@ -40,8 +40,14 @@ func TestHelpListsAllVerbs(t *testing.T) {
 	}
 }
 
+// implemented lists verbs that have behavior and are tested in their own files.
+var implemented = map[string]bool{"check": true}
+
 func TestVerbsReturnNotImplemented(t *testing.T) {
 	for _, v := range verbs {
+		if implemented[v] {
+			continue
+		}
 		t.Run(v, func(t *testing.T) {
 			code, stdout, stderr := run(t, strings.Fields(v)...)
 			if code != ExitNotImplemented {
