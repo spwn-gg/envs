@@ -1,10 +1,10 @@
 // Package data materializes, forks and resets the [data.*] entries of an env
 // (R5, R6, R7).
 //
-// Responsibility: place each entry under the env's data root, build one
-// quiesce Plan per fork so the parent is interrupted once for all entries,
-// clone entries through a fs.Backend or the pg template strategy, and manage
-// golden snapshots named <name>@<hash> with input hashing and retention.
+// Responsibility: the snapshot store (golden <name>@<hash>, saves <name>@<n>,
+// fork points fork@<id>), golden-snapshot content hashing, build locks,
+// crash-safe publishing and retention. The engine materializes, forks and
+// resets entries with these and a data/fs backend.
 //
 // Invariants:
 //   - One plan per fork: on an atomic backend nothing stops; on a per-file
@@ -17,6 +17,6 @@
 //   - Data roots live on one filesystem; materializing across volumes is
 //     refused.
 //
-// It must never signal services directly (it asks a Quiescer), write the
-// registry, or delete a data root that a record still references.
+// It must never signal services, write the registry, or delete a snapshot
+// that a live env uses as its base.
 package data

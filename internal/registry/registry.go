@@ -58,6 +58,15 @@ type ServiceRecord struct {
 	Ready bool `json:"ready,omitempty"`
 }
 
+// DataRecord is where one data entry of an env lives.
+type DataRecord struct {
+	Path string `json:"path"`
+	// Backend is the data/fs kind that copies it.
+	Backend string `json:"backend"`
+	// Shared is set when the path belongs to the parent (fork = "shared"); the child never destroys it.
+	Shared bool `json:"shared,omitempty"`
+}
+
 // Process identifies a spwn process that owns an env, such as a foreground
 // `spwn up`, by pid and start time.
 type Process struct {
@@ -67,19 +76,34 @@ type Process struct {
 
 // Env is one environment record.
 type Env struct {
-	ID           string                   `json:"id"`
-	Slug         string                   `json:"slug"`
-	Project      string                   `json:"project"`
-	Worktree     string                   `json:"worktree"`
-	Parent       string                   `json:"parent,omitempty"`
-	Children     []string                 `json:"children,omitempty"`
-	State        State                    `json:"state"`
-	PortBase     int                      `json:"port_base"`
-	PortCount    int                      `json:"port_count"`
-	Ports        map[string]int           `json:"ports"`
-	DataRoot     string                   `json:"data_root"`
-	BaseSnapshot string                   `json:"base_snapshot,omitempty"`
-	Services     map[string]ServiceRecord `json:"services"`
+	ID        string         `json:"id"`
+	Slug      string         `json:"slug"`
+	Project   string         `json:"project"`
+	Worktree  string         `json:"worktree"`
+	Parent    string         `json:"parent,omitempty"`
+	Children  []string       `json:"children,omitempty"`
+	State     State          `json:"state"`
+	PortBase  int            `json:"port_base"`
+	PortCount int            `json:"port_count"`
+	Ports     map[string]int `json:"ports"`
+	// DataRoot is the env's data root (PRD 003 FR-1).
+	DataRoot string `json:"data_root"`
+	// Data records where each data entry lives and how it is copied.
+	Data map[string]DataRecord `json:"data,omitempty"`
+	// Bases names, per data entry, the snapshot it started from and resets to: a golden snapshot id, a fork point
+	// "fork@<id>", or "empty" (PRD 004 FR-8, FR-12).
+	Bases    map[string]string        `json:"bases,omitempty"`
+	Services map[string]ServiceRecord `json:"services"`
+	// StateDir is the env's state directory: <worktree>/.spwn, or <worktree>/.spwn/forks/<slug> for a
+	// shared-worktree child (PRD 005 FR-7).
+	StateDir string `json:"state_dir"`
+	// Label is a fork's --name.
+	Label string `json:"label,omitempty"`
+	// ForkMode is how a child's worktree was forked: "clone" or "shared"; empty for envs made by up.
+	ForkMode string `json:"fork_mode,omitempty"`
+	// Branch and BranchBase are a clone-mode child's branch and the commit it started at (PRD 005 FR-13).
+	Branch     string `json:"branch,omitempty"`
+	BranchBase string `json:"branch_base,omitempty"`
 	// Owner is the process supervising the env's services, when one is.
 	Owner *Process `json:"owner,omitempty"`
 	// Failure describes why the env is failed or degraded.

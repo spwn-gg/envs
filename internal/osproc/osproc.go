@@ -152,8 +152,15 @@ func lookPath(name string, env []string) (string, error) {
 
 // procInfo is what the OS reports about a pid.
 type procInfo struct {
-	start  time.Time
-	zombie bool
+	start   time.Time
+	zombie  bool
+	stopped bool
+}
+
+// Stopped reports whether pid exists and is stopped (SIGSTOP), as a frozen service is during a fork.
+func Stopped(pid int) bool {
+	info, err := infoOf(pid)
+	return err == nil && info.stopped
 }
 
 // StartTimeOf returns when pid started, as the kernel reports it.

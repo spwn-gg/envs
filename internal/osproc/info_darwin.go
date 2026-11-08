@@ -9,8 +9,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// sZomb is the kernel's SZOMB process state.
-const sZomb = 5
+// Kernel process states (sys/proc.h).
+const (
+	sStop = 4
+	sZomb = 5
+)
 
 func infoOf(pid int) (procInfo, error) {
 	kp, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
@@ -22,7 +25,8 @@ func infoOf(pid int) (procInfo, error) {
 	}
 	tv := kp.Proc.P_starttime
 	return procInfo{
-		start:  time.Unix(int64(tv.Sec), int64(tv.Usec)*1000),
-		zombie: kp.Proc.P_stat == sZomb,
+		start:   time.Unix(int64(tv.Sec), int64(tv.Usec)*1000),
+		zombie:  kp.Proc.P_stat == sZomb,
+		stopped: kp.Proc.P_stat == sStop,
 	}, nil
 }

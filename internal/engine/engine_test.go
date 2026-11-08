@@ -57,6 +57,18 @@ func runHelper(mode string) {
 	case "sleep":
 		fmt.Println("sleeping")
 		time.Sleep(time.Hour)
+	case "writer":
+		// Writes an increasing counter to each file in HELPER_FILES, in order, every 2ms; each write is atomic.
+		files := strings.Split(os.Getenv("HELPER_FILES"), ",")
+		fmt.Println("writing")
+		for n := 1; ; n++ {
+			for _, f := range files {
+				tmp := f + ".tmp"
+				_ = os.WriteFile(tmp, []byte(strconv.Itoa(n)), 0o644)
+				_ = os.Rename(tmp, f)
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
 	}
 	os.Exit(0)
 }
@@ -73,6 +85,7 @@ func newTestEngine(t *testing.T, stateDir string) *Engine {
 		Store:     registry.Open(stateDir),
 		PortRange: ports.Range{Low: 46000, High: 46999},
 		Self:      self,
+		DataRoot:  filepath.Join(stateDir, "data"),
 	})
 }
 
@@ -515,8 +528,11 @@ func TestUnsupportedRefusedBeforeAllocation(t *testing.T) {
 		"compose": {"R4", func(s *config.Spec) {
 			s.Services["pg"] = &config.Service{Name: "pg", Driver: config.DriverCompose}
 		}},
-		"data": {"R5", func(s *config.Spec) {
-			s.Data["pgdata"] = &config.Data{Name: "pgdata", Kind: config.DataDir}
+		"pg-database": {"milestone 4", func(s *config.Spec) {
+			s.Data["appdb"] = &config.Data{Name: "appdb", Kind: config.DataPGDatabase, Service: "pg"}
+		}},
+		"sqlite": {"R18", func(s *config.Spec) {
+			s.Data["cache"] = &config.Data{Name: "cache", Kind: config.DataSQLite}
 		}},
 		"hook in": {"R16", func(s *config.Spec) { addHook(s, config.HookCreate, "x", "true").In = "pg" }},
 		"secrets": {"R20", func(s *config.Spec) {

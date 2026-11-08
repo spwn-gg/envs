@@ -72,5 +72,5 @@ func infoOf(pid int) (procInfo, error) {
 		return procInfo{}, err
 	}
 	start := bt.Add(time.Duration(ticks) * time.Second / clockTicks)
-	return procInfo{start: start, zombie: f[0] == "Z" || f[0] == "X"}, nil
+	return procInfo{start: start, zombie: f[0] == "Z" || f[0] == "X", stopped: f[0] == "T" || f[0] == "t"}, nil
 }

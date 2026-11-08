@@ -50,6 +50,11 @@ type Hook struct {
 	// Secrets records that the engine injected secrets into Env; hooks never
 	// log Env, so it changes nothing here beyond documentation.
 	Secrets bool
+	// HashKey, when set, stands in for Run in the inputs hash. The engine
+	// passes the command as written in spwn.toml, so a hash recorded in one
+	// env (whose rendered command names its own paths) still matches in a
+	// clone of its data.
+	HashKey string
 }
 
 // Options carries what every hook in a run shares.
@@ -137,7 +142,11 @@ func runOne(ctx context.Context, h Hook, opts Options) (Result, error) {
 	var hashPath, hash string
 	if len(h.Inputs) > 0 && opts.HashDir != "" {
 		var err error
-		hash, err = InputsHash(opts.Worktree, h.Inputs, h.Run)
+		key := h.Run
+		if h.HashKey != "" {
+			key = h.HashKey
+		}
+		hash, err = InputsHash(opts.Worktree, h.Inputs, key)
 		if err != nil {
 			return res, fmt.Errorf("hashing inputs of hook %q: %w", h.Name, err)
 		}

@@ -1,0 +1,473 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	iofs "io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/spwn-gg/envs/internal/config"
+	"github.com/spwn-gg/envs/internal/data"
+	"github.com/spwn-gg/envs/internal/data/fs"
+	"github.com/spwn-gg/envs/internal/data/pg"
+	"github.com/spwn-gg/envs/internal/osproc"
+	"github.com/spwn-gg/envs/internal/registry"
+	"github.com/spwn-gg/envs/internal/template"
+)
+
+// backend returns the copy backend for dir, creating dir first.
+func (e *Engine) backend(ctx context.Context, dir string) (fs.Backend, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	return e.deps.Detect(ctx, dir)
+}
+
+// store is the project's snapshot store.
+func (e *Engine) store(project string) data.Store {
+	return data.Store{Root: filepath.Join(e.deps.DataRoot, "snapshots"), Project: project}
+}
+
+// isDefaultPath reports whether an entry uses the spec's default path, which spwn places in the env's data root
+// (PRD 003 decision).
+func isDefaultPath(d *config.Data) bool {
+	return d.Path == "" || d.Path == "{{ state.dir }}/data/"+d.Name
+}
+
+// planData decides where each data entry of the env lives, without creating anything (PRD 003 FR-1, FR-4).
+func (s *Session) planData(ctx context.Context) error {
+	if len(s.spec.Data) == 0 {
+		return nil
+	}
+	if s.e.deps.DataRoot == "" || s.env.DataRoot == "" {
+		return errors.New("data entries need a data_root; none is configured")
+	}
+	be, err := s.e.backend(ctx, s.e.deps.DataRoot)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.env.Data == nil {
+		s.env.Data = map[string]registry.DataRecord{}
+	}
+	pre := map[string]string{
+		"state.dir": stateDirOf(s.env), "worktree.path": s.env.Worktree, "env.id": s.env.ID, "env.slug": s.env.Slug,
+		"env.parent": s.env.Parent, "name": s.spec.Name,
+	}
+	for _, name := range sortedKeys(s.spec.Data) {
+		if _, ok := s.env.Data[name]; ok {
+			continue
+		}
+		d := s.spec.Data[name]
+		rec := registry.DataRecord{Path: filepath.Join(s.env.DataRoot, name), Backend: string(be.Kind())}
+		if !isDefaultPath(d) {
+			p, err := template.Render(d.Path, pre)
+			if err != nil {
+				return fmt.Errorf("data.%s.path: %w", name, err)
+			}
+			if !filepath.IsAbs(p) {
+				p = filepath.Join(s.env.Worktree, p)
+			}
+			rec.Path = p
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				return fmt.Errorf("data.%s.path: %w", name, err)
+			}
+			if same, err := fs.SameFilesystem(filepath.Dir(p), s.e.deps.DataRoot); err == nil && !same {
+				logf(s.log, "warning: data.%s.path %s is on another filesystem than %s; it can only be copied, not cloned",
+					name, p, s.e.deps.DataRoot)
+				rec.Backend = string(fs.KindCopy)
+			}
+		}
+		s.env.Data[name] = rec
+	}
+	return nil
+}
+
+// materialize creates every data entry that does not exist yet: empty, or cloned from its golden snapshot. When
+// every entry comes from one snapshot, the whole snapshot root is cloned at once, which also brings its provision
+// hashes along (PRD 003 FR-3, PRD 004 FR-3).
+func (s *Session) materialize(ctx context.Context, caller Caller) error {
+	if len(s.spec.Data) == 0 {
+		return nil
+	}
+	step := func(err error) error { return &StepError{Step: "data", Err: err} }
+	be, err := s.e.backend(ctx, s.e.deps.DataRoot)
+	if err != nil {
+		return step(err)
+	}
+	st := s.e.store(s.spec.Name)
+
+	// Resolve each missing entry's source snapshot first (this may build golden snapshots).
+	missing := map[string]string{} // entry -> snapshot id, or "empty"
+	for _, name := range sortedKeys(s.spec.Data) {
+		rec := s.env.Data[name]
+		if rec.Shared {
+			continue
+		}
+		if _, err := os.Lstat(rec.Path); err == nil {
+			continue
+		}
+		src := "empty"
+		if snap := s.spec.Data[name].SourceSnapshot(); snap != "" {
+			id, err := s.e.ensureGolden(ctx, s.spec, snap, caller, s.log)
+			if err != nil {
+				return err
+			}
+			src = id
+		}
+		missing[name] = src
+	}
+	if len(missing) == 0 {
+		return s.linkData()
+	}
+
+	rootExists := exists(s.env.DataRoot)
+	whole := ""
+	if !rootExists && len(missing) == len(s.spec.Data) {
+		// Clone the snapshot root whole when every entry comes from the same snapshot and lives in the root.
+		for name, src := range missing {
+			if src == "empty" || s.env.Data[name].Path != filepath.Join(s.env.DataRoot, name) || (whole != "" && whole != src) {
+				whole = "-"
+				break
+			}
+			whole = src
+		}
+	}
+	bases := map[string]string{}
+	if whole != "" && whole != "-" {
+		if err := os.MkdirAll(filepath.Dir(s.env.DataRoot), 0o755); err != nil {
+			return step(err)
+		}
+		if err := be.Clone(ctx, st.Path(whole), s.env.DataRoot); err != nil {
+			return step(fmt.Errorf("cloning snapshot %s: %w", whole, err))
+		}
+		_ = os.Remove(filepath.Join(s.env.DataRoot, "snapshot.json"))
+		for name := range missing {
+			bases[name] = whole
+		}
+		logf(s.log, "data     %s from %s (%s)", strings.Join(sortedKeys(missing), ", "), whole, be.Kind())
+	} else {
+		if err := be.CreateRoot(ctx, s.env.DataRoot); err != nil {
+			return step(err)
+		}
+		for _, name := range sortedKeys(missing) {
+			rec, src := s.env.Data[name], missing[name]
+			bases[name] = src
+			if src == "empty" {
+				if err := os.MkdirAll(rec.Path, 0o755); err != nil {
+					return step(err)
+				}
+				logf(s.log, "data     %s empty", name)
+				continue
+			}
+			ebe, err := entryBackend(be, rec)
+			if err != nil {
+				return step(err)
+			}
+			if err := ebe.Clone(ctx, filepath.Join(st.Path(src), name), rec.Path); err != nil {
+				return step(fmt.Errorf("cloning %s from %s: %w", name, src, err))
+			}
+			logf(s.log, "data     %s from %s (%s)", name, src, ebe.Kind())
+		}
+		// Provision hashes come along only when every entry was restored from one snapshot.
+		if !rootExists {
+			if only := single(missing); only != "" && only != "empty" {
+				if err := copyHooksDir(ctx, filepath.Join(st.Path(only), data.HooksDir), filepath.Join(s.env.DataRoot, data.HooksDir)); err != nil {
+					return step(err)
+				}
+			}
+		}
+	}
+	s.mu.Lock()
+	if s.env.Bases == nil {
+		s.env.Bases = map[string]string{}
+	}
+	for k, v := range bases {
+		s.env.Bases[k] = v
+	}
+	s.mu.Unlock()
+	if err := s.persist(ctx, false); err != nil {
+		return step(err)
+	}
+	return s.linkData()
+}
+
+// linkData points <state dir>/data/<name> at each entry's real path, so the spec's documented location works.
+func (s *Session) linkData() error {
+	if len(s.spec.Data) == 0 {
+		return nil
+	}
+	dir := filepath.Join(stateDirOf(s.env), "data")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for name, rec := range s.env.Data {
+		link := filepath.Join(dir, name)
+		if cur, err := os.Readlink(link); err == nil && cur == rec.Path {
+			continue
+		}
+		_ = os.Remove(link)
+		if err := os.Symlink(rec.Path, link); err != nil {
+			return &StepError{Step: "data", Err: err}
+		}
+	}
+	return nil
+}
+
+func entryBackend(root fs.Backend, rec registry.DataRecord) (fs.Backend, error) {
+	if rec.Backend == "" || rec.Backend == string(root.Kind()) {
+		return root, nil
+	}
+	return fs.ForKind(fs.Kind(rec.Backend))
+}
+
+func single(m map[string]string) string {
+	only := ""
+	for _, v := range m {
+		if only != "" && only != v {
+			return ""
+		}
+		only = v
+	}
+	return only
+}
+
+func exists(p string) bool {
+	_, err := os.Lstat(p)
+	return err == nil
+}
+
+// copyHooksDir replaces dst with a plain copy of src (a handful of small hash files). A missing src empties dst.
+func copyHooksDir(ctx context.Context, src, dst string) error {
+	cp := fs.NewCopy()
+	if err := cp.Destroy(ctx, dst); err != nil {
+		return err
+	}
+	if !exists(src) {
+		return nil
+	}
+	return cp.Clone(ctx, src, dst)
+}
+
+// captureSpec describes copying some of an env's data entries into dstRoot, with or without pausing their owners.
+type captureSpec struct {
+	spec *config.Spec
+	env  *registry.Env
+	// urls are the env's rendered data urls, for Postgres checkpoints.
+	urls map[string]string
+	// entries to copy into dstRoot/<name>.
+	entries []string
+	dstRoot string
+	// dstIsRoot makes dstRoot a backend root (a child env's data root); otherwise a plain directory (a snapshot).
+	dstIsRoot bool
+	// pause freezes the owning services while copying (they are running); false for an env that is not running.
+	pause  bool
+	caller Caller
+	log    io.Writer
+}
+
+// testHookFrozen, when set by tests, runs after every owner is frozen and before anything is copied.
+var testHookFrozen func(pgids []int)
+
+// capture copies entries with one interruption of their owners at most (PRD 005 FR-4) and returns how long they were
+// paused. Owners are always resumed, whatever happens.
+func (e *Engine) capture(ctx context.Context, c captureSpec) (paused time.Duration, err error) {
+	if len(c.entries) == 0 {
+		return 0, nil
+	}
+	be, err := e.backend(ctx, e.deps.DataRoot)
+	if err != nil {
+		return 0, err
+	}
+	if c.pause {
+		e.checkpoint(ctx, c)
+	}
+	// Atomic: every entry lives in the env root on ZFS/btrfs, so one clone of the root is a consistent copy.
+	allInRoot := true
+	for _, n := range c.entries {
+		if c.env.Data[n].Path != filepath.Join(c.env.DataRoot, n) {
+			allInRoot = false
+		}
+	}
+	if be.Atomic() && allInRoot {
+		if err := be.Clone(ctx, c.env.DataRoot, c.dstRoot); err != nil {
+			return 0, err
+		}
+		return 0, pruneRoot(c.dstRoot, c.entries)
+	}
+
+	if c.dstIsRoot {
+		err = be.CreateRoot(ctx, c.dstRoot)
+	} else {
+		err = os.MkdirAll(c.dstRoot, 0o755)
+	}
+	if err != nil {
+		return 0, err
+	}
+	var pgids []int
+	if c.pause {
+		pgids = e.owners(c)
+	}
+	start := time.Now()
+	var frozen []int
+	defer func() {
+		// Resume first, always (PRD 005 FR-11, NFR-2); a panic still resumes and then propagates.
+		for _, g := range frozen {
+			_ = osproc.Thaw(context.Background(), g)
+		}
+		if len(frozen) > 0 {
+			paused = time.Since(start)
+		}
+	}()
+	for _, g := range pgids {
+		if err := osproc.Freeze(ctx, g); err != nil {
+			return 0, fmt.Errorf("pausing process group %d: %w", g, err)
+		}
+		frozen = append(frozen, g)
+	}
+	if len(frozen) > 0 {
+		syscall.Sync()
+		if testHookFrozen != nil {
+			testHookFrozen(frozen)
+		}
+	}
+	for _, n := range c.entries {
+		rec := c.env.Data[n]
+		ebe, err := entryBackend(be, rec)
+		if err != nil {
+			return 0, err
+		}
+		dst := filepath.Join(c.dstRoot, n)
+		if !ebe.Atomic() {
+			// Per-file backends copy across filesystems only by copying.
+			if same, _ := fs.SameFilesystem(filepath.Dir(rec.Path), c.dstRoot); !same {
+				ebe = fs.NewCopy()
+			}
+		}
+		if err := ebe.Clone(ctx, rec.Path, dst); err != nil {
+			return 0, fmt.Errorf("copying %s: %w", n, err)
+		}
+	}
+	// Provision hashes describe the data, so they are copied with it.
+	if err := copyHooksDir(ctx, filepath.Join(c.env.DataRoot, data.HooksDir), filepath.Join(c.dstRoot, data.HooksDir)); err != nil {
+		return 0, err
+	}
+	return 0, nil
+}
+
+// pruneRoot removes everything in a cloned root except the given entries and the hooks directory.
+func pruneRoot(root string, keep []string) error {
+	ents, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	k := map[string]bool{data.HooksDir: true}
+	for _, n := range keep {
+		k[n] = true
+	}
+	for _, de := range ents {
+		if !k[de.Name()] {
+			if err := fs.NewCopy().Destroy(context.Background(), filepath.Join(root, de.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// owners returns the live process groups of the services owning the captured entries, skipping quiesce = "none".
+func (e *Engine) owners(c captureSpec) []int {
+	seen := map[int]bool{}
+	var out []int
+	for _, n := range c.entries {
+		d := c.spec.Data[n]
+		if d == nil || d.Quiesce == "none" || d.Service == "" {
+			continue
+		}
+		rec, ok := c.env.Services[d.Service]
+		if !ok || rec.PGID == 0 || seen[rec.PGID] {
+			continue
+		}
+		if alive, _ := osproc.Alive(context.Background(), osproc.Identity{PID: rec.PID, StartTime: rec.StartTime}); !alive {
+			continue // not running (degraded): its data is copied as it is on disk
+		}
+		seen[rec.PGID] = true
+		out = append(out, rec.PGID)
+	}
+	return out
+}
+
+// checkpoint asks each Postgres cluster among the entries to CHECKPOINT; failures are warnings (PRD 005 FR-4).
+func (e *Engine) checkpoint(ctx context.Context, c captureSpec) {
+	for _, n := range c.entries {
+		rec := c.env.Data[n]
+		if !pg.IsCluster(rec.Path) {
+			continue
+		}
+		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err := pg.Checkpoint(cctx, pg.Conn{DSN: c.urls[n], Env: c.caller.Environ})
+		cancel()
+		if err != nil {
+			logf(c.log, "warning: CHECKPOINT for %s skipped (%v); the copy is still crash-consistent", n, err)
+		}
+	}
+}
+
+// destroyData removes an env's data: its data root, entries it placed elsewhere under spwn's directories, the
+// symlinks, and its fork point. Shared entries belong to the parent and are left alone (PRD 003 FR-9).
+func (e *Engine) destroyData(ctx context.Context, env *registry.Env, log io.Writer) error {
+	var errs []error
+	cp := fs.NewCopy()
+	for _, name := range sortedKeys(env.Data) {
+		rec := env.Data[name]
+		if rec.Shared || within(rec.Path, env.DataRoot) {
+			continue
+		}
+		if within(rec.Path, stateDirOf(env)) || (e.deps.DataRoot != "" && within(rec.Path, e.deps.DataRoot)) {
+			be, err := fs.ForKind(fs.Kind(rec.Backend))
+			if err != nil {
+				be = cp
+			}
+			if err := be.Destroy(ctx, rec.Path); err != nil {
+				errs = append(errs, fmt.Errorf("removing data.%s: %w", name, err))
+			}
+			continue
+		}
+		logf(log, "kept     data.%s at %s (outside spwn's directories)", name, rec.Path)
+	}
+	if env.DataRoot != "" && exists(env.DataRoot) {
+		be, err := e.deps.Detect(ctx, filepath.Dir(env.DataRoot))
+		if err != nil {
+			be = cp
+		}
+		if err := be.Destroy(ctx, env.DataRoot); err != nil {
+			errs = append(errs, fmt.Errorf("removing data root: %w", err))
+		}
+	}
+	_ = os.RemoveAll(filepath.Join(stateDirOf(env), "data"))
+	if e.deps.DataRoot != "" {
+		fp := e.store(env.Project).Path(data.KindFork + "@" + env.ID)
+		if exists(fp) {
+			if err := cp.Destroy(ctx, fp); err != nil && !errors.Is(err, iofs.ErrNotExist) {
+				errs = append(errs, fmt.Errorf("removing fork point: %w", err))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// within reports whether p is root or below it.
+func within(p, root string) bool {
+	if root == "" {
+		return false
+	}
+	rel, err := filepath.Rel(root, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
+}

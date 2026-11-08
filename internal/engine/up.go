@@ -38,7 +38,7 @@ type Session struct {
 	svcs    map[string]drivers.Service
 }
 
-// Env returns a copy of the env record.
+// Env returns a copy of the env record as this session knows it.
 func (s *Session) Env() registry.Env {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -48,7 +48,8 @@ func (s *Session) Env() registry.Env {
 // URLs returns the env's preview URLs by route.
 func (s *Session) URLs() map[string]string { return urls(s.spec, s.env, s.e) }
 
-// CheckSupported reports the first spec feature this build cannot run (PRD 002 FR-22), naming its requirement.
+// CheckSupported reports the first spec feature this build cannot run, naming the requirement or milestone that
+// adds it (PRD 002 FR-22).
 func CheckSupported(spec *config.Spec, profile string) error {
 	if profile != "" {
 		return fmt.Errorf("--profile: %w (arrives with R22)", ErrUnsupported)
@@ -61,8 +62,17 @@ func CheckSupported(spec *config.Spec, profile string) error {
 			return fmt.Errorf("services.%s: compose services %w (arrive with R4)", name, ErrUnsupported)
 		}
 	}
-	if len(spec.Data) > 0 {
-		return fmt.Errorf("data entries %w (arrive with R5)", ErrUnsupported)
+	for _, name := range sortedKeys(spec.Data) {
+		d := spec.Data[name]
+		switch d.Kind {
+		case config.DataPGDatabase:
+			return fmt.Errorf("data.%s: pg-database entries %w (arrive with milestone 4, R5)", name, ErrUnsupported)
+		case config.DataSQLite:
+			return fmt.Errorf("data.%s: sqlite entries %w (arrive with R18)", name, ErrUnsupported)
+		}
+		if d.Fork == "template" {
+			return fmt.Errorf("data.%s: fork = \"template\" %w (arrives with milestone 4)", name, ErrUnsupported)
+		}
 	}
 	for _, point := range config.HookPoints {
 		for _, h := range spec.Hooks[point] {
@@ -75,6 +85,13 @@ func CheckSupported(spec *config.Spec, profile string) error {
 		return fmt.Errorf("secrets provider %q %w (arrives with R20)", spec.Secrets.Provider, ErrUnsupported)
 	}
 	return nil
+}
+
+// lifecycle selects the optional steps of bringing an env up.
+type lifecycle struct {
+	skipCreate bool // a cloned worktree already has its dependencies (PRD 005 FR-9)
+	postFork   bool // post_fork hooks after data, before infra services (PRD 005 FR-3)
+	postReset  bool // post_reset hooks after services are ready (PRD 004 FR-10)
 }
 
 // Up creates or resumes the env for opts.Spec.Root and brings it to running. On failure the env is left failed with
@@ -91,19 +108,42 @@ func (e *Engine) Up(ctx context.Context, opts UpOptions) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Session{e: e, spec: spec, log: opts.Log, env: env, svcs: map[string]drivers.Service{}}
+	s := e.newSession(spec, env, opts.Log)
 	logf(s.log, "env %s (%s) ports %d-%d", env.ID, env.Slug, env.PortBase, env.PortBase+env.PortCount-1)
+	return s, s.run(ctx, opts.Caller, lifecycle{})
+}
 
-	if err := s.bringUp(ctx, opts.Caller); err != nil {
+func (e *Engine) newSession(spec *config.Spec, env *registry.Env, log io.Writer) *Session {
+	if env.Services == nil {
+		env.Services = map[string]registry.ServiceRecord{}
+	}
+	return &Session{e: e, spec: spec, log: log, env: env, svcs: map[string]drivers.Service{}}
+}
+
+// run brings the session's env up and records the outcome: running, failed, or stopped when interrupted.
+func (s *Session) run(ctx context.Context, caller Caller, lc lifecycle) error {
+	if err := s.bringUp(ctx, caller, lc); err != nil {
 		if ctx.Err() != nil {
 			// Interrupted (PRD 002 edge case): stop what started and leave the env stopped, not failed.
 			_ = s.Stop(context.Background())
-			return s, ctx.Err()
+			return ctx.Err()
 		}
 		s.fail(err)
-		return s, err
+		return err
 	}
-	return s, nil
+	return nil
+}
+
+// checkNotFrozen refuses to touch an env whose services were left stopped by an interrupted fork (PRD 005 NFR-2).
+func checkNotFrozen(env *registry.Env) error {
+	for _, name := range sortedKeys(env.Services) {
+		rec := env.Services[name]
+		if rec.PID > 0 && osproc.Stopped(rec.PID) {
+			return fmt.Errorf("service %s (pid %d) of env %s: %w by an interrupted fork; continue it with `kill -CONT -%d`",
+				name, rec.PID, env.Slug, ErrFrozen, rec.PGID)
+		}
+	}
+	return nil
 }
 
 // allocate finds or creates the env record for the worktree under the machine-wide lock and claims it for Self.
@@ -131,27 +171,67 @@ func (e *Engine) allocate(ctx context.Context, spec *config.Spec) (*registry.Env
 		}
 	}
 	now := e.deps.Clock.Now()
-	if env != nil && env.Owner != nil && env.Owner.PID != e.deps.Self.PID {
-		alive, _ := osproc.Alive(ctx, osproc.Identity{PID: env.Owner.PID, StartTime: env.Owner.StartTime})
-		if alive {
-			return nil, fmt.Errorf("env %s is already up (pid %d): %w", env.Slug, env.Owner.PID, ErrAlreadyUp)
+	if env != nil {
+		if err := e.claimable(ctx, env); err != nil {
+			return nil, err
 		}
 	}
 	if env == nil {
-		slugTaken := map[string]bool{}
-		for _, x := range all {
-			slugTaken[x.Slug] = true
-		}
-		env = &registry.Env{
-			ID:        registry.NewID(now),
-			Slug:      registry.NewSlug(func(s string) bool { return slugTaken[s] }),
-			Project:   spec.Name,
-			Worktree:  spec.Root,
-			Services:  map[string]registry.ServiceRecord{},
-			CreatedAt: now,
+		env = e.newEnv(spec, all, now)
+	}
+	if err := e.assignPorts(ctx, spec, env, all); err != nil {
+		return nil, err
+	}
+	env.Project = spec.Name
+	env.State = registry.StateAllocating
+	env.Failure = ""
+	self := e.deps.Self
+	env.Owner = &self
+	env.UpdatedAt = now
+	if err := e.deps.Store.Put(ctx, env); err != nil {
+		return nil, fmt.Errorf("writing env record: %w", err)
+	}
+	if err := e.deps.Store.Index(ctx, spec.Root, env.ID); err != nil {
+		return nil, fmt.Errorf("indexing worktree: %w", err)
+	}
+	return env, nil
+}
+
+// claimable refuses an env owned by another live process or left frozen.
+func (e *Engine) claimable(ctx context.Context, env *registry.Env) error {
+	if env.Owner != nil && env.Owner.PID != e.deps.Self.PID {
+		alive, _ := osproc.Alive(ctx, osproc.Identity{PID: env.Owner.PID, StartTime: env.Owner.StartTime})
+		if alive {
+			return fmt.Errorf("env %s is already up (pid %d): %w", env.Slug, env.Owner.PID, ErrAlreadyUp)
 		}
 	}
+	return checkNotFrozen(env)
+}
 
+// newEnv makes a fresh record with a new id and slug. Caller holds the registry lock.
+func (e *Engine) newEnv(spec *config.Spec, all []*registry.Env, now time.Time) *registry.Env {
+	slugTaken := map[string]bool{}
+	for _, x := range all {
+		slugTaken[x.Slug] = true
+	}
+	id := registry.NewID(now)
+	env := &registry.Env{
+		ID:        id,
+		Slug:      registry.NewSlug(func(s string) bool { return slugTaken[s] }),
+		Project:   spec.Name,
+		Worktree:  spec.Root,
+		StateDir:  filepath.Join(spec.Root, stateDirName),
+		Services:  map[string]registry.ServiceRecord{},
+		CreatedAt: now,
+	}
+	if e.deps.DataRoot != "" {
+		env.DataRoot = filepath.Join(e.deps.DataRoot, "envs", id)
+	}
+	return env
+}
+
+// assignPorts gives env a block, preferring the one it already has. Caller holds the registry lock.
+func (e *Engine) assignPorts(ctx context.Context, spec *config.Spec, env *registry.Env, all []*registry.Env) error {
 	var taken []ports.Block
 	for _, x := range all {
 		if x.ID != env.ID && x.PortCount > 0 {
@@ -166,40 +246,26 @@ func (e *Engine) allocate(ctx context.Context, spec *config.Spec) (*registry.Env
 	if prefer.Size != spec.BlockSize() {
 		prefer = ports.Block{}
 	}
-	// Ports the env itself still holds would fail the bind test; they are free once its services are gone.
 	block, err := alloc.Allocate(ctx, env.ID, prefer, taken)
 	if err != nil {
-		return nil, fmt.Errorf("allocating ports: %w", err)
+		return fmt.Errorf("allocating ports: %w", err)
 	}
 	env.PortBase, env.PortCount = block.Base, block.Size
 	env.Ports = map[string]int{}
 	for _, p := range spec.Ports {
 		env.Ports[p.Name] = block.Port(p.Offset)
 	}
-	env.Project = spec.Name
-	env.State = registry.StateAllocating
-	env.Failure = ""
-	self := e.deps.Self
-	env.Owner = &self
-	env.UpdatedAt = now
-	if env.Services == nil {
-		env.Services = map[string]registry.ServiceRecord{}
-	}
-	if err := e.deps.Store.Put(ctx, env); err != nil {
-		return nil, fmt.Errorf("writing env record: %w", err)
-	}
-	if err := e.deps.Store.Index(ctx, spec.Root, env.ID); err != nil {
-		return nil, fmt.Errorf("indexing worktree: %w", err)
-	}
-	return env, nil
+	return nil
 }
 
-func (s *Session) bringUp(ctx context.Context, caller Caller) error {
-	spec := s.spec
-	if err := prepareStateDir(spec.Root); err != nil {
+func (s *Session) bringUp(ctx context.Context, caller Caller, lc lifecycle) error {
+	if err := prepareStateDir(s.env); err != nil {
 		return &StepError{Step: "allocate", Err: err}
 	}
-	wc, err := s.e.newWorldContext(ctx, spec, s.env, caller)
+	if err := s.planData(ctx); err != nil {
+		return &StepError{Step: "data", Err: err}
+	}
+	wc, err := s.e.newWorldContext(ctx, s.spec, s.env, caller)
 	if err != nil {
 		return &StepError{Step: "allocate", Err: err}
 	}
@@ -209,8 +275,18 @@ func (s *Session) bringUp(ctx context.Context, caller Caller) error {
 	}
 
 	s.setState(ctx, registry.StateCreating)
-	if err := s.runHooks(ctx, config.HookCreate); err != nil {
+	if !lc.skipCreate {
+		if err := s.runHooks(ctx, config.HookCreate); err != nil {
+			return err
+		}
+	}
+	if err := s.materialize(ctx, caller); err != nil {
 		return err
+	}
+	if lc.postFork {
+		if err := s.runHooks(ctx, config.HookPostFork); err != nil {
+			return err
+		}
 	}
 	if err := s.startStage(ctx, config.StageInfra); err != nil {
 		return err
@@ -223,6 +299,11 @@ func (s *Session) bringUp(ctx context.Context, caller Caller) error {
 	if err := s.startStage(ctx, config.StageApp); err != nil {
 		return err
 	}
+	if lc.postReset {
+		if err := s.runHooks(ctx, config.HookPostReset); err != nil {
+			return err
+		}
+	}
 	if err := s.runHooks(ctx, config.HookReady); err != nil {
 		return err
 	}
@@ -231,13 +312,36 @@ func (s *Session) bringUp(ctx context.Context, caller Caller) error {
 	return nil
 }
 
+// persist writes the fields this session owns (state, failure, services, owner, data, bases) into the stored record,
+// leaving fields other processes own (children, parent, label) as they are. clearOwner drops ownership only if this
+// process still holds it.
+func (s *Session) persist(ctx context.Context, clearOwner bool) error {
+	s.mu.Lock()
+	mine := cloneEnv(s.env)
+	s.mu.Unlock()
+	self := s.e.deps.Self.PID
+	_, err := s.e.update(ctx, mine.ID, func(rec *registry.Env) {
+		rec.State, rec.Failure = mine.State, mine.Failure
+		rec.Services, rec.Data, rec.Bases = mine.Services, mine.Data, mine.Bases
+		rec.Ports, rec.PortBase, rec.PortCount = mine.Ports, mine.PortBase, mine.PortCount
+		rec.DataRoot, rec.StateDir = mine.DataRoot, mine.StateDir
+		switch {
+		case clearOwner:
+			if rec.Owner != nil && rec.Owner.PID == self {
+				rec.Owner = nil
+			}
+		case mine.Owner != nil:
+			rec.Owner = mine.Owner
+		}
+	})
+	return err
+}
+
 func (s *Session) setState(ctx context.Context, st registry.State) {
 	s.mu.Lock()
 	s.env.State = st
-	s.env.UpdatedAt = s.e.deps.Clock.Now()
-	cp := cloneEnv(s.env)
 	s.mu.Unlock()
-	if err := s.e.deps.Store.Put(ctx, cp); err != nil {
+	if err := s.persist(ctx, false); err != nil {
 		logf(s.log, "warning: writing env record: %v", err)
 	}
 }
@@ -246,11 +350,9 @@ func (s *Session) fail(err error) {
 	s.mu.Lock()
 	s.env.State = registry.StateFailed
 	s.env.Failure = err.Error()
-	s.env.UpdatedAt = s.e.deps.Clock.Now()
-	cp := cloneEnv(s.env)
 	s.mu.Unlock()
 	// The record must be written even when ctx is cancelled.
-	if perr := s.e.deps.Store.Put(context.Background(), cp); perr != nil {
+	if perr := s.persist(context.Background(), false); perr != nil {
 		logf(s.log, "warning: writing env record: %v", perr)
 	}
 }
@@ -277,36 +379,50 @@ func (e *Engine) renderHooks(spec *config.Spec, wc *worldContext, point config.H
 		if err != nil {
 			return nil, fmt.Errorf("hook %q run: %w", h.Name, err)
 		}
-		cwd, err := wc.render(h.Cwd, false)
-		if err != nil {
+		out = append(out, hooks.Hook{Name: h.Name, Run: run, HashKey: h.Run, Inputs: h.Inputs, Timeout: h.Timeout,
+			OnFail: hooks.OnFail(h.OnFail), Secrets: h.Secrets})
+		last := &out[len(out)-1]
+		if last.Dir, err = wc.render(h.Cwd, false); err != nil {
 			return nil, fmt.Errorf("hook %q cwd: %w", h.Name, err)
 		}
-		if cwd != "" && !filepath.IsAbs(cwd) {
-			cwd = filepath.Join(spec.Root, cwd)
+		if last.Dir != "" && !filepath.IsAbs(last.Dir) {
+			last.Dir = filepath.Join(spec.Root, last.Dir)
 		}
-		var extra []string
 		for _, k := range sortedKeys(h.Env) {
 			v, err := wc.render(h.Env[k], h.Secrets)
 			if err != nil {
 				return nil, fmt.Errorf("hook %q env.%s: %w", h.Name, k, err)
 			}
-			extra = append(extra, k+"="+v)
+			last.Env = append(last.Env, k+"="+v)
 		}
 		if h.Secrets {
 			for _, k := range sortedKeys(wc.secrets) {
-				extra = append(extra, k+"="+wc.secrets[k])
+				last.Env = append(last.Env, k+"="+wc.secrets[k])
 			}
 		}
-		out = append(out, hooks.Hook{
-			Name: h.Name, Run: run, Dir: cwd, Env: extra, Inputs: h.Inputs,
-			Timeout: h.Timeout, OnFail: hooks.OnFail(h.OnFail), Secrets: h.Secrets,
-		})
 	}
 	return out, nil
 }
 
+// hashDir is where a hook point's inputs hashes live: provision hashes describe the data, so they live in the
+// env's data root and travel with it (PRD 003 decision); the rest live in the env's state directory.
+func hashDir(env *registry.Env, point config.HookPoint) string {
+	if point == config.HookProvision && env.DataRoot != "" {
+		return filepath.Join(env.DataRoot, ".hooks")
+	}
+	return filepath.Join(stateDirOf(env), "hooks")
+}
+
 func (e *Engine) execHooks(ctx context.Context, spec *config.Spec, wc *worldContext, point config.HookPoint, list []hooks.Hook, logw io.Writer) error {
-	hookLog, err := os.OpenFile(filepath.Join(stateDir(spec.Root), "logs", "hooks.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	sd := stateDirOf(wc.env)
+	if err := os.MkdirAll(filepath.Join(sd, "logs"), 0o755); err != nil {
+		return &StepError{Step: string(point), Err: err}
+	}
+	hd := hashDir(wc.env, point)
+	if err := os.MkdirAll(hd, 0o755); err != nil {
+		return &StepError{Step: string(point), Err: err}
+	}
+	hookLog, err := os.OpenFile(filepath.Join(sd, "logs", "hooks.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return &StepError{Step: string(point), Err: err}
 	}
@@ -316,8 +432,7 @@ func (e *Engine) execHooks(ctx context.Context, spec *config.Spec, wc *worldCont
 		w = io.MultiWriter(hookLog, logw)
 	}
 	_, err = e.deps.Hooks.Run(ctx, list, hooks.Options{
-		Env: wc.base, Shell: spec.Shell, Worktree: spec.Root,
-		HashDir: filepath.Join(stateDir(spec.Root), "hooks"), Phase: string(point), Log: w,
+		Env: wc.base, Shell: spec.Shell, Worktree: spec.Root, HashDir: hd, Phase: string(point), Log: w,
 		Report: func(r hooks.Result) {
 			switch {
 			case r.Skipped:
@@ -370,7 +485,7 @@ func (s *Session) startStage(ctx context.Context, stage config.Stage) error {
 			}
 		}
 		if len(batch) == 0 {
-			return &StepError{Step: "start " + string(stage), Err: errors.New("depends_on cycle")}
+			return &StepError{Step: "start " + string(stage), Err: errors.New("depends_on cycle or unknown dependency")}
 		}
 		errs := make([]error, len(batch))
 		var wg sync.WaitGroup
@@ -415,7 +530,7 @@ func (s *Session) buildService(svc *config.Service) (drivers.Service, error) {
 	argv := append(append([]string(nil), s.spec.Shell...), run)
 	return drivers.Service{
 		Name: svc.Name, EnvID: s.env.ID, Run: argv, Dir: cwd, Env: environ, Ports: s.env.Ports,
-		LogPath:    filepath.Join(stateDir(s.spec.Root), "logs", svc.Name+".log"),
+		LogPath:    filepath.Join(stateDirOf(s.env), "logs", svc.Name+".log"),
 		StopSignal: svc.StopSignal, StopTimeout: svc.StopTimeout,
 	}, nil
 }
@@ -426,7 +541,7 @@ func (s *Session) startService(ctx context.Context, svc *config.Service) error {
 	if err != nil {
 		return &StepError{Step: step, Err: err}
 	}
-	// Adopted-but-alive leftovers from a crashed run would hold the ports; stop them first.
+	// Leftovers from a crashed run would hold the ports; stop them first.
 	s.mu.Lock()
 	prev, had := s.env.Services[svc.Name]
 	s.mu.Unlock()
@@ -451,6 +566,7 @@ func (s *Session) startService(ctx context.Context, svc *config.Service) error {
 	rec.PID, rec.PGID, rec.StartTime, rec.State, rec.Ready = st.PID, st.PGID, st.StartTime, string(drivers.ServiceStarting), false
 	s.env.Services[svc.Name] = rec
 	s.mu.Unlock()
+	_ = s.persist(ctx, false)
 
 	if err := s.waitReady(ctx, svc, ds, offset); err != nil {
 		return &StepError{Step: step, Err: err, Tail: tailFile(ds.LogPath, 20)}
@@ -459,9 +575,8 @@ func (s *Session) startService(ctx context.Context, svc *config.Service) error {
 	rec = s.env.Services[svc.Name]
 	rec.State, rec.Ready = string(drivers.ServiceRunning), true
 	s.env.Services[svc.Name] = rec
-	cp := cloneEnv(s.env)
 	s.mu.Unlock()
-	_ = s.e.deps.Store.Put(ctx, cp)
+	_ = s.persist(ctx, false)
 	logf(s.log, "start    %s ready in %s", svc.Name, time.Since(begin).Round(100*time.Millisecond))
 	return nil
 }
@@ -602,11 +717,11 @@ func (s *Session) watch(ctx context.Context, name string) {
 			s.env.State = registry.StateDegraded
 		}
 		s.env.Services[name] = rec
-		cp := cloneEnv(s.env)
+		slug := s.env.Slug
 		s.mu.Unlock()
-		_ = s.e.deps.Store.Put(ctx, cp)
+		_ = s.persist(ctx, false)
 		if !canRestart {
-			logf(s.log, "service  %s exited with code %d; env %s is degraded", name, code, cp.Slug)
+			logf(s.log, "service  %s exited with code %d; env %s is degraded", name, code, slug)
 			return
 		}
 		logf(s.log, "service  %s exited with code %d; restart %d of %d", name, code, rec.Restarts, maxRestarts)
@@ -634,9 +749,8 @@ func (s *Session) watch(ctx context.Context, name string) {
 		rec = s.env.Services[name]
 		rec.State, rec.Ready = string(drivers.ServiceRunning), true
 		s.env.Services[name] = rec
-		cp = cloneEnv(s.env)
 		s.mu.Unlock()
-		_ = s.e.deps.Store.Put(ctx, cp)
+		_ = s.persist(ctx, false)
 	}
 }
 
@@ -646,10 +760,10 @@ func (s *Session) markDegraded(ctx context.Context, name string, err error) {
 	rec.State = string(drivers.ServiceFailed)
 	s.env.Services[name] = rec
 	s.env.State = registry.StateDegraded
-	cp := cloneEnv(s.env)
+	slug := s.env.Slug
 	s.mu.Unlock()
-	_ = s.e.deps.Store.Put(ctx, cp)
-	logf(s.log, "service  %s: %v; env %s is degraded", name, err, cp.Slug)
+	_ = s.persist(ctx, false)
+	logf(s.log, "service  %s: %v; env %s is degraded", name, err, slug)
 }
 
 // Stop stops every service this session started, in reverse start order, and leaves the env stopped and
@@ -677,16 +791,15 @@ func (s *Session) Stop(ctx context.Context) error {
 		s.env.State = registry.StateStopped
 	}
 	s.env.Owner = nil
-	s.env.UpdatedAt = s.e.deps.Clock.Now()
-	cp := cloneEnv(s.env)
+	slug := s.env.Slug
 	s.mu.Unlock()
-	if err := s.e.deps.Store.Put(ctx, cp); err != nil {
+	if err := s.persist(ctx, true); err != nil && !errors.Is(err, registry.ErrNotFound) {
 		errs = append(errs, err)
 	}
 	if len(errs) > 0 {
-		logf(s.log, "stopped  %s with errors", cp.Slug)
+		logf(s.log, "stopped  %s with errors", slug)
 	} else {
-		logf(s.log, "stopped  %s", cp.Slug)
+		logf(s.log, "stopped  %s", slug)
 	}
 	return errors.Join(errs...)
 }
@@ -765,23 +878,4 @@ func sortServicesReverseDeps(spec *config.Spec) []string {
 		order[i], order[j] = order[j], order[i]
 	}
 	return order
-}
-
-// cloneEnv deep-copies an env record so it can be read or written outside the session lock.
-func cloneEnv(env *registry.Env) *registry.Env {
-	cp := *env
-	cp.Ports = make(map[string]int, len(env.Ports))
-	for k, v := range env.Ports {
-		cp.Ports[k] = v
-	}
-	cp.Services = make(map[string]registry.ServiceRecord, len(env.Services))
-	for k, v := range env.Services {
-		cp.Services[k] = v
-	}
-	cp.Children = append([]string(nil), env.Children...)
-	if env.Owner != nil {
-		o := *env.Owner
-		cp.Owner = &o
-	}
-	return &cp
 }

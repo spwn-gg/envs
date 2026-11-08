@@ -15,7 +15,6 @@ import (
 	"github.com/spwn-gg/envs/internal/hooks"
 	"github.com/spwn-gg/envs/internal/ports"
 	"github.com/spwn-gg/envs/internal/registry"
-	"github.com/spwn-gg/envs/internal/spwnerr"
 )
 
 // Store is the registry the engine reads and writes. registry.FileStore implements it.
@@ -55,8 +54,11 @@ type Deps struct {
 	Self registry.Process
 	// ProxyListen is the proxy port used to render preview URLs.
 	ProxyListen int
+	// DataRoot holds envs/<id>/, snapshots/<project>/ and builds/ (PRD 003 FR-1).
+	DataRoot string
+	// Detect picks the copy backend for a directory; nil uses fs.Detect.
+	Detect func(ctx context.Context, dir string) (fs.Backend, error)
 
-	Backend fs.Backend      // later: milestone 2
 	Runtime drivers.Runtime // later: milestone 4
 }
 
@@ -89,10 +91,16 @@ type UpOptions struct {
 	Log io.Writer
 }
 
+// Target selects an env: by id or slug, else by worktree.
+type Target struct {
+	ID       string
+	Worktree string
+}
+
 // DownOptions configures Down.
 type DownOptions struct {
 	Caller Caller
-	// Worktree selects the env by worktree path; ID selects it directly. One must be set.
+	// Worktree selects the env by worktree path; ID selects it directly (id or slug). One must be set.
 	Worktree string
 	ID       string
 	// Spec is the worktree's spec, used for teardown hooks and stop signals. It may be nil when the spec can no
@@ -100,7 +108,9 @@ type DownOptions struct {
 	Spec *config.Spec
 	// Force skips teardown hooks.
 	Force bool
-	Log   io.Writer
+	// RemoveWorktree removes clone-mode children's worktrees even when they hold work (PRD 005 FR-13).
+	RemoveWorktree bool
+	Log            io.Writer
 	// OwnerWait bounds how long Down waits for a live foreground owner to exit after SIGTERM; default 60s.
 	OwnerWait time.Duration
 }
@@ -108,15 +118,24 @@ type DownOptions struct {
 // ForkOptions configures Fork.
 type ForkOptions struct {
 	Caller Caller
-	Parent string
-	Log    io.Writer
+	// Spec is the parent worktree's spec.
+	Spec   *config.Spec
+	Parent Target
+	// Label is the fork's --name.
+	Label string
+	// Worktree is "clone" or "shared"; empty uses [fork].worktree.
+	Worktree string
+	Log      io.Writer
 }
 
 // ForkResult is what a fork returns to its caller: a complete new world.
 type ForkResult struct {
 	ID       string            `json:"id"`
 	Slug     string            `json:"slug"`
+	Parent   string            `json:"parent"`
+	Label    string            `json:"label,omitempty"`
 	Worktree string            `json:"worktree"`
+	Branch   string            `json:"branch,omitempty"`
 	Ports    map[string]int    `json:"ports"`
 	URLs     map[string]string `json:"urls"`
 	PauseMS  int64             `json:"pause_ms"`
@@ -131,6 +150,9 @@ var ErrNoEnv = errors.New("no env")
 
 // ErrUnsupported marks a spec feature that this build of spwn does not run yet.
 var ErrUnsupported = errors.New("not supported yet")
+
+// ErrFrozen means a service of the env is stopped by SIGSTOP, as a crashed fork can leave it (PRD 005 NFR-2).
+var ErrFrozen = errors.New("service is frozen")
 
 // StepError reports which lifecycle step failed, with the tail of its output.
 type StepError struct {
@@ -163,22 +185,10 @@ func New(deps Deps) *Engine {
 	if deps.Hooks == nil {
 		deps.Hooks = hooks.NewRunner()
 	}
+	if deps.Detect == nil {
+		deps.Detect = fs.Detect
+	}
 	return &Engine{deps: deps}
-}
-
-// Fork creates a child env with its own ports, data and worktree (milestone 2).
-func (e *Engine) Fork(ctx context.Context, opts ForkOptions) (*ForkResult, error) {
-	return nil, spwnerr.NotImplemented("fork")
-}
-
-// Reset returns an env's data to its base snapshot (milestone 2).
-func (e *Engine) Reset(ctx context.Context, caller Caller, id string, log io.Writer) error {
-	return spwnerr.NotImplemented("reset")
-}
-
-// Snapshot captures an env's data as a new golden snapshot and returns its id (milestone 2).
-func (e *Engine) Snapshot(ctx context.Context, caller Caller, id, name string, log io.Writer) (string, error) {
-	return "", spwnerr.NotImplemented("snapshot")
 }
 
 func logf(w io.Writer, format string, args ...any) {

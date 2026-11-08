@@ -2,110 +2,263 @@ package data
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
 	"time"
 
-	"github.com/spwn-gg/envs/internal/spwnerr"
+	"github.com/spwn-gg/envs/internal/config"
+	"github.com/spwn-gg/envs/internal/hooks"
 )
 
-// Kind is the type of a data entry.
-type Kind string
-
-// Data entry kinds.
+// Snapshot kinds.
 const (
-	KindDir        Kind = "dir"
-	KindPGDatabase Kind = "pg-database"
+	KindGolden = "golden" // built from [snapshots.<name>], id <name>@<hash>
+	KindSave   = "save"   // spwn snapshot [name], id <name>@<n>
+	KindFork   = "fork"   // a fork child's base, id fork@<child-id>
 )
 
-// Mode is how a child env obtains an entry from its parent.
-type Mode string
+// HooksDir is the directory inside a data root (and a snapshot) that holds provision-hook input hashes, so the
+// "already migrated" markers travel with the data (PRD 003 decision).
+const HooksDir = ".hooks"
 
-// Fork modes for a data entry.
-const (
-	ModeClone    Mode = "clone"
-	ModeTemplate Mode = "template"
-	ModeEmpty    Mode = "empty"
-	ModeShared   Mode = "shared"
-	ModeCopy     Mode = "copy"
-)
-
-// Quiesce is how writers are made consistent before a clone.
-type Quiesce string
-
-// Quiesce strategies. Auto resolves to Checkpoint on atomic backends and
-// Pause on per-file backends.
-const (
-	QuiesceAuto       Quiesce = "auto"
-	QuiesceCheckpoint Quiesce = "checkpoint"
-	QuiescePause      Quiesce = "pause"
-	QuiesceStop       Quiesce = "stop"
-)
-
-// Entry is one resolved [data.<name>] table.
-type Entry struct {
-	Name string
-	Kind Kind
-	// Path is the entry's location under the env's data root.
-	Path string
-	// Owners are the services that write this entry and must be quiesced.
-	Owners  []string
-	Mode    Mode
-	Quiesce Quiesce
-	// Inputs are the files whose hash keys the golden snapshot.
-	Inputs []string
+// Meta is a snapshot's snapshot.json.
+type Meta struct {
+	ID      string    `json:"id"`
+	Kind    string    `json:"kind"`
+	Name    string    `json:"name"`
+	Created time.Time `json:"created"`
+	// Entries are the data entries captured, each a directory of the same name in the snapshot.
+	Entries []string `json:"entries"`
+	Backend string   `json:"backend"`
+	From    string   `json:"from,omitempty"`
+	Hash    string   `json:"hash,omitempty"`
+	Size    int64    `json:"size"`
+	// Env is the env a save or fork snapshot was taken from.
+	Env string `json:"env,omitempty"`
 }
 
-// SnapshotID names a golden snapshot: the entry name and the hash of its
-// inputs, written as name@hash.
-type SnapshotID struct {
-	Name string
-	Hash string
+// ErrNotFound means a snapshot does not exist.
+var ErrNotFound = errors.New("snapshot not found")
+
+// Store keeps a project's snapshots under <root>/<project>/<id>/.
+type Store struct {
+	Root    string
+	Project string
 }
 
-// String returns the on-disk form name@hash.
-func (id SnapshotID) String() string {
-	return id.Name + "@" + id.Hash
+func (s Store) dir() string { return filepath.Join(s.Root, s.Project) }
+
+// Path returns where snapshot id lives.
+func (s Store) Path(id string) string { return filepath.Join(s.dir(), id) }
+
+// Get reads a snapshot's metadata.
+func (s Store) Get(id string) (Meta, error) {
+	b, err := os.ReadFile(filepath.Join(s.Path(id), "snapshot.json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return Meta{}, fmt.Errorf("%s: %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return Meta{}, err
+	}
+	var m Meta
+	if err := json.Unmarshal(b, &m); err != nil {
+		return Meta{}, fmt.Errorf("reading %s: %w", id, err)
+	}
+	return m, nil
 }
 
-// Quiescer makes one service's writes consistent and holds it still for the
-// duration of a clone. The engine provides one per owning service.
-type Quiescer interface {
-	// Checkpoint asks the engine to flush (CHECKPOINT, BGSAVE) without
-	// stopping.
-	Checkpoint(ctx context.Context) error
-	// Hold freezes the service (SIGSTOP, docker pause, or a graceful stop
-	// under QuiesceStop).
-	Hold(ctx context.Context) error
-	// Release resumes the service.
-	Release(ctx context.Context) error
+// List returns every complete snapshot of the project, oldest first. Temporary (unpublished) snapshots are skipped.
+func (s Store) List() ([]Meta, error) {
+	ents, err := os.ReadDir(s.dir())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []Meta
+	for _, e := range ents {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		m, err := s.Get(e.Name())
+		if err != nil {
+			continue
+		}
+		out = append(out, m)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Created.Before(out[j].Created) })
+	return out, nil
 }
 
-// Step is one action in a Plan.
-type Step struct {
-	// Op is checkpoint, hold, sync, clone or release.
-	Op string
-	// Entry is the data entry the step acts on; empty for hold and release.
-	Entry string
-	// Service is the owning service a hold or release acts on.
-	Service string
+// Versions returns the snapshots of one name and kind, oldest first.
+func (s Store) Versions(kind, name string) ([]Meta, error) {
+	all, err := s.List()
+	if err != nil {
+		return nil, err
+	}
+	var out []Meta
+	for _, m := range all {
+		if m.Kind == kind && m.Name == name {
+			out = append(out, m)
+		}
+	}
+	return out, nil
 }
 
-// Plan is the ordered set of steps that forks every entry of an env with a
-// single interruption of the parent.
-type Plan struct {
-	Steps []Step
-	// Atomic is true when the backend snapshots the whole root and no
-	// service is held.
-	Atomic bool
+// Staging returns a fresh temporary directory path for building a snapshot; it is not visible to List until
+// Publish renames it (PRD 004 NFR-2). The directory itself is not created.
+func (s Store) Staging() (string, error) {
+	if err := os.MkdirAll(s.dir(), 0o755); err != nil {
+		return "", err
+	}
+	b := make([]byte, 6)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return filepath.Join(s.dir(), ".tmp-"+hex.EncodeToString(b)), nil
 }
 
-// Result reports what a fork or reset did.
-type Result struct {
-	// Pause is how long owning services were held; zero on atomic backends.
-	Pause time.Duration
+// Publish writes meta into staging and renames it to meta.ID. It fails if the id already exists.
+func (s Store) Publish(staging string, meta Meta) error {
+	b, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(staging, "snapshot.json"), append(b, '\n'), 0o644); err != nil {
+		return err
+	}
+	dst := s.Path(meta.ID)
+	if _, err := os.Stat(dst); err == nil {
+		return fmt.Errorf("snapshot %s already exists", meta.ID)
+	}
+	return os.Rename(staging, dst)
 }
 
-// NewPlan builds the quiesce plan for forking entries with the given backend
-// atomicity.
-func NewPlan(entries []Entry, atomic bool) (Plan, error) {
-	return Plan{}, spwnerr.NotImplemented("data.NewPlan")
+// NextSave returns the next id for an on-demand snapshot named name: name@1, name@2, ...
+func (s Store) NextSave(name string) (string, error) {
+	vs, err := s.Versions(KindSave, name)
+	if err != nil {
+		return "", err
+	}
+	n := 0
+	for _, v := range vs {
+		if _, after, ok := strings.Cut(v.ID, "@"); ok {
+			if k, err := strconv.Atoi(after); err == nil && k > n {
+				n = k
+			}
+		}
+	}
+	return name + "@" + strconv.Itoa(n+1), nil
+}
+
+// Lock takes an exclusive lock for building snapshot name, waiting until ctx is done. Two envs needing the same
+// missing golden snapshot build it once (PRD 004 FR-5).
+func (s Store) Lock(ctx context.Context, name string) (release func() error, err error) {
+	if err := os.MkdirAll(s.dir(), 0o755); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(s.dir(), ".lock-"+name), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() error {
+				defer f.Close()
+				return syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			}, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			f.Close()
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			f.Close()
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// GoldenHash computes a golden snapshot's content hash (PRD 004 FR-1): the files its inputs match, its own
+// definition, the definitions of the entries it captures, every provision hook, and its base's id. The result is
+// the first 6 hex characters of a sha256.
+func GoldenHash(spec *config.Spec, name, fromID string) (string, error) {
+	snap, ok := spec.Snapshots[name]
+	if !ok {
+		return "", fmt.Errorf("no snapshot %q", name)
+	}
+	h := sha256.New()
+	inputs, err := hooks.InputsHash(spec.Root, snap.Inputs, "")
+	if err != nil {
+		return "", fmt.Errorf("hashing inputs of %s: %w", name, err)
+	}
+	fmt.Fprintf(h, "inputs %s\n", inputs)
+	fmt.Fprintf(h, "from %s\n", fromID)
+	fmt.Fprintf(h, "data %q services %q steps %q\n", Captured(spec, name), snap.Services, snap.Steps)
+	for _, e := range Captured(spec, name) {
+		d := spec.Data[e]
+		fmt.Fprintf(h, "entry %s kind %s service %s mount %s\n", e, d.Kind, d.Service, d.Mount)
+	}
+	for _, hk := range spec.Hooks[config.HookProvision] {
+		fmt.Fprintf(h, "provision %q %q %q\n", hk.Name, hk.Run, hk.Inputs)
+	}
+	return hex.EncodeToString(h.Sum(nil))[:6], nil
+}
+
+// Captured returns the data entries snapshot name captures: its data list, or every entry.
+func Captured(spec *config.Spec, name string) []string {
+	snap := spec.Snapshots[name]
+	if snap != nil && len(snap.Data) > 0 {
+		out := append([]string(nil), snap.Data...)
+		sort.Strings(out)
+		return out
+	}
+	out := make([]string, 0, len(spec.Data))
+	for n := range spec.Data {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Prune deletes versions of a golden snapshot beyond keep, oldest first, never deleting one in inUse (PRD 004
+// FR-7). destroy removes a snapshot directory (the backend's Destroy).
+func (s Store) Prune(name string, keep int, inUse map[string]bool, destroy func(path string) error) ([]string, error) {
+	vs, err := s.Versions(KindGolden, name)
+	if err != nil {
+		return nil, err
+	}
+	if keep < 1 {
+		keep = 1
+	}
+	if len(vs) <= keep {
+		return nil, nil
+	}
+	// Only versions older than the newest keep are candidates; in-use ones among them survive too.
+	var removed []string
+	for _, v := range vs[:len(vs)-keep] {
+		if inUse[v.ID] {
+			continue
+		}
+		if err := destroy(s.Path(v.ID)); err != nil {
+			return removed, fmt.Errorf("removing %s: %w", v.ID, err)
+		}
+		removed = append(removed, v.ID)
+	}
+	return removed, nil
 }

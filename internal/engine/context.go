@@ -33,8 +33,6 @@ type worldContext struct {
 	base []string
 }
 
-func stateDir(root string) string { return filepath.Join(root, stateDirName) }
-
 // newWorldContext resolves the template context for env. Secrets are resolved from the caller's environment.
 func (e *Engine) newWorldContext(ctx context.Context, spec *config.Spec, env *registry.Env, caller Caller) (*worldContext, error) {
 	wc := &worldContext{spec: spec, env: env, vars: map[string]string{}, secrets: map[string]string{}}
@@ -44,7 +42,7 @@ func (e *Engine) newWorldContext(ctx context.Context, spec *config.Spec, env *re
 	v["env.slug"] = env.Slug
 	v["env.parent"] = env.Parent
 	v["worktree.path"] = env.Worktree
-	v["state.dir"] = stateDir(env.Worktree)
+	v["state.dir"] = stateDirOf(env)
 	v["git.branch"], v["git.sha"] = gitHead(ctx, env.Worktree)
 	for _, p := range spec.Ports {
 		port := env.Ports[p.Name]
@@ -55,6 +53,19 @@ func (e *Engine) newWorldContext(ctx context.Context, spec *config.Spec, env *re
 	}
 	for name := range spec.Services {
 		v["services."+name+".host"] = "127.0.0.1"
+	}
+	// Data paths first (urls may use them), then urls (PRD 003 FR-2).
+	for _, name := range sortedKeys(spec.Data) {
+		v["data."+name+".path"] = env.Data[name].Path
+	}
+	for _, name := range sortedKeys(spec.Data) {
+		if u := spec.Data[name].URL; u != "" {
+			val, err := template.Render(u, v)
+			if err != nil {
+				return nil, fmt.Errorf("data.%s.url: %w", name, err)
+			}
+			v["data."+name+".url"] = val
+		}
 	}
 
 	if err := resolveSecrets(spec, caller, wc.secrets); err != nil {
@@ -75,7 +86,7 @@ func (e *Engine) newWorldContext(ctx context.Context, spec *config.Spec, env *re
 		"SPWN_ENV_SLUG="+env.Slug,
 		"SPWN_PARENT_ID="+env.Parent,
 		"SPWN_WORKTREE="+env.Worktree,
-		"SPWN_CONTEXT="+filepath.Join(stateDir(env.Worktree), "context.json"),
+		"SPWN_CONTEXT="+filepath.Join(stateDirOf(env), "context.json"),
 	)
 	for _, p := range spec.Ports {
 		port := strconv.Itoa(env.Ports[p.Name])
@@ -139,7 +150,7 @@ func (wc *worldContext) environ(extra map[string]string, allowSecrets bool) ([]s
 
 // writeContextFile writes .spwn/context.json: every template variable except secrets (FR-14).
 func (wc *worldContext) writeContextFile() error {
-	path := filepath.Join(stateDir(wc.env.Worktree), "context.json")
+	path := filepath.Join(stateDirOf(wc.env), "context.json")
 	b, err := json.MarshalIndent(wc.vars, "", "  ")
 	if err != nil {
 		return err
@@ -147,15 +158,16 @@ func (wc *worldContext) writeContextFile() error {
 	return writeFileAtomic(path, append(b, '\n'))
 }
 
-// prepareStateDir creates .spwn/ with logs/ and hooks/ and a .gitignore that hides it from git.
-func prepareStateDir(root string) error {
-	dir := stateDir(root)
+// prepareStateDir creates the env's state directory with logs/ and hooks/, and a .gitignore in the worktree's .spwn/
+// that hides it from git.
+func prepareStateDir(env *registry.Env) error {
+	dir := stateDirOf(env)
 	for _, d := range []string{dir, filepath.Join(dir, "logs"), filepath.Join(dir, "hooks")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return err
 		}
 	}
-	gi := filepath.Join(dir, ".gitignore")
+	gi := filepath.Join(env.Worktree, stateDirName, ".gitignore")
 	if _, err := os.Stat(gi); os.IsNotExist(err) {
 		return os.WriteFile(gi, []byte("*\n"), 0o644)
 	}

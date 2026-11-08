@@ -7,45 +7,24 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"syscall"
 	"time"
 
 	"github.com/spwn-gg/envs/internal/config"
+	"github.com/spwn-gg/envs/internal/data/fs"
 	"github.com/spwn-gg/envs/internal/drivers"
 	"github.com/spwn-gg/envs/internal/logtail"
 	"github.com/spwn-gg/envs/internal/osproc"
 	"github.com/spwn-gg/envs/internal/registry"
+	"github.com/spwn-gg/envs/internal/worktree"
 )
 
-// lookup finds an env by id or worktree; it returns ErrNoEnv when there is none.
-func (e *Engine) lookup(ctx context.Context, id, worktree string) (*registry.Env, error) {
-	if id == "" {
-		var err error
-		id, err = e.deps.Store.ByWorktree(ctx, worktree)
-		if err != nil {
-			return nil, err
-		}
-		if id == "" {
-			return nil, ErrNoEnv
-		}
-	}
-	env, err := e.deps.Store.Get(ctx, id)
-	if err != nil {
-		if errors.Is(err, registry.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
-			return nil, ErrNoEnv
-		}
-		return nil, err
-	}
-	if env == nil {
-		return nil, ErrNoEnv
-	}
-	return env, nil
-}
-
-// Down runs teardown hooks, stops the env's services (through its live foreground owner when there is one), frees
-// its port block and removes its record (PRD 002 FR-20). Logs and hook hashes stay in .spwn/. An env that does not
-// exist is not an error.
+// Down brings the env and its descendants down, deepest first (PRD 005 FR-12): teardown hooks, services stopped
+// (through a live foreground owner when there is one), data destroyed, clone-mode worktrees removed when they hold no
+// work, and records removed (PRD 002 FR-20). Logs and hook hashes stay in the worktree. An env that does not exist
+// is not an error.
 func (e *Engine) Down(ctx context.Context, opts DownOptions) error {
 	env, err := e.lookup(ctx, opts.ID, opts.Worktree)
 	if errors.Is(err, ErrNoEnv) {
@@ -55,8 +34,19 @@ func (e *Engine) Down(ctx context.Context, opts DownOptions) error {
 	if err != nil {
 		return err
 	}
-	spec := opts.Spec
+	desc, err := e.descendants(ctx, env)
+	if err != nil {
+		return err
+	}
+	for _, c := range desc {
+		if err := e.downOne(ctx, c, specFor(opts.Spec, c), opts); err != nil {
+			return fmt.Errorf("bringing down child %s: %w", c.Slug, err)
+		}
+	}
+	return e.downOne(ctx, env, specFor(opts.Spec, env), opts)
+}
 
+func (e *Engine) downOne(ctx context.Context, env *registry.Env, spec *config.Spec, opts DownOptions) error {
 	// 1. teardown hooks run while services are still up (spec: "before services stop on down").
 	if spec != nil && !opts.Force && len(spec.Hooks[config.HookTeardown]) > 0 {
 		wc, err := e.newWorldContext(ctx, spec, env, opts.Caller)
@@ -101,19 +91,52 @@ func (e *Engine) Down(ctx context.Context, opts DownOptions) error {
 		return err
 	}
 
-	// 4. forget the env.
+	// 4. data, then the worktree of a clone-mode child (PRD 005 FR-13).
+	if err := e.destroyData(ctx, env, opts.Log); err != nil {
+		return err
+	}
+	if env.ForkMode == "clone" {
+		res, err := worktree.Remove(ctx, env.Worktree, env.Branch, env.BranchBase, opts.RemoveWorktree, opts.Caller.Environ)
+		switch {
+		case err != nil:
+			logf(opts.Log, "warning: removing worktree %s: %v", env.Worktree, err)
+		case res.Removed:
+			logf(opts.Log, "removed  worktree %s and branch %s", env.Worktree, env.Branch)
+		case res.Reason != "not a worktree":
+			logf(opts.Log, "kept     worktree %s (branch %s): %s; `spwn down --remove-worktree` removes it", env.Worktree, env.Branch, res.Reason)
+		}
+	}
+	if env.ForkMode == "shared" {
+		// Keep the shared child's logs; drop the rest of its state.
+		for _, n := range []string{"context.json", "hooks", "data"} {
+			_ = os.RemoveAll(filepath.Join(stateDirOf(env), n))
+		}
+	}
+
+	// 5. forget the env and unlink it from its parent.
 	release, err := e.deps.Store.Lock(ctx)
 	if err != nil {
 		return err
 	}
 	defer release()
-	if err := e.deps.Store.Delete(ctx, env.ID); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := e.deps.Store.Delete(ctx, env.ID); err != nil && !errors.Is(err, registry.ErrNotFound) && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("removing env record: %w", err)
 	}
-	if err := e.deps.Store.Unindex(ctx, env.Worktree); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("removing worktree index: %w", err)
+	if env.ForkMode != "shared" {
+		if id, _ := e.deps.Store.ByWorktree(ctx, env.Worktree); id == env.ID {
+			if err := e.deps.Store.Unindex(ctx, env.Worktree); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("removing worktree index: %w", err)
+			}
+		}
 	}
-	_ = os.Remove(filepath.Join(stateDir(env.Worktree), "context.json"))
+	if env.Parent != "" {
+		if p, err := e.deps.Store.Get(ctx, env.Parent); err == nil {
+			p.Children = slices.DeleteFunc(p.Children, func(id string) bool { return id == env.ID })
+			p.UpdatedAt = e.deps.Clock.Now()
+			_ = e.deps.Store.Put(ctx, p)
+		}
+	}
+	_ = os.Remove(filepath.Join(stateDirOf(env), "context.json"))
 	logf(opts.Log, "down     %s (ports %d-%d freed)", env.Slug, env.PortBase, env.PortBase+env.PortCount-1)
 	return nil
 }
@@ -160,6 +183,10 @@ func (e *Engine) stopRecorded(ctx context.Context, spec *config.Spec, env *regis
 				continue // the pid was reused by someone else; leave it alone
 			}
 		}
+		// A frozen group must be continued, or it cannot act on SIGTERM.
+		if osproc.Stopped(rec.PID) {
+			_ = osproc.Thaw(ctx, rec.PGID)
+		}
 		logf(logw, "stop     %s (pgid %d)", name, rec.PGID)
 		if err := e.deps.Process.Stop(ctx, ds); err != nil {
 			errs = append(errs, fmt.Errorf("stopping %s: %w", name, err))
@@ -178,13 +205,27 @@ type ServiceView struct {
 	Restarts int    `json:"restarts,omitempty"`
 }
 
+// DataView is one data entry in a status report (PRD 003 FR-11).
+type DataView struct {
+	Name    string `json:"name"`
+	Path    string `json:"path"`
+	Backend string `json:"backend"`
+	Size    int64  `json:"size"`
+	Base    string `json:"base,omitempty"`
+	Shared  bool   `json:"shared,omitempty"`
+}
+
 // StatusView is what `spwn status` reports.
 type StatusView struct {
 	ID         string            `json:"id"`
 	Slug       string            `json:"slug"`
+	Label      string            `json:"label,omitempty"`
 	Project    string            `json:"project"`
 	Worktree   string            `json:"worktree"`
+	Branch     string            `json:"branch,omitempty"`
 	Parent     string            `json:"parent,omitempty"`
+	Children   []string          `json:"children,omitempty"`
+	ForkMode   string            `json:"fork_mode,omitempty"`
 	State      registry.State    `json:"state"`
 	OwnerPID   int               `json:"owner_pid,omitempty"`
 	OwnerAlive bool              `json:"owner_alive"`
@@ -192,21 +233,46 @@ type StatusView struct {
 	Ports      map[string]int    `json:"ports"`
 	URLs       map[string]string `json:"urls,omitempty"`
 	Services   []ServiceView     `json:"services"`
+	Data       []DataView        `json:"data,omitempty"`
 }
 
-// Status reports the env for id or worktree with live process checks folded in. spec may be nil.
+// Status reports the env for id (or slug) or worktree with live process checks folded in. spec may be nil.
 func (e *Engine) Status(ctx context.Context, id, worktree string, spec *config.Spec) (*StatusView, error) {
 	env, err := e.lookup(ctx, id, worktree)
 	if err != nil {
 		return nil, err
 	}
-	return e.view(ctx, env, spec), nil
+	return e.view(ctx, env, specFor(spec, env)), nil
+}
+
+// SharedChildren returns the shared-worktree children of the env in worktree, for status (PRD 005 FR-7).
+func (e *Engine) SharedChildren(ctx context.Context, worktree string) ([]*StatusView, error) {
+	env, err := e.lookup(ctx, "", worktree)
+	if err != nil {
+		return nil, err
+	}
+	var out []*StatusView
+	desc, err := e.descendants(ctx, env)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range desc {
+		if c.ForkMode == "shared" && c.Worktree == env.Worktree {
+			out = append(out, e.view(ctx, c, nil))
+		}
+	}
+	return out, nil
 }
 
 func (e *Engine) view(ctx context.Context, env *registry.Env, spec *config.Spec) *StatusView {
 	v := &StatusView{
-		ID: env.ID, Slug: env.Slug, Project: env.Project, Worktree: env.Worktree, Parent: env.Parent,
-		State: env.State, Failure: env.Failure, Ports: env.Ports,
+		ID: env.ID, Slug: env.Slug, Label: env.Label, Project: env.Project, Worktree: env.Worktree, Branch: env.Branch,
+		Parent: env.Parent, ForkMode: env.ForkMode, State: env.State, Failure: env.Failure, Ports: env.Ports,
+	}
+	for _, cid := range env.Children {
+		if c, err := e.deps.Store.Get(ctx, cid); err == nil {
+			v.Children = append(v.Children, c.Slug)
+		}
 	}
 	if env.Owner != nil {
 		v.OwnerPID = env.Owner.PID
@@ -223,6 +289,12 @@ func (e *Engine) view(ctx context.Context, env *registry.Env, spec *config.Spec)
 		}
 		sv.Ready = rec.Ready && sv.Alive
 		v.Services = append(v.Services, sv)
+	}
+	for _, name := range sortedKeys(env.Data) {
+		rec := env.Data[name]
+		size, _ := fs.Usage(rec.Path)
+		v.Data = append(v.Data, DataView{Name: name, Path: rec.Path, Backend: rec.Backend, Size: size,
+			Base: env.Bases[name], Shared: rec.Shared})
 	}
 	return v
 }
@@ -253,14 +325,14 @@ type LogsOptions struct {
 
 // Logs writes the env's service logs to w. It reads files only and works for stopped envs too.
 func (e *Engine) Logs(ctx context.Context, opts LogsOptions, w io.Writer) error {
-	root := opts.Worktree
+	dir := filepath.Join(opts.Worktree, stateDirName)
 	if env, err := e.lookup(ctx, opts.ID, opts.Worktree); err == nil {
-		root = env.Worktree
-	} else if !errors.Is(err, ErrNoEnv) || root == "" {
+		dir = stateDirOf(env)
+	} else if !errors.Is(err, ErrNoEnv) || opts.Worktree == "" {
 		return err
 	}
 	return logtail.Tail(ctx, logtail.Options{
-		Dir: filepath.Join(stateDir(root), "logs"), Services: opts.Services,
+		Dir: filepath.Join(dir, "logs"), Services: opts.Services,
 		Lines: opts.Lines, Follow: opts.Follow, Grep: opts.Grep,
 	}, w)
 }
