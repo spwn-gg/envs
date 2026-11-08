@@ -390,3 +390,111 @@ func TestNewSlug(t *testing.T) {
 		t.Fatalf("NewSlug retried %d times, want 5", calls)
 	}
 }
+
+func TestScanReportsBrokenRecords(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s := Open(dir)
+	now := time.Now()
+	for _, e := range []*Env{sampleEnv("B", "/w/b", now.Add(time.Second)), sampleEnv("A", "/w/a", now)} {
+		if err := s.Put(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	envs := filepath.Join(dir, "envs")
+	for name, content := range map[string]string{
+		"BAD.json":         "{not json",
+		"WRONG.json":       `{"id":"OTHER"}`,
+		"a.b.json":         "{}",
+		"OLD.json.corrupt": "{",  // not a record file
+		".tmp.json":        "{}", // hidden: a torn temp file
+	} {
+		if err := os.WriteFile(filepath.Join(envs, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, broken, err := s.Scan(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ID != "A" || got[1].ID != "B" {
+		t.Fatalf("Scan envs = %v, want A, B", got)
+	}
+	want := []string{filepath.Join(envs, "BAD.json"), filepath.Join(envs, "WRONG.json"), filepath.Join(envs, "a.b.json")}
+	if !reflect.DeepEqual(broken, want) {
+		t.Fatalf("Scan broken = %v, want %v", broken, want)
+	}
+	if _, err := s.List(ctx); err == nil {
+		t.Fatal("List succeeded with a broken record")
+	}
+
+	t.Run("missing dir", func(t *testing.T) {
+		envs, broken, err := Open(filepath.Join(t.TempDir(), "none")).Scan(ctx)
+		if err != nil || envs != nil || broken != nil {
+			t.Fatalf("Scan = %v, %v, %v", envs, broken, err)
+		}
+	})
+}
+
+func TestIndexEntries(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s := Open(dir)
+	if got, err := s.IndexEntries(ctx); err != nil || got != nil {
+		t.Fatalf("IndexEntries on empty state = %v, %v", got, err)
+	}
+	if err := s.Put(ctx, sampleEnv("A", "/w/a", time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Index(ctx, "/w/a", "A"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Index(ctx, "/w/gone", "GONE"); err != nil {
+		t.Fatal(err)
+	}
+	// A worktree placed in the same directory is not an entry.
+	if err := os.MkdirAll(filepath.Join(dir, "worktrees", "orders-k7mq"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "worktrees", "notes.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.IndexEntries(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]string{}
+	for _, e := range got {
+		keys[e.ID] = e.Key
+		if e.File != filepath.Join(dir, "worktrees", e.Key) {
+			t.Errorf("entry %s file %s", e.Key, e.File)
+		}
+	}
+	if len(got) != 2 || keys["A"] == "" || keys["GONE"] == "" {
+		t.Fatalf("IndexEntries = %+v, want entries for A and GONE", got)
+	}
+	if !sort.SliceIsSorted(got, func(i, j int) bool { return got[i].Key < got[j].Key }) {
+		t.Fatalf("IndexEntries not sorted: %+v", got)
+	}
+
+	for range 2 { // idempotent
+		if err := s.UnindexKey(ctx, keys["GONE"]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err = s.IndexEntries(ctx)
+	if err != nil || len(got) != 1 || got[0].ID != "A" {
+		t.Fatalf("after UnindexKey: %+v, %v", got, err)
+	}
+	if id, _ := s.ByWorktree(ctx, "/w/a"); id != "A" {
+		t.Fatalf("ByWorktree(/w/a) = %q after removing another entry", id)
+	}
+	for _, bad := range []string{"", "orders-k7mq", "../lock", strings.Repeat("A", 64)} {
+		if err := s.UnindexKey(ctx, bad); err == nil {
+			t.Errorf("UnindexKey(%q) succeeded", bad)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "worktrees", "orders-k7mq")); err != nil {
+		t.Fatalf("worktree directory touched: %v", err)
+	}
+}

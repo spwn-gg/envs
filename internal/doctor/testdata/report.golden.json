@@ -1,0 +1,44 @@
+{
+  "findings": [
+    {
+      "kind": "frozen",
+      "severity": "warning",
+      "env": "01JC52AAAAAAAAAAAAAAAAAAAA",
+      "slug": "k7mq",
+      "path": "spwn-orders-k7mq-postgres",
+      "message": "service postgres (container spwn-orders-k7mq-postgres) is paused",
+      "fix": "unpause it"
+    },
+    {
+      "kind": "container",
+      "severity": "warning",
+      "env": "01JC52BBBBBBBBBBBBBBBBBBBB",
+      "path": "spwn-orders-p2xd-api",
+      "message": "container spwn-orders-p2xd-api is labelled for env 01JC52BBBBBBBBBBBBBBBBBBBB, which has no record",
+      "fix": "remove the container",
+      "destructive": true
+    },
+    {
+      "kind": "data-root",
+      "severity": "warning",
+      "env": "01JC52CCCCCCCCCCCCCCCCCCCC",
+      "path": "/home/u/.local/state/spwn/data/envs/01JC52CCCCCCCCCCCCCCCCCCCC",
+      "message": "data root has no env record (412.0 MiB)",
+      "fix": "destroy it (412.0 MiB)",
+      "destructive": true,
+      "size": 432013312
+    },
+    {
+      "kind": "port-overlap",
+      "severity": "error",
+      "env": "01JC52DDDDDDDDDDDDDDDDDDDD",
+      "slug": "m3nb",
+      "message": "ports 41000-41009 overlap env q8rt (01JC52EEEEEEEEEEEEEEEEEEEE) ports 41005-41014; bring one of them down"
+    },
+    {
+      "kind": "host",
+      "severity": "info",
+      "message": "data root /home/u/.local/state/spwn/data uses the btrfs backend"
+    }
+  ]
+}

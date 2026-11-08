@@ -7,7 +7,6 @@ import (
 	"github.com/spwn-gg/envs/internal/drivers/container"
 	"github.com/spwn-gg/envs/internal/paths"
 	"github.com/spwn-gg/envs/internal/registry"
-	"github.com/spwn-gg/envs/internal/spwnerr"
 )
 
 // Severity orders findings.
@@ -115,7 +114,11 @@ func (r Report) OK() bool {
 // Check compares the registry with the machine and reports every mismatch. It changes nothing, takes no lock and
 // starts no daemon (PRD 009 FR-12).
 func Check(ctx context.Context, opts Options) (Report, error) {
-	return Report{}, spwnerr.NotImplemented("doctor")
+	items, err := scan(ctx, opts)
+	if err != nil {
+		return Report{}, err
+	}
+	return report(items), nil
 }
 
 // FixOptions configures Fix.
@@ -126,6 +129,10 @@ type FixOptions struct {
 
 // Fix applies the fixes for a fresh Check, in dependency order, then checks again (PRD 009 FR-13). The caller
 // holds whatever lock makes it the only registry writer. fixed lists what was fixed; after is the re-check.
+//
+// Destructive fixes are skipped unless fo.Destructive, and fixes that need the engine are skipped when
+// opts.Engine is nil; both stay in after. A fix that fails also stays in after, and its error is returned (joined
+// with the others) alongside fixed and after.
 func Fix(ctx context.Context, opts Options, fo FixOptions) (fixed []Finding, after Report, err error) {
-	return nil, Report{}, spwnerr.NotImplemented("doctor --fix")
+	return fix(ctx, opts, fo)
 }

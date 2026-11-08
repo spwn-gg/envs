@@ -99,7 +99,7 @@ fixed 3, nothing left
 
 ## Acceptance criteria
 
-- [ ] Each check (FR-1 to FR-10) has a test that creates the condition, sees exactly that finding, fixes it, and sees
+- [x] Each check (FR-1 to FR-10) has a test that creates the condition, sees exactly that finding, fixes it, and sees
       a clean report afterwards.
 - [ ] `kill -9` at each of these points, then `spwn doctor --fix --yes`, leaves no container, network, data root,
       staging directory, fork point, index entry or held port that no record accounts for: during `up` after
@@ -135,3 +135,21 @@ fixed 3, nothing left
   R21 (P1), and destroying data needs a person's or a policy's say.
 - **Open:** should `spwn up` run `doctor --check` silently and print one line when it finds leftovers, so problems
   surface without anyone remembering to run it?
+- **Decision (library):** bringing down a dead golden build (FR-7) is a non-destructive fix: its data is a throwaway
+  build root, which the next build of that snapshot reaps without asking anyway (004 decision).
+- **Decision (library):** an unreadable record file is moved aside to `<id>.json.corrupt-<unix time>`. The ids of
+  record files in place (readable or not) and of moved-aside ones still protect their containers, networks, data
+  roots and fork points, which doctor never removes, so a person can recover the record. Links and index entries to
+  a moved-aside record count as dangling; `Fix` checks again after moving records aside so one run repairs them.
+- **Decision (library):** `Fix` applies a destructive fix only to a finding its first check reported, so a
+  confirmation built from `Check` lists exactly what gets removed.
+- **Decision (library):** frozen services (FR-3) are reported whatever the owner's state; a `Check` during a live
+  fork may show them briefly. `Fix` runs with the registry lock held, so no fork is mid-way then.
+- **Decision (library):** when container state cannot be known (no driver, or the runtime does not answer), an env
+  with container services is never reported dead; one host finding says the container checks were skipped.
+- **Decision (library):** FR-9 covers the daemon socket only; the singleton lock is an `flock` on `<state>/lock`,
+  which a dead process cannot hold, so its file is never stale.
+- **Decision (library):** the FR-11 backend check runs `fs.Detect`, which creates and removes a probe directory in
+  `data_root`; nothing lasting changes. Unreadable record files and worktree index entries are found through
+  `registry.FileStore` (`Scan`, `IndexEntries`, `UnindexKey`); a `Store` that is not a `FileStore` skips those two
+  checks.
