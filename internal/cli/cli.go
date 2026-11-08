@@ -131,7 +131,12 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return ExitUsage
 	}
 
-	return notImplemented(stdout, stderr, *jsonOut || *verbJSON, verb)
+	asJSON := *jsonOut || *verbJSON
+	switch verb {
+	case "check":
+		return runCheck(ctx, fs.Args(), asJSON, stdout, stderr)
+	}
+	return notImplemented(stdout, stderr, asJSON, verb)
 }
 
 // notImplemented reports that verb exists but has no behavior yet.
