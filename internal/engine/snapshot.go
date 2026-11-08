@@ -161,6 +161,7 @@ func (e *Engine) buildGolden(ctx context.Context, spec *config.Spec, name, id, f
 	}
 	if err != nil {
 		_ = fs.NewCopy().Destroy(context.Background(), staging)
+		st.Abandon(staging)
 		cleanup()
 		return &StepError{Step: step, Err: err}
 	}
@@ -353,6 +354,7 @@ func (e *Engine) Save(ctx context.Context, opts SaveOptions) (data.Meta, error) 
 		dstRoot: staging, pause: true, caller: opts.Caller, log: opts.Log})
 	if err != nil {
 		_ = fs.NewCopy().Destroy(context.Background(), staging)
+		st.Abandon(staging)
 		return data.Meta{}, err
 	}
 	size, _ := fs.Usage(staging)
@@ -361,6 +363,7 @@ func (e *Engine) Save(ctx context.Context, opts SaveOptions) (data.Meta, error) 
 		Backend: string(be.Kind()), Size: size, Env: env.ID}
 	if err := st.Publish(staging, meta); err != nil {
 		_ = fs.NewCopy().Destroy(context.Background(), staging)
+		st.Abandon(staging)
 		return data.Meta{}, err
 	}
 	logf(opts.Log, "snapshot saved %s (%s, pause %d ms)", id, humanBytes(size), paused.Milliseconds())

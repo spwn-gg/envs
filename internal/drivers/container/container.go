@@ -415,3 +415,78 @@ func SplitCommand(s string) ([]string, error) {
 func ShellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
+
+// Info describes a container spwn created, found by label.
+type Info struct {
+	ID      string
+	Name    string
+	EnvID   string
+	Service string
+	Running bool
+	Paused  bool
+}
+
+// List returns every container carrying spwn's env label, whatever the registry says (PRD 009 FR-4).
+func (d *Driver) List(ctx context.Context, cliEnv []string) ([]Info, error) {
+	out, err := d.run(ctx, cliEnv, nil, "ps", "--all", "--filter", "label="+LabelEnv,
+		"--format", `{{.ID}}\t{{.Names}}\t{{.Label "`+LabelEnv+`"}}\t{{.Label "`+LabelService+`"}}\t{{.State}}`)
+	if err != nil {
+		return nil, err
+	}
+	var infos []Info
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		f := strings.Split(line, "\t")
+		if len(f) < 5 {
+			continue
+		}
+		infos = append(infos, Info{ID: f[0], Name: f[1], EnvID: f[2], Service: f[3],
+			Running: f[4] == "running" || f[4] == "paused", Paused: f[4] == "paused"})
+	}
+	return infos, nil
+}
+
+// Network describes a network spwn created, found by label.
+type Network struct {
+	Name  string
+	EnvID string
+}
+
+// Networks returns every network carrying spwn's env label (PRD 009 FR-4).
+func (d *Driver) Networks(ctx context.Context, cliEnv []string) ([]Network, error) {
+	out, err := d.run(ctx, cliEnv, nil, "network", "ls", "--filter", "label="+LabelEnv,
+		"--format", `{{.Name}}\t{{.Label "`+LabelEnv+`"}}`)
+	if err != nil {
+		return nil, err
+	}
+	var nets []Network
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		f := strings.Split(line, "\t")
+		if len(f) < 2 {
+			continue
+		}
+		nets = append(nets, Network{Name: f[0], EnvID: f[1]})
+	}
+	return nets, nil
+}
+
+// RemoveContainer force-removes one container by id or name; a missing one is not an error.
+func (d *Driver) RemoveContainer(ctx context.Context, cliEnv []string, ref string) error {
+	if _, err := d.run(ctx, cliEnv, nil, "rm", "--force", ref); err != nil && !isNoSuch(err) {
+		return err
+	}
+	return nil
+}
+
+// RemoveNetwork removes one network; a missing one is not an error.
+func (d *Driver) RemoveNetwork(ctx context.Context, cliEnv []string, name string) error {
+	if _, err := d.run(ctx, cliEnv, nil, "network", "rm", name); err != nil && !isNoSuch(err) {
+		return err
+	}
+	return nil
+}
+
+// Unpause continues a paused container (PRD 009 FR-3).
+func (d *Driver) Unpause(ctx context.Context, cliEnv []string, ref string) error {
+	_, err := d.run(ctx, cliEnv, nil, "unpause", ref)
+	return err
+}

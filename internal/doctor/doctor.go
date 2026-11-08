@@ -2,49 +2,130 @@ package doctor
 
 import (
 	"context"
+	"time"
 
+	"github.com/spwn-gg/envs/internal/drivers/container"
 	"github.com/spwn-gg/envs/internal/paths"
 	"github.com/spwn-gg/envs/internal/registry"
 	"github.com/spwn-gg/envs/internal/spwnerr"
 )
 
-// Severity classifies a Finding.
+// Severity orders findings.
 type Severity string
 
-// Finding severities.
+// Severities.
 const (
-	SeverityInfo    Severity = "info"
-	SeverityWarning Severity = "warning"
-	SeverityError   Severity = "error"
+	SeverityInfo    Severity = "info"    // host health; never fixed
+	SeverityWarning Severity = "warning" // something leaked or is stuck; fixable
+	SeverityError   Severity = "error"   // the registry is inconsistent in a way doctor will not fix (port overlap)
 )
 
-// Finding is one invariant violation or notice.
+// Kind names a check (PRD 009 FR-1 to FR-11).
+type Kind string
+
+// Finding kinds.
+const (
+	KindOrphanEnv   Kind = "orphan-env"   // FR-1: owner gone, services alive
+	KindDeadEnv     Kind = "dead-env"     // FR-2: owner gone, services dead, state says running
+	KindFrozen      Kind = "frozen"       // FR-3: SIGSTOPped process or paused container
+	KindContainer   Kind = "container"    // FR-4: labelled container with no record
+	KindNetwork     Kind = "network"      // FR-4: labelled network with no record
+	KindDataRoot    Kind = "data-root"    // FR-5: data root with no record
+	KindForkPoint   Kind = "fork-point"   // FR-5: fork@<id> whose env is gone
+	KindStaging     Kind = "staging"      // FR-6: snapshot staging whose creator is gone
+	KindDeadBuild   Kind = "dead-build"   // FR-7: golden-build env whose owner is gone
+	KindIndex       Kind = "index"        // FR-8: worktree index entry to a missing record
+	KindLink        Kind = "link"         // FR-8: children or parent naming a missing env
+	KindDaemonFile  Kind = "daemon-file"  // FR-9: socket or lock with no daemon
+	KindPortOverlap Kind = "port-overlap" // FR-10: two records with overlapping blocks (not fixed)
+	KindHost        Kind = "host"         // FR-11: informational host health
+	KindRegistry    Kind = "registry"     // an unreadable record file (moved aside by --fix)
+)
+
+// Finding is one mismatch between the registry and the machine.
 type Finding struct {
+	Kind     Kind     `json:"kind"`
 	Severity Severity `json:"severity"`
-	// Code is a stable identifier such as "leaked_port" or "orphan_data_dir".
-	Code    string `json:"code"`
+	// Env is the env id the finding is about, when there is one; Slug its slug when known.
+	Env  string `json:"env,omitempty"`
+	Slug string `json:"slug,omitempty"`
+	// Path is the file, directory, container or network concerned.
+	Path    string `json:"path,omitempty"`
 	Message string `json:"message"`
-	// EnvID is set when the finding concerns one env.
-	EnvID string `json:"env_id,omitempty"`
-	// Fixable is true when Fix can repair it.
-	Fixable bool `json:"fixable"`
+	// Fix describes what --fix does; empty means nothing (informational, or not fixable).
+	Fix string `json:"fix,omitempty"`
+	// Destructive fixes remove data, containers or snapshots and need confirmation (PRD 009 FR-14).
+	Destructive bool `json:"destructive,omitempty"`
+	// Size is the bytes a destructive fix frees, when known.
+	Size int64 `json:"size,omitempty"`
+}
+
+// Engine is what doctor needs from the engine for fixes only it can do.
+type Engine interface {
+	// Adopt brings an orphaned env under a supervising daemon (PRD 007 FR-10).
+	Adopt(ctx context.Context, envID string) error
+	// BringDown brings an env down without teardown hooks, as `spwn down --force` (dead builds, FR-7).
+	BringDown(ctx context.Context, envID string) error
+}
+
+// Store is the registry as doctor uses it; registry.FileStore implements it.
+type Store interface {
+	Get(ctx context.Context, id string) (*registry.Env, error)
+	List(ctx context.Context) ([]*registry.Env, error)
+	Put(ctx context.Context, env *registry.Env) error
+	Delete(ctx context.Context, id string) error
+	ByWorktree(ctx context.Context, path string) (string, error)
+	Unindex(ctx context.Context, path string) error
 }
 
 // Options configures Check and Fix.
 type Options struct {
-	Dirs     paths.Dirs
-	Registry registry.Store
-	Locker   registry.Locker
+	// Dirs locates the state directory, data root and socket.
+	Dirs  paths.Dirs
+	Store Store
+	// Containers lists, unpauses and removes containers and networks; nil skips container checks.
+	Containers *container.Driver
+	// CLIEnv is the environment the container CLI runs with (nil: the current process's).
+	CLIEnv []string
+	// Engine performs adopt and bring-down fixes; nil makes those fixes report "needs the engine".
+	Engine Engine
+	// DaemonAlive reports whether a daemon answers on Dirs.Socket (for daemon-file checks); nil means "no".
+	DaemonAlive func(ctx context.Context) bool
+	// ProxyAddr is the proxy's address, for the host check.
+	ProxyAddr string
+	// Now is the clock; nil uses time.Now.
+	Now func() time.Time
 }
 
-// Check inspects the machine and returns every finding without changing
-// anything.
-func Check(ctx context.Context, opts Options) ([]Finding, error) {
-	return nil, spwnerr.NotImplemented("doctor")
+// Report is the result of a check.
+type Report struct {
+	Findings []Finding `json:"findings"`
 }
 
-// Fix repairs the fixable findings under the singleton lock and returns what
-// it did.
-func Fix(ctx context.Context, opts Options) ([]Finding, error) {
-	return nil, spwnerr.NotImplemented("doctor --fix")
+// OK reports whether nothing needs fixing (informational findings do not count).
+func (r Report) OK() bool {
+	for _, f := range r.Findings {
+		if f.Severity != SeverityInfo {
+			return false
+		}
+	}
+	return true
+}
+
+// Check compares the registry with the machine and reports every mismatch. It changes nothing, takes no lock and
+// starts no daemon (PRD 009 FR-12).
+func Check(ctx context.Context, opts Options) (Report, error) {
+	return Report{}, spwnerr.NotImplemented("doctor")
+}
+
+// FixOptions configures Fix.
+type FixOptions struct {
+	// Destructive allows fixes that remove data, containers or snapshots (PRD 009 FR-14).
+	Destructive bool
+}
+
+// Fix applies the fixes for a fresh Check, in dependency order, then checks again (PRD 009 FR-13). The caller
+// holds whatever lock makes it the only registry writer. fixed lists what was fixed; after is the re-check.
+func Fix(ctx context.Context, opts Options, fo FixOptions) (fixed []Finding, after Report, err error) {
+	return nil, Report{}, spwnerr.NotImplemented("doctor --fix")
 }

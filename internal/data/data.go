@@ -19,6 +19,7 @@ import (
 
 	"github.com/spwn-gg/envs/internal/config"
 	"github.com/spwn-gg/envs/internal/hooks"
+	"github.com/spwn-gg/envs/internal/osproc"
 )
 
 // Snapshot kinds.
@@ -127,7 +128,63 @@ func (s Store) Staging() (string, error) {
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}
-	return filepath.Join(s.dir(), ".tmp-"+hex.EncodeToString(b)), nil
+	path := filepath.Join(s.dir(), ".tmp-"+hex.EncodeToString(b))
+	// The owner file lets doctor tell a live build's staging from one a crash left behind (PRD 009 FR-6).
+	pid := os.Getpid()
+	owner := strconv.Itoa(pid)
+	if st, err := osproc.StartTimeOf(pid); err == nil {
+		owner += " " + strconv.FormatInt(st.UnixNano(), 10)
+	}
+	if err := os.WriteFile(path+".owner", []byte(owner+"\n"), 0o644); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// StagingOwner reads which process created a staging path. ok is false when the owner file is missing or
+// unreadable (a staging directory from before owner files, or a torn write).
+func StagingOwner(staging string) (id osproc.Identity, ok bool) {
+	b, err := os.ReadFile(staging + ".owner")
+	if err != nil {
+		return osproc.Identity{}, false
+	}
+	f := strings.Fields(string(b))
+	if len(f) == 0 {
+		return osproc.Identity{}, false
+	}
+	pid, err := strconv.Atoi(f[0])
+	if err != nil {
+		return osproc.Identity{}, false
+	}
+	id.PID = pid
+	if len(f) > 1 {
+		if ns, err := strconv.ParseInt(f[1], 10, 64); err == nil {
+			id.StartTime = time.Unix(0, ns)
+		}
+	}
+	return id, true
+}
+
+// StagingDirs lists the store's staging paths (with or without a directory yet), for doctor.
+func (s Store) StagingDirs() ([]string, error) {
+	ents, err := os.ReadDir(s.dir())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, e := range ents {
+		n := strings.TrimSuffix(e.Name(), ".owner")
+		if strings.HasPrefix(n, ".tmp-") && !seen[n] {
+			seen[n] = true
+			out = append(out, filepath.Join(s.dir(), n))
+		}
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 // Publish writes meta into staging and renames it to meta.ID. It fails if the id already exists.
@@ -143,7 +200,17 @@ func (s Store) Publish(staging string, meta Meta) error {
 	if _, err := os.Stat(dst); err == nil {
 		return fmt.Errorf("snapshot %s already exists", meta.ID)
 	}
-	return os.Rename(staging, dst)
+	if err := os.Rename(staging, dst); err != nil {
+		return err
+	}
+	_ = os.Remove(staging + ".owner")
+	return nil
+}
+
+// Abandon removes a staging path that will not be published, with its owner file.
+func (s Store) Abandon(staging string) {
+	_ = os.RemoveAll(staging)
+	_ = os.Remove(staging + ".owner")
 }
 
 // NextSave returns the next id for an on-demand snapshot named name: name@1, name@2, ...

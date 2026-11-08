@@ -242,6 +242,7 @@ func (e *Engine) saveForkPoint(ctx context.Context, spec *config.Spec, child *re
 	if _, err := e.capture(ctx, captureSpec{spec: spec, env: child, entries: entries, dstRoot: staging,
 		caller: opts.Caller, log: opts.Log}); err != nil {
 		_ = fs.NewCopy().Destroy(context.Background(), staging)
+		st.Abandon(staging)
 		return err
 	}
 	size, _ := fs.Usage(staging)
@@ -250,6 +251,7 @@ func (e *Engine) saveForkPoint(ctx context.Context, spec *config.Spec, child *re
 	if err := st.Publish(staging, data.Meta{ID: id, Kind: data.KindFork, Name: data.KindFork, Created: e.deps.Clock.Now(),
 		Entries: entries, Backend: string(be.Kind()), Size: size, Env: child.ID}); err != nil {
 		_ = fs.NewCopy().Destroy(context.Background(), staging)
+		st.Abandon(staging)
 		return err
 	}
 	for _, n := range entries {

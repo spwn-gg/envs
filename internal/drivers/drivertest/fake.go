@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"sync"
 
@@ -24,6 +25,7 @@ type Fake struct {
 	Calls      []Call
 	images     map[string]bool
 	networks   map[string]bool
+	netLabels  map[string]map[string]string
 	containers map[string]*container // by name
 	nextID     int
 
@@ -51,7 +53,7 @@ type container struct {
 
 // New returns a fake with no images, networks or containers.
 func New() *Fake {
-	return &Fake{images: map[string]bool{}, networks: map[string]bool{}, containers: map[string]*container{},
+	return &Fake{images: map[string]bool{}, networks: map[string]bool{}, netLabels: map[string]map[string]string{}, containers: map[string]*container{},
 		Logs: map[string]string{}, ExitCodes: map[string]int{}}
 }
 
@@ -155,7 +157,24 @@ func (f *Fake) handle(args []string) (string, *container, error) {
 			return "", nil, noSuch(args, "network: "+last)
 		case "create":
 			f.networks[last] = true
+			labels := map[string]string{}
+			for i := 2; i < len(args)-1; i++ {
+				if args[i] == "--label" {
+					k, v, _ := strings.Cut(args[i+1], "=")
+					labels[k] = v
+				}
+			}
+			f.netLabels[last] = labels
 			return "net-" + last + "\n", nil, nil
+		case "ls":
+			var lines []string
+			for name := range f.networks {
+				if env, ok := f.netLabels[name]["spwn.env"]; ok {
+					lines = append(lines, name+"\t"+env)
+				}
+			}
+			sort.Strings(lines)
+			return strings.Join(lines, "\n"), nil, nil
 		case "rm":
 			if !f.networks[last] {
 				return "", nil, noSuch(args, "network: "+last)
@@ -258,20 +277,37 @@ func (f *Fake) handle(args []string) (string, *container, error) {
 		}
 		return f.AllLogs, nil, nil
 	case "ps":
-		filter := ""
+		filter, format := "", ""
 		for i := range args {
-			if args[i] == "--filter" {
+			switch args[i] {
+			case "--filter":
 				filter = strings.TrimPrefix(args[i+1], "label=")
+			case "--format":
+				format = args[i+1]
 			}
 		}
-		k, v, _ := strings.Cut(filter, "=")
-		var ids []string
+		k, v, hasValue := strings.Cut(filter, "=")
+		var lines []string
 		for _, c := range f.containers {
-			if c.labels[k] == v {
-				ids = append(ids, c.id)
+			lv, ok := c.labels[k]
+			if !ok || (hasValue && lv != v) {
+				continue
 			}
+			if format == "" {
+				lines = append(lines, c.id)
+				continue
+			}
+			state := "exited"
+			switch {
+			case c.paused:
+				state = "paused"
+			case c.running:
+				state = "running"
+			}
+			lines = append(lines, strings.Join([]string{c.id, c.name, c.labels["spwn.env"], c.labels["spwn.service"], state}, "\t"))
 		}
-		return strings.Join(ids, "\n"), nil, nil
+		sort.Strings(lines)
+		return strings.Join(lines, "\n"), nil, nil
 	}
 	return "", nil, fmt.Errorf("fake runtime: unhandled %v", args)
 }
