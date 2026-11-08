@@ -126,24 +126,42 @@ url = "postgres://postgres:dev@127.0.0.1:{{ ports.pg }}/orders?sslmode=disable" 
 
 ## Acceptance criteria
 
-- [ ] With a fake `Runtime`, `up` of the spec's full example (minus Compose) issues the expected `docker network
-      create`, `docker run` (name, labels, network alias, `127.0.0.1` publishes, bind mounts, `-e` names) and
-      `docker exec` readiness calls, matching golden files.
-- [ ] Secret values never appear in the argv the fake `Runtime` records, nor in any file under `.spwn/`.
-- [ ] Templates render per FR-9: the same `{{ ports.pg }}` gives 5432 inside the Postgres container's readiness
-      command and the host port in `[env_file]`.
-- [ ] `spwn check` rejects a container service's data entry without `mount` and an `in` hook at `create`.
+Verified on 2026-11-08 by the named tests, which use a fake runtime (`internal/drivers/drivertest`) so no unit test
+touches real infrastructure. The real-Docker items are written (`-tags integration_docker`, `testdata/ci`,
+`bench.sh`) but not yet run: Docker Desktop's engine on this Mac was not running and could not be restarted from
+this session. This PRD stays In progress until they run.
+
+- [x] With a fake `Runtime`, `up` of the spec's full example (minus Compose) issues the expected `docker network
+      create`, `docker run` (name, labels, network alias, `127.0.0.1` publishes, bind mounts, `--env-file`) and
+      `docker exec` readiness calls. (`engine.TestContainerUp`, `container.TestStartRunsWithoutValuesInArgv`; the
+      expected argv are asserted in the tests rather than kept as golden files)
+- [x] Secret values never appear in the argv the fake `Runtime` records, nor in any file under `.spwn/`.
+      (`engine.TestContainerUp`, `container.TestStartRunsWithoutValuesInArgv`)
+- [x] Templates render per FR-9: the same `{{ ports.pg }}` gives 5432 inside the Postgres container's readiness
+      command and the host port in `[env_file]`. (`engine.TestContainerUp`: `pg_isready ... -p 5432` runs inside, and
+      `PGPORT` is 5432 in the container and the host port on the host)
+- [x] `spwn check` rejects a container service's data entry without `mount` and an `in` hook at `create`.
+      (`config.TestDiagnostics`: "container data without mount", "hook in at create")
 - [ ] Real Docker (`-tags integration_docker`): `up` of a Postgres-and-Redis spec brings both up with no Postgres or
       Redis tools on the host's PATH; `status` shows them ready; `down` removes containers, network and data.
+      (Written as `engine.TestDockerPostgresRedis`. This Mac has no Postgres or Redis tools installed.)
 - [ ] Real Docker: a fork during a write load gives a child whose Postgres recovers and holds a gap-free prefix of
       the parent's rows (the consistency proof, now images-only), and `pause_ms` is reported.
+      (Written as `engine.TestDockerForkConsistency`; the same sequence of checkpoint, sync, pause and unpause is
+      verified against the fake by `engine.TestContainerForkPausesAndCheckpointsInside`.)
 - [ ] Real Docker: `kill -9` of `spwn up`, then `spwn down`, removes every container with the env's label.
+      (Written as `cmd/spwn TestDockerKill9ThenDown`; the label sweep is verified against the fake by
+      `engine.TestContainerLeftoverRemovedByLabel`.)
 - [ ] Real Docker: a container exiting non-zero is restarted 3 times, then the env is `degraded`.
-- [ ] `up` with an `image` service and no reachable runtime fails before allocating ports, naming the runtime.
+      (Written as `engine.TestDockerRestartThenDegraded`; verified against the fake by
+      `engine.TestContainerRestartThenDegraded`.)
+- [x] `up` with an `image` service and no reachable runtime fails before allocating ports, naming the runtime.
+      (`engine.TestContainerNoRuntimeRefusedBeforeAllocation`)
 - [ ] `testdata/bench-world` passes `spwn check`, uses images for every stateful service, and `bench.sh` forks it 4
-      times on this Mac with only spwn and Docker installed, printing each `pause_ms`.
+      times on this Mac with only spwn and Docker installed, printing each `pause_ms`. (The world passes `spwn
+      check` and uses only images; `bench.sh` needs only spwn, git and the container runtime. Not yet run.)
 - [ ] `testdata/ci/run.sh` runs `go test -tags integration_pg,integration_btrfs ./...` in the test runner image and
-      the Postgres and btrfs suites pass there.
+      the Postgres and btrfs suites pass there. (Written; not yet built or run.)
 
 ## Out of scope
 
@@ -166,13 +184,32 @@ url = "postgres://postgres:dev@127.0.0.1:{{ ports.pg }}/orders?sslmode=disable" 
 
 ## Open questions / decisions
 
-- **Decision (proposed):** templates render from the consumer's point of view (FR-9). This amends the spec, whose
+- **Decision (approved 2026-11-08):** templates render from the consumer's point of view (FR-9). This amends the spec, whose
   full example runs `pg_isready -h 127.0.0.1 -p {{ ports.pg }}` on the host and would need host Postgres tools.
-- **Decision (proposed):** readiness `cmd` checks and `in` hooks of container services run inside the container
+- **Decision (approved 2026-11-08):** readiness `cmd` checks and `in` hooks of container services run inside the container
   (FR-10, FR-11), and Postgres checkpoints for container-owned entries too (FR-12).
-- **Decision (proposed):** secrets reach containers through the `docker` CLI's environment (`-e NAME`), never argv
+- **Decision (approved 2026-11-08):** secrets reach containers through the `docker` CLI's environment (`-e NAME`), never argv
   or an env file (FR-5).
-- **Decision (proposed):** containers are removed when an env stops; data persists in bind mounts (FR-13), so
+- **Decision (approved 2026-11-08):** containers are removed when an env stops; data persists in bind mounts (FR-13), so
   there is no container state to reconcile beyond labels.
 - **Open:** should spwn also accept a runtime other than `docker` by name (`[runtime] cli = "podman"` in user
   config), or rely on Podman's `docker` shim? The shim is proposed for v1.
+- **Decision (2026-11-08, implementation):** container environments, including secrets, reach the CLI on stdin as
+  an env file (`--env-file /dev/stdin`), not through the CLI's own environment as FR-5 first said. Passing them as
+  the CLI's environment would let a service variable named `PATH` or `DOCKER_HOST` break the CLI itself. The effect
+  FR-5 asks for is the same: no value in argv, in a file, or in a log. Values containing newlines are refused,
+  because env files cannot carry them. Whether the runtime accepts `/dev/stdin` here is verified by the first
+  real-Docker run.
+- **Decision (2026-11-08):** named-port variables (`PGPORT`, `SPWN_PORT_PG`) are also rendered from the consumer's
+  point of view. The Postgres server reads `PGPORT` as its default port, so passing it the host port inside the
+  container would make it listen on the wrong port.
+- **Decision (2026-11-08):** `in` hooks run through the container driver from Go (a hook runner `Exec` function),
+  not as a `docker exec` shell command, so they share the env-file path above and keep inputs hashing, timeouts
+  and `on_fail`.
+- **Open:** golden-snapshot `steps` run on the host, so a seeding step that needs `createdb` or `pgbench` would need
+  host tools. The bench world seeds through `provision` hooks with `in = "postgres"` instead, whose skip-hashes
+  travel with the snapshot. Should `[snapshots.<name>]` gain an `in` for its steps?
+- **Open (Linux):** with rootful Docker on Linux, files a container writes in a bind mount belong to the
+  container's user (Postgres: uid 999, mode 0700). spwn's per-file clones (reflink, copy) need to read them; ZFS
+  and btrfs snapshots do not. Likely answer: run data-owning containers as the invoking user (`--user`), which the
+  official Postgres image supports. Verify on Linux before choosing.

@@ -523,7 +523,7 @@ Recorded while writing `design/001-architecture.md`. Each amends the draft above
 - **`--env`.** Env verbs accept `--env <id|slug>`; that is how a `shared`-worktree fork is addressed.
 - **Nothing on the host that doesn't need to be (design §0, 2026-11-08).** Stateful services default to `image`
   services; spwn never needs a database's client tools on the host.
-- **Proposed in PRD 006 (pending approval):** templates render from the consumer's point of view, so inside a
+- **Approved with PRD 006 (2026-11-08):** templates render from the consumer's point of view, so inside a
   container `{{ ports.pg }}` is the container port and `{{ services.<name>.host }}` the service's network alias;
   readiness `cmd` checks, `in` hooks and Postgres checkpoints of container services run inside the container. The
   full example's `ready = { cmd = "pg_isready -h 127.0.0.1 -p {{ ports.pg }}" }` then runs inside the Postgres
