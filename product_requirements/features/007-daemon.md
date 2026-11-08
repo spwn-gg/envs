@@ -168,4 +168,5 @@ spwn daemon [stop | status]           # status: pid, version, uptime, envs, jobs
   `up` and `fork` print answer at once.
 - **Verified (2026-11-08):** every criterion above has a test (`cmd/spwn/daemon_e2e_test.go` runs the real binary;
   `internal/daemon`, `internal/engine/supervise_test.go`, `internal/job`). The kill -9 adoption and re-exec were also
-  checked by hand on macOS. Not yet re-run in the Linux test runner image.
+  checked by hand on macOS. The whole suite, with `-race` and the Postgres and btrfs tags, also passes in the Linux
+  test runner image (`testdata/ci/run.sh`).
