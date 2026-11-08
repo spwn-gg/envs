@@ -390,7 +390,7 @@ Six milestones. The benchmark runs at the end of milestone 2, before containers 
 
 | # | Milestone | Packages | Requirements |
 | --- | --- | --- | --- |
-| 1 | **Foundation.** Parse and validate, allocate ports, run processes and hooks, `up`/`down`/`status`/`logs` in `--foreground` | `paths`, `config` (no profiles or `extends` yet), `template`, `registry`, `ports`, `osproc`, `drivers/process`, `probe`, `hooks`, `engine`, `cli` | R1, R2, R3, R8 |
+| 1 | **Foundation.** Parse and validate, allocate ports, run processes and hooks, `up`/`down`/`status`/`logs`. With no daemon yet, `up` runs attached and supervises its services; it becomes `--foreground` in milestone 3. Feature PRDs [001](../product_requirements/features/001-spwn-toml-parser.md), [002](../product_requirements/features/002-foreground-env-lifecycle.md) | `paths`, `config` (no profiles or `extends` yet), `template`, `registry`, `ports`, `osproc`, `drivers/process`, `probe`, `hooks`, `engine`, `cli` | R1, R2, R3, R8 |
 | 2 | **Fork and data.** `copy` and `apfs` backends first, `zfs`/`btrfs` behind tags; `dir` entries; `pause` quiesce; fork with `shared` and `clone` worktrees; golden snapshots; reset. Benchmark with Postgres as a `process` service. | `data`, `data/fs`, `data/pg`, `worktree`, `engine` (fork) | R5 (dir), R6, R7 |
 | 3 | **Daemon.** Socket API, jobs, supervisor with adoption, proxy, reaper; CLI switches to daemon mode; `doctor` | `api`, `job`, `daemon`, `proxy`, `client`, `doctor` | R14, NFR reliability |
 | 4 | **Containers.** Container and Compose drivers, `spwn init`, `pg-database` | `drivers/container`, `compose`, `drivers/compose`, `scaffold`, `data/pg` | R4, R13, R16 |

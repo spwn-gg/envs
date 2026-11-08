@@ -1,0 +1,137 @@
+# 001: spwn.toml parser and `spwn check`
+
+**Status:** Draft
+**Priority:** P0
+**Owner:** Mark
+**Last updated:** 2026-11-08
+**Requirements:** R1
+**Related:** [spec](../spec/spwn-toml-v1.md), [design §9 `config`, `template`](../../design/001-architecture.md), [002](002-foreground-env-lifecycle.md)
+
+## Summary
+
+Read a repo's `spwn.toml` into a typed, fully validated spec, and give users `spwn check`, which reports every
+problem with the file, line and column that caused it. Every other feature consumes the typed spec this produces.
+
+## Problem / motivation
+
+`spwn.toml` is the product's contract (spec "Overview"). A tech lead adopting spwn (overview workflow 1) needs to
+find mistakes before an agent hits them mid-task, and the spec promises that unknown template names "fail
+validation at `spwn check`, never at runtime". Without a strict parser, every later feature re-validates its own
+corner of the file and errors surface late, far from the line that caused them.
+
+## User stories
+
+- As a **tech lead**, I want `spwn check` to tell me exactly which line of `spwn.toml` is wrong and why, so that I
+  can commit a working file in one pass.
+- As an **agent**, I want `spwn check --json` to return structured diagnostics, so that I can fix the file myself.
+- As a **spwn developer**, I want one typed `config.Spec` with defaults applied, so that no other package parses
+  TOML or re-checks references.
+
+## Requirements
+
+### Functional
+
+- **FR-1: Discovery.** `spwn check` with no argument finds `spwn.toml` at the git root of the current worktree
+  (`git rev-parse --show-toplevel`). `spwn check <path>` checks that file. Outside a git repository, it looks in
+  the current directory only.
+- **FR-2: Full v1 schema.** Every table and key in the spec decodes into typed Go structs: top-level keys,
+  `[ports]`, `[proxy]`, `[[hooks.*]]` for all eight hook points, `[services]` (all four drivers), `[compose]`,
+  `[data]`, `[snapshots]`, `[fork]`, `[secrets]`, `[env_file]`, `[agent]`, `[limits]`, `[profiles]`,
+  `[integrations]` and `[remote]`. `check` accepts every valid v1 file even where the runtime feature ships later.
+- **FR-3: Defaults.** Every default in the spec's tables is applied in the typed spec, so consumers never test for
+  zero values (e.g. `stage = "app"`, `restart = "on-failure"`, hook `timeout = 10m`, `ready.timeout = 60s`,
+  `limits.max_envs = 8`, `agent.max_forks = 4`, port `env = <NAME>_PORT`, port `offset` = declaration order).
+  Durations parse with Go duration syntax plus `d` for days (`"7d"`).
+- **FR-4: Type and enum checks.** Wrong types, values outside an enum, and invalid durations are errors naming the
+  key and the allowed values.
+- **FR-5: Required keys.** `version` (must equal `1`), hook `run`, data `kind`, data `service` for `dir` and
+  `pg-database`, external `url`, container `image`, and snapshot `inputs`.
+- **FR-6: Driver inference.** Each service has exactly one of `run`, `image`, `compose`, `url`. None or more than
+  one is an error. Driver-specific keys on the wrong driver are errors (e.g. `stop_signal` on an `image` service).
+- **FR-7: Unknown keys are errors**, with a "did you mean" suggestion when a known key is within edit distance 2.
+- **FR-8: Cross-references.** Each of these must name something declared in the file: `depends_on`, a container
+  or compose `ports` mapping's named port, `ready.tcp`, `services.*.data`, `data.*.service`, `snapshots.*.data`,
+  `snapshots.*.services`, `snapshots.*.from`, `source = "snapshot:<name>"`, hook `in`, `agent.exec_services`, and
+  `[profiles.<name>]` keys that toggle services or hooks.
+- **FR-9: Graph checks.** `depends_on` has no cycles, and an `infra` service does not depend on an `app` service.
+  `snapshots.*.from` has no cycles. Two ports with the same explicit `offset` are an error, and so is an `offset`
+  outside the block.
+- **FR-10: Template validation.** Every string value's `{{ ns.key }}` expressions parse, and each name resolves
+  statically against the file: `ports.<name>`, `services.<name>.host`, `data.<name>.url` (only when that entry
+  sets `url`), `data.<name>.path`, `proxy.<route>.url` (only for an `http` port with a route), `env.*`,
+  `worktree.path`, `git.branch|sha`, `state.dir`. `secrets.<NAME>` is allowed only inside a service or hook with
+  `secrets = true`, or in `[env_file]` with `include_secrets = true`, and only for a name in `refs` or `generate`.
+  Context-only names are allowed only where the spec defines them: `{{ route }}` and `{{ domain }}` in
+  `proxy.host`, `{{ ref }}` in `secrets.run`, `{{ name }}` in `compose.project`.
+- **FR-11: Positions.** Every diagnostic carries the file, line and column of the offending key (or of the value,
+  for template errors). TOML syntax errors carry the parser's position.
+- **FR-12: Disabling with `false`.** `services.<name> = false` in the base file is accepted with a warning that it
+  only makes sense in a profile or `spwn.local.toml`, and the service is dropped from the typed spec.
+- **FR-13: Layers deferred.** `[profiles.<name>]` tables and `spwn.local.toml` are parsed and checked for known
+  top-level keys only; merging them is R22 (P1). `extends` is an error ("not supported in this version"), since
+  silently ignoring a base file would produce a wrong spec. `[remote]` is parsed and ignored, as the spec says.
+- **FR-14: Output.** Human output, one diagnostic per line, sorted by file then position:
+  `spwn.toml:41:1: error: services.worker.depends_on: unknown service "wrker" (did you mean "worker"?)`.
+  `--json` prints `{"ok": bool, "diagnostics": [{severity, key, message, file, line, column}]}`.
+- **FR-15: Exit codes.** 0 when there are no errors (warnings allowed), 1 when there is at least one error, 2 for
+  usage errors or when no `spwn.toml` is found.
+
+### Non-functional
+
+- **NFR-1:** `config.Load` does no I/O beyond reading the config files and running `git rev-parse` for discovery.
+- **NFR-2:** `spwn check` on the spec's full example completes in under 100 ms.
+- **NFR-3:** All diagnostics are collected in one pass; the parser never stops at the first error.
+- **NFR-4:** Dependencies: `github.com/pelletier/go-toml/v2` only (its `unstable` parser for positions).
+
+## Interface
+
+```bash
+spwn check                    # find spwn.toml at the git root and validate it
+spwn check path/to/spwn.toml  # validate a specific file
+spwn check --json             # structured diagnostics
+```
+
+```go
+// internal/config
+func Load(ctx context.Context, path string, opts LoadOptions) (*Spec, []Diagnostic, error)
+// error is reserved for I/O failures; validation problems are Diagnostics.
+```
+
+## Acceptance criteria
+
+- [ ] The spec's minimal example and full example pass `spwn check` with zero errors.
+- [ ] Each FR-4 to FR-10 rule has at least one table-driven fixture under `internal/config/testdata/` that fails
+      with the expected key, message and position.
+- [ ] A file with five independent errors reports all five in one run.
+- [ ] A misspelled key and a misspelled service name each get a "did you mean" suggestion.
+- [ ] A template `{{ secrets.STRIPE_KEY }}` in a service without `secrets = true` is an error at its line.
+- [ ] `--json` output matches a golden file for a fixture with errors and warnings.
+- [ ] Exit codes are 0, 1 and 2 for a valid file, an invalid file, and a directory with no `spwn.toml`.
+- [ ] Every default listed in the spec is asserted in a test against the typed `Spec` of the minimal example.
+- [ ] `go test -race ./internal/config/... ./internal/template/... ./internal/cli/...` passes.
+
+## Out of scope
+
+- Merging profiles and `spwn.local.toml` (R22, P1); `extends`.
+- Rendering templates with runtime values (feature 002 renders; this feature only validates names).
+- Reading Compose files to check that `compose = "<service>"` exists in them (feature for R4).
+- Checking that images exist, ports are free, or the filesystem supports a fork strategy (that is `doctor`).
+
+## Edge cases and failure modes
+
+- Empty file: error "version is required".
+- `version = 2`: a single error naming the supported version; nothing else is checked.
+- Inline tables vs dotted keys for the same table (`ready = { http = "/" }` vs `[services.api.ready]`) decode the
+  same way and report positions of whichever form was used.
+- A template inside a TOML multi-line string reports the line of the expression, not of the string's start.
+- `{{` with no closing `}}` is an error; a literal `{{` is written `{{ "{{" }}`. (See open question 2.)
+- Non-UTF-8 file: error at the first invalid byte.
+- `spwn.toml` that is a symlink: followed; positions report the path as given.
+
+## Open questions / decisions
+
+- **Decision (2026-11-08):** unknown keys are errors, not warnings. `version` is pinned, so a key spwn does not
+  know is a typo or a newer spec, and either deserves a stop. Revisit if v1.x adds keys.
+- **Open:** literal `{{` escape. Proposed `{{ "{{" }}` to match Go and Helm habits; alternatives are `\{{` or none.
+- **Decision (2026-11-08):** `extends` is an error until a feature PRD covers it, because no R-ID owns it.
+- **Note for the skeleton:** `config.Spec` is a placeholder holding only `Origin`; this feature defines its fields.

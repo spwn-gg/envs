@@ -37,7 +37,8 @@ Claude only implements feature PRDs marked `Approved` or `In progress`.
 
 | # | Feature | Requirements | Status | Priority |
 |---|---------|--------------|--------|----------|
-| — | *No feature PRDs yet* | | | |
+| [001](features/001-spwn-toml-parser.md) | spwn.toml parser and `spwn check` | R1 | Draft | P0 |
+| [002](features/002-foreground-env-lifecycle.md) | Foreground env lifecycle: ports, process services, hooks | R2, R3, R8 | Draft | P0 |
 
 <!-- Example row:
 | [001](features/001-spwn-toml-parser.md) | spwn.toml parser and `spwn check` | R1 | Approved | P0 |
