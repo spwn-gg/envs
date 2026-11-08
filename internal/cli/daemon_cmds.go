@@ -25,6 +25,7 @@ import (
 	"github.com/spwn-gg/envs/internal/engine"
 	"github.com/spwn-gg/envs/internal/paths"
 	"github.com/spwn-gg/envs/internal/registry"
+	"golang.org/x/sys/unix"
 )
 
 // splitMode strips --foreground and --detach from args. SPWN_FOREGROUND=1 forces foreground mode for CI,
@@ -203,7 +204,7 @@ func runFork(ctx context.Context, args []string, asJSON bool, stdout, stderr io.
 		return c.writeJSON(fr)
 	}
 	fmt.Fprintf(stdout, "forked %s -> %s, pause %d ms\n", shortParent(ctx, c, fr.Parent), fr.Slug, fr.PauseMS)
-	st, err := c.engine.Status(ctx, fr.ID, "", nil)
+	st, err := c.engine.Status(ctx, fr.ID, "", spec)
 	if err != nil {
 		return c.fail(err)
 	}
@@ -445,7 +446,11 @@ func runDaemon(ctx context.Context, args []string, asJSON bool, stdout, stderr i
 		fmt.Fprintf(stdout, "daemon pid %d, version %s, up %s\n", st.PID, st.Version, time.Since(st.Started).Round(time.Second))
 		fmt.Fprintf(stdout, "  envs   %s\n", strings.Join(st.Envs, ", "))
 		fmt.Fprintf(stdout, "  jobs   %d running\n", st.Jobs)
-		fmt.Fprintf(stdout, "  proxy  %s\n", st.Proxy)
+		if st.ProxyServing {
+			fmt.Fprintf(stdout, "  proxy  %s\n", st.Proxy)
+		} else {
+			fmt.Fprintf(stdout, "  proxy %s\n", st.Proxy) // "proxy unavailable: <addr> in use" (PRD 008 FR-8)
+		}
 		return ExitOK
 	case "":
 		dirs, err := paths.Resolve(os.Getenv)
@@ -528,7 +533,7 @@ func runDoctor(ctx context.Context, args []string, asJSON bool, stdout, stderr i
 	}
 	cl := client.New(c.dirs.Socket)
 	opts := doctor.Options{Dirs: c.dirs, Store: registry.Open(c.dirs.State), Containers: container.New(drivers.DockerCLI{}),
-		CLIEnv: c.caller.Environ, ProxyAddr: fmt.Sprintf("127.0.0.1:%d", c.user.ProxyListen),
+		CLIEnv: c.caller.Environ, ProxyAddr: fmt.Sprintf("127.0.0.1:%d", c.user.ProxyListen), Engine: daemonOnly{},
 		DaemonAlive: func(ctx context.Context) bool { _, err := cl.Status(ctx); return err == nil }}
 	report, err := doctor.Check(ctx, opts)
 	if err != nil {
@@ -558,6 +563,9 @@ func runDoctor(ctx context.Context, args []string, asJSON bool, stdout, stderr i
 			fmt.Fprint(stdout, "Apply these destructive fixes? [y/N] ")
 			ans, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 			destructive = strings.EqualFold(strings.TrimSpace(ans), "y")
+			if !destructive {
+				fmt.Fprintf(stderr, "spwn: %d destructive fixes skipped\n", len(risky))
+			}
 		} else {
 			fmt.Fprintf(stderr, "spwn: %d destructive fixes skipped; pass --yes to apply them\n", len(risky))
 		}
@@ -578,7 +586,7 @@ func runDoctor(ctx context.Context, args []string, asJSON bool, stdout, stderr i
 	if c.json {
 		c.writeJSON(map[string]any{"ok": out.After.OK(), "fixed": out.Fixed, "findings": out.After.Findings})
 	} else {
-		fmt.Fprintf(stdout, "fixed %d\n", len(out.Fixed))
+		fmt.Fprintf(stdout, "fixed %d\n", resolved(report.Findings, out.After.Findings))
 		printFindings(stdout, out.After.Findings)
 	}
 	if out.After.OK() {
@@ -587,34 +595,79 @@ func runDoctor(ctx context.Context, args []string, asJSON bool, stdout, stderr i
 	return ExitError
 }
 
-func printFindings(w io.Writer, fs []doctor.Finding) {
-	problems := 0
-	for _, f := range fs {
-		if f.Severity != doctor.SeverityInfo {
-			problems++
-		}
-	}
-	if problems == 0 {
-		fmt.Fprintln(w, "no problems")
-	} else {
-		fmt.Fprintf(w, "%d problems\n", problems)
-	}
-	tw := tabwriter.NewWriter(w, 0, 8, 2, ' ', 0)
-	for _, f := range fs {
-		who := f.Slug
-		if who == "" {
-			who = "-"
-		}
-		fix := ""
-		if f.Fix != "" {
-			fix = "fix: " + f.Fix
-		}
-		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", f.Kind, who, f.Message, fix)
-	}
-	tw.Flush()
+// daemonOnly stands in for the engine in the CLI's read-only check: adopt and bring-down fixes exist, but only the
+// daemon runs them.
+type daemonOnly struct{}
+
+func (daemonOnly) Adopt(context.Context, string) error {
+	return errors.New("adoption runs in the daemon")
+}
+func (daemonOnly) BringDown(context.Context, string) error {
+	return errors.New("bringing an env down runs in the daemon")
 }
 
+// printFindings prints one line per finding, problems first, with the fix under it.
+func printFindings(w io.Writer, fs []doctor.Finding) {
+	var problems, info []doctor.Finding
+	for _, f := range fs {
+		if f.Severity == doctor.SeverityInfo {
+			info = append(info, f)
+		} else {
+			problems = append(problems, f)
+		}
+	}
+	switch len(problems) {
+	case 0:
+		fmt.Fprintln(w, "no problems")
+	case 1:
+		fmt.Fprintln(w, "1 problem")
+	default:
+		fmt.Fprintf(w, "%d problems\n", len(problems))
+	}
+	for _, f := range problems {
+		who := ""
+		if f.Slug != "" {
+			who = " " + f.Slug
+		}
+		fmt.Fprintf(w, "  %s%s: %s\n", f.Kind, who, f.Message)
+		if f.Path != "" && !strings.Contains(f.Message, f.Path) {
+			fmt.Fprintf(w, "      at %s\n", f.Path)
+		}
+		if f.Fix != "" {
+			note := ""
+			if f.Destructive {
+				note = " (destructive)"
+			}
+			fmt.Fprintf(w, "      fix: %s%s\n", f.Fix, note)
+		}
+	}
+	if len(info) > 0 {
+		fmt.Fprintln(w, "host")
+		for _, f := range info {
+			fmt.Fprintf(w, "  %s\n", f.Message)
+		}
+	}
+}
+
+// resolved counts the problems found before the fix that are gone after it, including those the daemon settled
+// by adopting orphaned envs when it started.
+func resolved(before, after []doctor.Finding) int {
+	key := func(f doctor.Finding) string { return string(f.Kind) + "|" + f.Env + "|" + f.Path + "|" + f.Message }
+	left := map[string]bool{}
+	for _, f := range after {
+		left[key(f)] = true
+	}
+	n := 0
+	for _, f := range before {
+		if f.Severity != doctor.SeverityInfo && !left[key(f)] {
+			n++
+		}
+	}
+	return n
+}
+
+// isTerminal reports whether f is a terminal; /dev/null is a character device but not one.
 func isTerminal(f *os.File) bool {
-	fi, err := f.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+	_, err := unix.IoctlGetTermios(int(f.Fd()), ioctlReadTermios)
+	return err == nil
 }

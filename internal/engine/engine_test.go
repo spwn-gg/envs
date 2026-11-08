@@ -17,8 +17,11 @@ import (
 	"time"
 
 	"github.com/spwn-gg/envs/internal/config"
+	"github.com/spwn-gg/envs/internal/doctor"
+	"github.com/spwn-gg/envs/internal/drivers/container"
 	"github.com/spwn-gg/envs/internal/drivers/drivertest"
 	"github.com/spwn-gg/envs/internal/osproc"
+	"github.com/spwn-gg/envs/internal/paths"
 	"github.com/spwn-gg/envs/internal/ports"
 	"github.com/spwn-gg/envs/internal/registry"
 )
@@ -187,6 +190,26 @@ func assertGone(t *testing.T, e *Engine, env registry.Env) {
 	for name, p := range env.Ports {
 		if !portFree(p) {
 			t.Errorf("port %s (%d) still bound", name, p)
+		}
+	}
+	assertDoctorClean(t, e)
+}
+
+// assertDoctorClean uses doctor.Check as the teardown oracle (PRD 009): nothing leaked that no record accounts
+// for: no container or network, data root, staging directory, fork point, index entry or frozen service.
+func assertDoctorClean(t *testing.T, e *Engine) {
+	t.Helper()
+	state := filepath.Dir(e.deps.DataRoot)
+	rep, err := doctor.Check(context.Background(), doctor.Options{
+		Dirs:  paths.Dirs{State: state, DataRoot: e.deps.DataRoot, WorktreeRoot: filepath.Join(state, "worktrees")},
+		Store: e.deps.Store, Containers: container.New(e.deps.Runtime),
+	})
+	if err != nil {
+		t.Fatalf("doctor check: %v", err)
+	}
+	for _, f := range rep.Findings {
+		if f.Severity != doctor.SeverityInfo {
+			t.Errorf("doctor after teardown: %s %s: %s", f.Kind, f.Slug, f.Message)
 		}
 	}
 }

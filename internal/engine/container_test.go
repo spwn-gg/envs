@@ -152,6 +152,7 @@ func TestContainerUp(t *testing.T) {
 	if exists(env.DataRoot) {
 		t.Errorf("down left the data root")
 	}
+	assertDoctorClean(t, e)
 }
 
 func TestContainerNoRuntimeRefusedBeforeAllocation(t *testing.T) {
@@ -332,6 +333,7 @@ func TestContainerLeftoverRemovedByLabel(t *testing.T) {
 	if r := f.Running(); len(r) != 0 {
 		t.Errorf("containers left after down: %v", r)
 	}
+	assertDoctorClean(t, e)
 }
 
 func newContainers(f *drivertest.Fake) *container.Driver { return container.New(f) }

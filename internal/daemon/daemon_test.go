@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/spwn-gg/envs/internal/api"
 	"github.com/spwn-gg/envs/internal/client"
+	"github.com/spwn-gg/envs/internal/doctor"
+	"github.com/spwn-gg/envs/internal/drivers/container"
 	"github.com/spwn-gg/envs/internal/drivers/drivertest"
 	"github.com/spwn-gg/envs/internal/osproc"
 	"github.com/spwn-gg/envs/internal/paths"
@@ -38,12 +41,17 @@ type harness struct {
 
 func startDaemon(t *testing.T, idle time.Duration) *harness {
 	t.Helper()
+	return startDaemonOn(t, idle, freePort(t))
+}
+
+func startDaemonOn(t *testing.T, idle time.Duration, proxyPort int) *harness {
+	t.Helper()
 	base := t.TempDir()
 	dirs := paths.Dirs{State: filepath.Join(base, "state"), DataRoot: filepath.Join(base, "state", "data"),
 		Socket: filepath.Join(os.TempDir(), "spwn-dt-"+filepath.Base(base), "d.sock")}
 	t.Cleanup(func() { os.RemoveAll(filepath.Dir(dirs.Socket)) })
 	opts := Options{Dirs: dirs, IdleTimeout: idle, Version: "test",
-		User:    paths.UserConfig{PortLow: 45000, PortHigh: 45999, ProxyListen: freePort(t)},
+		User:    paths.UserConfig{PortLow: 45000, PortHigh: 45999, ProxyListen: proxyPort},
 		Runtime: drivertest.New()}
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &harness{opts: opts, cancel: cancel, done: make(chan error, 1), c: client.New(dirs.Socket)}
@@ -131,6 +139,11 @@ func TestUpThroughDaemonThenDown(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(logs, "\n"), "start    worker ready") {
 		t.Errorf("progress not streamed:\n%s", strings.Join(logs, "\n"))
+	}
+	// The proxy knows the env's routes as soon as up returns, not on the next refresh tick.
+	routes, err := h.c.Routes(ctx)
+	if err != nil || len(routes) == 0 {
+		t.Errorf("routes right after up = %v, %v", routes, err)
 	}
 	ds, _ := h.c.Status(ctx)
 	if len(ds.Envs) != 1 {
@@ -228,5 +241,115 @@ run = "sleep 30"
 	all, _ := registry.Open(h.opts.Dirs.State).List(ctx)
 	if len(all) != 1 || all[0].State != registry.StateStopped {
 		t.Errorf("cancelled up left %+v", all)
+	}
+}
+
+// TestProxyPortTaken is PRD 008's criterion: with the proxy port held by another process, up still succeeds and
+// the daemon reports the proxy as unavailable.
+func TestProxyPortTaken(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	h := startDaemonOn(t, time.Hour, l.Addr().(*net.TCPAddr).Port)
+	ctx := context.Background()
+	var st api.DaemonStatus
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		st, _ = h.c.Status(ctx)
+		if strings.HasPrefix(st.Proxy, "unavailable") || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if st.ProxyServing || !strings.Contains(st.Proxy, "in use") {
+		t.Fatalf("proxy status = %q serving=%v", st.Proxy, st.ProxyServing)
+	}
+	root := t.TempDir()
+	spec := writeSpec(t, root)
+	final, err := h.c.Run(ctx, request(t, api.VerbUp, root, api.UpArgs{Spec: spec}), nil)
+	if err != nil || final.Kind != api.JobDone {
+		t.Fatalf("up with the proxy port taken: %+v %v", final, err)
+	}
+	if final, err := h.c.Run(ctx, request(t, api.VerbDown, root, api.DownArgs{Target: api.Target{Worktree: root}, Spec: spec}), nil); err != nil || final.Kind != api.JobDone {
+		t.Fatalf("down: %+v %v", final, err)
+	}
+}
+
+// TestFailureAtEachStepThroughDaemon is PRD 007's failure-injection criterion: up through the daemon fails at each
+// step, down through the daemon removes everything, and doctor.Check (PRD 009's oracle) finds nothing left.
+func TestFailureAtEachStepThroughDaemon(t *testing.T) {
+	h := startDaemon(t, time.Hour)
+	ctx := context.Background()
+	for _, failAt := range []string{"create", "infra", "provision", "app", "ready"} {
+		t.Run(failAt, func(t *testing.T) {
+			root := t.TempDir()
+			hook := func(point string) string {
+				if point == failAt {
+					return "exit 1"
+				}
+				return "true"
+			}
+			readyLog := func(stage string) string {
+				if stage == failAt {
+					return `{ log = "never printed", timeout = "300ms" }`
+				}
+				return `{ log = "up" }`
+			}
+			spec := filepath.Join(root, "spwn.toml")
+			body := fmt.Sprintf(`version = 1
+name = "fail"
+
+[ports.web]
+
+[[hooks.create]]
+run = %q
+
+[[hooks.provision]]
+run = %q
+
+[[hooks.ready]]
+run = %q
+
+[services.db]
+stage = "infra"
+run = "echo up; exec sleep 1000"
+data = "store"
+ready = %s
+
+[services.web]
+run = "echo up; exec sleep 1000"
+ready = %s
+
+[data.store]
+kind = "dir"
+service = "db"
+`, hook("create"), hook("provision"), hook("ready"), readyLog("infra"), readyLog("app"))
+			if err := os.WriteFile(spec, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			final, err := h.c.Run(ctx, request(t, api.VerbUp, root, api.UpArgs{Spec: spec}), nil)
+			if err != nil || final.Kind != api.JobFailed {
+				t.Fatalf("up: %+v %v, want a failed job", final, err)
+			}
+			final, err = h.c.Run(ctx, request(t, api.VerbDown, root, api.DownArgs{Target: api.Target{Worktree: root}, Spec: spec}), nil)
+			if err != nil || final.Kind != api.JobDone {
+				t.Fatalf("down: %+v %v", final, err)
+			}
+			if ds, _ := h.c.Status(ctx); len(ds.Envs) != 0 {
+				t.Errorf("still supervising %v", ds.Envs)
+			}
+			rep, err := doctor.Check(ctx, doctor.Options{Dirs: h.opts.Dirs, Store: registry.Open(h.opts.Dirs.State),
+				Containers: container.New(h.opts.Runtime), DaemonAlive: func(context.Context) bool { return true }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range rep.Findings {
+				if f.Severity != doctor.SeverityInfo {
+					t.Errorf("left behind: %s %s: %s", f.Kind, f.Slug, f.Message)
+				}
+			}
+		})
 	}
 }

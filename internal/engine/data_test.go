@@ -351,6 +351,7 @@ func TestGoldenInterruptedBuildLeavesNothing(t *testing.T) {
 			t.Errorf("build env %s left registered", env.Slug)
 		}
 	}
+	assertDoctorClean(t, e)
 	spec.Snapshots["seeded"].Steps[0] = orig
 	s2 := mustUp(t, e, spec)
 	cleanupEnv(t, e, s2, spec)
@@ -742,6 +743,7 @@ func TestForkFailureResumesParentAndLeavesNothing(t *testing.T) {
 			if len(ents) != 1 {
 				t.Errorf("%d data roots after a failed fork, want 1", len(ents))
 			}
+			assertDoctorClean(t, e)
 		})
 	}
 }

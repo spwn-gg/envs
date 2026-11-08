@@ -784,7 +784,11 @@ func (c *checker) checkHost(ctx context.Context) {
 			_ = l.Close()
 			info(fmt.Sprintf("proxy address %s is free", addr))
 		} else {
-			info(fmt.Sprintf("proxy address %s is in use", addr))
+			msg := fmt.Sprintf("proxy address %s is in use", addr)
+			if c.opts.DaemonAlive != nil && c.opts.DaemonAlive(ctx) {
+				msg += " (the spwn daemon is running; `spwn daemon status` says whether it serves it)"
+			}
+			info(msg)
 		}
 	}
 

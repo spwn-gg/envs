@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/spwn-gg/envs/internal/osproc"
+	"github.com/spwn-gg/envs/internal/registry"
 )
 
 // daemonMode switches the harness from --foreground to the daemon (PRD 007) and makes sure every env and the
@@ -468,5 +470,106 @@ func TestDaemonReexecOnNewBinary(t *testing.T) {
 	}
 	if after.OwnerPID != cur.PID {
 		t.Errorf("owner %d, daemon %d", after.OwnerPID, cur.PID)
+	}
+}
+
+// TestDoctorCLI covers PRD 009's CLI: exit codes 0, 1 and 2; --fix without a terminal or --yes skips destructive
+// fixes and says so; --fix --yes applies them and leaves paths outside spwn's directories alone. PATH has no
+// docker, so the test never sees or touches real containers.
+func TestDoctorCLI(t *testing.T) {
+	x := newE2E(t)
+	x.daemonMode("2m")
+	var env []string
+	for _, kv := range x.env {
+		if !strings.HasPrefix(kv, "PATH=") {
+			env = append(env, kv)
+		}
+	}
+	x.env = append(env, "PATH=/usr/bin:/bin")
+
+	if _, code := x.run("doctor"); code != 0 {
+		out, _ := x.run("doctor")
+		t.Fatalf("doctor on a clean state: %d\n%s", code, out)
+	}
+	if _, code := x.run("doctor", "--bogus"); code != 2 {
+		t.Errorf("doctor --bogus: exit %d, want 2", code)
+	}
+	orphan := filepath.Join(x.dir, "state", "spwn", "data", "envs", registry.NewID(time.Now()))
+	decoy := filepath.Join(x.dir, "decoy")
+	for _, d := range []string{filepath.Join(orphan, "db"), decoy} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, code := x.run("doctor")
+	if code != 1 || !strings.Contains(out, "data-root") {
+		t.Fatalf("doctor with an orphaned data root: %d\n%s", code, out)
+	}
+	out, code = x.run("doctor", "--json")
+	var rep struct {
+		OK       bool `json:"ok"`
+		Findings []struct {
+			Kind        string `json:"kind"`
+			Destructive bool   `json:"destructive"`
+		} `json:"findings"`
+	}
+	if err := json.Unmarshal([]byte(out), &rep); err != nil || rep.OK || code != 1 {
+		t.Fatalf("doctor --json: %d %v\n%s", code, err, out)
+	}
+
+	out, code = x.run("doctor", "--fix")
+	if code != 1 || !strings.Contains(out, "destructive fixes skipped") {
+		t.Errorf("doctor --fix without --yes: %d\n%s", code, out)
+	}
+	if _, err := os.Stat(orphan); err != nil {
+		t.Fatalf("--fix without --yes removed the data root")
+	}
+	out, code = x.run("doctor", "--fix", "--yes")
+	if code != 0 {
+		t.Fatalf("doctor --fix --yes: %d\n%s", code, out)
+	}
+	if _, err := os.Stat(orphan); err == nil {
+		t.Errorf("orphaned data root survived --fix --yes")
+	}
+	if _, err := os.Stat(decoy); err != nil {
+		t.Errorf("decoy outside spwn's directories was removed")
+	}
+	if out, code := x.run("doctor"); code != 0 {
+		t.Errorf("doctor after the fix: %d\n%s", code, out)
+	}
+}
+
+// TestDaemonProxyPortTaken is PRD 008 FR-8 end to end: with the proxy port held by another process, up succeeds
+// and spwn status says the proxy is unavailable.
+func TestDaemonProxyPortTaken(t *testing.T) {
+	x := newE2E(t)
+	x.daemonMode("2m")
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	port := l.Addr().(*net.TCPAddr).Port
+	cfg := fmt.Sprintf("port_range = \"47000-47999\"\nproxy_listen = %d\n", port)
+	if err := os.WriteFile(filepath.Join(x.dir, "config", "spwn", "config.toml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := x.run("up"); code != 0 {
+		t.Fatalf("up with the proxy port taken: %d\n%s", code, out)
+	}
+	want := fmt.Sprintf("proxy unavailable: 127.0.0.1:%d in use", port)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		out, _ := x.run("status")
+		if strings.Contains(out, want) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("status does not say %q:\n%s", want, out)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if out, _ := x.run("daemon", "status"); !strings.Contains(out, want) {
+		t.Errorf("daemon status does not say %q:\n%s", want, out)
 	}
 }

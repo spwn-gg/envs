@@ -105,13 +105,13 @@ fixed 3, nothing left
       staging directory, fork point, index entry or held port that no record accounts for: during `up` after
       allocation, during a golden build's steps, during a fork's pause, after a fork's worktree copy, during a save,
       and of the daemon with envs running.
-- [ ] After the daemon's `kill -9`, `doctor` reports the orphaned envs and `--fix` brings them back under a daemon
+- [x] After the daemon's `kill -9`, `doctor` reports the orphaned envs and `--fix` brings them back under a daemon
       without restarting healthy services.
-- [ ] `spwn doctor` changes nothing: a test snapshots the registry, data root and container list before and after.
-- [ ] Exit codes 0, 1 and 2; `--json` matches a golden file.
-- [ ] `--fix` without a terminal and without `--yes` applies only non-destructive fixes and says what it skipped.
-- [ ] The failure-injection teardown tables in the engine use `doctor.Check` as their oracle.
-- [ ] `doctor` never touches a container without spwn's labels or a path outside spwn's directories (a decoy
+- [x] `spwn doctor` changes nothing: a test snapshots the registry, data root and container list before and after.
+- [x] Exit codes 0, 1 and 2; `--json` matches a golden file.
+- [x] `--fix` without a terminal and without `--yes` applies only non-destructive fixes and says what it skipped.
+- [x] The failure-injection teardown tables in the engine use `doctor.Check` as their oracle.
+- [x] `doctor` never touches a container without spwn's labels or a path outside spwn's directories (a decoy
       container and directory survive `--fix --yes`).
 
 ## Out of scope
@@ -153,3 +153,14 @@ fixed 3, nothing left
   `data_root`; nothing lasting changes. Unreadable record files and worktree index entries are found through
   `registry.FileStore` (`Scan`, `IndexEntries`, `UnindexKey`); a `Store` that is not a `FileStore` skips those two
   checks.
+- **Decision:** `spwn doctor` (check only) runs in the CLI and never needs a daemon; `--fix` sends one job to the
+  daemon, the only registry writer, which starts one if needed. A daemon that starts adopts orphaned envs on its
+  own, so `fixed N` counts the problems found before that are gone after, not only the fixes the job applied.
+- **Decision:** the confirmation prompt appears only when stdin is a real terminal (a termios check, since
+  `/dev/null` is also a character device). Otherwise destructive fixes are skipped with a line saying how many.
+- **Verified (2026-11-08):** on a demo world, kill -9 of the daemon and of one service, then `spwn doctor` reported
+  both orphaned envs and the stale socket; `--fix` brought them under a new daemon, restarted only the dead service,
+  and kept the healthy one's pid. A service frozen with SIGSTOP was reported and thawed.
+- **Still open:** the kill -9 table covers only the daemon point (`TestDaemonKill9Adopts` and the manual run). Kills
+  during `up` after allocation, a golden build, a fork's pause, after a fork's worktree copy and during a save
+  still need their test.

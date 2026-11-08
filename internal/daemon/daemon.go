@@ -63,6 +63,9 @@ type daemon struct {
 	proxyUp     bool
 	prx         *proxy.Server
 
+	routesMu  sync.Mutex
+	conflicts map[string]bool // host conflicts already logged
+
 	stop     chan string // "" for shutdown, a binary path for re-exec
 	stopOnce sync.Once
 }
@@ -187,11 +190,7 @@ func (d *daemon) startProxy(ctx context.Context) {
 		t := time.NewTicker(500 * time.Millisecond)
 		defer t.Stop()
 		for {
-			if conflicts := d.prx.SetRoutes(d.eng.Routes(ctx)); len(conflicts) > 0 {
-				for _, c := range conflicts {
-					logf(d.opts.Log, "proxy: host %s of env %s is taken by another env", c.Host, c.Env)
-				}
-			}
+			d.refreshRoutes(ctx)
 			select {
 			case <-ctx.Done():
 				return
@@ -199,6 +198,22 @@ func (d *daemon) startProxy(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+// refreshRoutes rebuilds the proxy's route table from the registry. It runs on a ticker and after every job, so
+// a URL printed by up or fork answers at once. A host conflict is logged once, when it appears.
+func (d *daemon) refreshRoutes(ctx context.Context) {
+	d.routesMu.Lock()
+	defer d.routesMu.Unlock()
+	seen := map[string]bool{}
+	for _, c := range d.prx.SetRoutes(d.eng.Routes(ctx)) {
+		key := c.Host + " " + c.Env
+		seen[key] = true
+		if !d.conflicts[key] {
+			logf(d.opts.Log, "proxy: host %s of env %s is taken by another env", c.Host, c.Env)
+		}
+	}
+	d.conflicts = seen
 }
 
 func (d *daemon) setProxy(status string, up bool) {
@@ -297,8 +312,13 @@ func (d *daemon) handleStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, api.CodeUsage, err.Error())
 		return
 	}
+	run := func(ctx context.Context, log func(string)) (any, error) {
+		res, err := fn(ctx, log)
+		d.refreshRoutes(context.WithoutCancel(ctx))
+		return res, err
+	}
 	// Jobs outlive the request that started them; only the daemon's own lifetime bounds them.
-	id, err := d.jobs.Start(context.WithoutCancel(r.Context()), req.Verb, key, fn)
+	id, err := d.jobs.Start(context.WithoutCancel(r.Context()), req.Verb, key, run)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, api.CodeInternal, err.Error())
 		return

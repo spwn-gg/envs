@@ -1,6 +1,6 @@
 # 008: Preview proxy
 
-**Status:** In progress
+**Status:** Done
 **Priority:** P0
 **Owner:** Mark
 **Last updated:** 2026-11-08
@@ -76,16 +76,16 @@ api.p2xd.localhost      -> 127.0.0.1:41240   p2xd  api
 
 ## Acceptance criteria
 
-- [ ] Two envs from the same spec, both with route `web`, answer at `web.<slug1>.localhost:8642` and
+- [x] Two envs from the same spec, both with route `web`, answer at `web.<slug1>.localhost:8642` and
       `web.<slug2>.localhost:8642` with their own content; `<slug>.localhost:8642` reaches each env's first route.
-- [ ] A fork's routes appear within 1 s of the fork finishing and disappear within 1 s of its `down`, while a
+- [x] A fork's routes appear within 1 s of the fork finishing and disappear within 1 s of its `down`, while a
       websocket to the parent stays open.
-- [ ] A websocket echo and a server-sent-events stream pass through with no buffering (events arrive one by one).
-- [ ] An unknown host gets 404 listing live routes; a stopped upstream gets 502 naming env, service and port.
-- [ ] The upstream sees the original `Host` and the `X-Forwarded-*` headers.
-- [ ] Nothing listens on a non-loopback address.
-- [ ] With 8642 taken by another process, `up` still succeeds and `status` reports the proxy as unavailable.
-- [ ] A real browser opens `http://<route>.<slug>.localhost:8642` with no DNS or hosts-file change (manual check in
+- [x] A websocket echo and a server-sent-events stream pass through with no buffering (events arrive one by one).
+- [x] An unknown host gets 404 listing live routes; a stopped upstream gets 502 naming env, service and port.
+- [x] The upstream sees the original `Host` and the `X-Forwarded-*` headers.
+- [x] Nothing listens on a non-loopback address.
+- [x] With 8642 taken by another process, `up` still succeeds and `status` reports the proxy as unavailable.
+- [x] A real browser opens `http://<route>.<slug>.localhost:8642` with no DNS or hosts-file change (manual check in
       Chromium on this Mac).
 
 ## Out of scope
@@ -110,3 +110,10 @@ api.p2xd.localhost      -> 127.0.0.1:41240   p2xd  api
   `allowedHosts`); `spwn init` and the docs will tell users to allow `.localhost`.
 - **Open:** should the proxy instead rewrite `Host` to `127.0.0.1:<port>` per route (an opt-in
   `[ports.<name>] proxy_host = "upstream"`), for apps that cannot be configured?
+- **Decision:** `spwn status` asks a running daemon (never starting one) and prints
+  "proxy unavailable: <addr> in use" under the env when the proxy is down (FR-8).
+- **Verified (2026-11-08):** in the desktop app's Chromium browser pane, `http://<slug>.localhost:8642`,
+  `http://admin.<slug>.localhost:8642` and a fork's `http://web.<fork>.localhost:8642` (opened right after `spwn fork`
+  returned) showed each env's own page, with the original Host and X-Forwarded-Host. A server-sent-events stream
+  ticked through the proxy, and an unknown host got the 404 route list. No DNS or hosts-file change was needed.
+  `lsof` showed the daemon listening on 127.0.0.1:8642 only.

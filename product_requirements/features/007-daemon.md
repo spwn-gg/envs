@@ -1,6 +1,6 @@
 # 007: Per-user daemon and detached verbs
 
-**Status:** In progress
+**Status:** Done
 **Priority:** P0
 **Owner:** Mark
 **Last updated:** 2026-11-08
@@ -109,27 +109,27 @@ spwn daemon [stop | status]           # status: pid, version, uptime, envs, jobs
 
 ## Acceptance criteria
 
-- [ ] `spwn up` with no daemon running starts one, streams progress, prints the ready summary and exits 0 while the
+- [x] `spwn up` with no daemon running starts one, streams progress, prints the ready summary and exits 0 while the
       env keeps running; `spwn status` shows the daemon as owner.
-- [ ] A second `spwn up` in another worktree reuses the daemon (no second daemon process).
-- [ ] Two concurrent mutating verbs on one env run one after the other; on two envs they overlap.
-- [ ] `kill -9` of the daemon leaves services running; the next `spwn status` still shows them alive; the next
+- [x] A second `spwn up` in another worktree reuses the daemon (no second daemon process).
+- [x] Two concurrent mutating verbs on one env run one after the other; on two envs they overlap.
+- [x] `kill -9` of the daemon leaves services running; the next `spwn status` still shows them alive; the next
       mutating verb starts a daemon that adopts them; a service killed while no daemon ran is restarted on adoption.
-- [ ] A service the daemon adopted (not its child) that exits non-zero is restarted 3 times, then the env is
+- [x] A service the daemon adopted (not its child) that exits non-zero is restarted 3 times, then the env is
       `degraded`.
-- [ ] The daemon exits after its idle timeout with no live envs (tested with a short timeout); `spwn daemon stop`
+- [x] The daemon exits after its idle timeout with no live envs (tested with a short timeout); `spwn daemon stop`
       leaves services running.
-- [ ] Hooks and services started through the daemon see the caller's environment, not the daemon's (a variable set
+- [x] Hooks and services started through the daemon see the caller's environment, not the daemon's (a variable set
       only in the client's environment reaches a hook).
-- [ ] A client built with a different version makes the daemon re-exec and adopt, with no service restarted.
-- [ ] `fork` with `quiesce = "stop"` stops and restarts the owning services, counts no restarts, and gives a
+- [x] A client built with a different version makes the daemon re-exec and adopt, with no service restarted.
+- [x] `fork` with `quiesce = "stop"` stops and restarts the owning services, counts no restarts, and gives a
       consistent copy.
-- [ ] `reset` of a daemon-owned env happens in place, with no takeover message, and the env keeps its id and ports.
-- [ ] `up --foreground` behaves exactly as milestones 1 to 3 (their tests pass unchanged with `--foreground`).
-- [ ] Ctrl-C during a streaming `up` cancels the job and leaves the env `stopped`; `--detach` plus
+- [x] `reset` of a daemon-owned env happens in place, with no takeover message, and the env keeps its id and ports.
+- [x] `up --foreground` behaves exactly as milestones 1 to 3 (their tests pass unchanged with `--foreground`).
+- [x] Ctrl-C during a streaming `up` cancels the job and leaves the env `stopped`; `--detach` plus
       `spwn job attach` shows the same stream.
-- [ ] The socket directory is 0700 and the socket 0600.
-- [ ] The failure-injection teardown table runs through the daemon too and leaves nothing behind.
+- [x] The socket directory is 0700 and the socket 0600.
+- [x] The failure-injection teardown table runs through the daemon too and leaves nothing behind.
 
 ## Out of scope
 
@@ -156,5 +156,16 @@ spwn daemon [stop | status]           # status: pid, version, uptime, envs, jobs
   the daemon itself spawned is waited on directly.
 - **Decision (proposed):** `--foreground` stays a first-class mode, not a debug flag, for CI, devcontainers and
   Coder workspaces that cannot leave a process behind (design §1).
-- **Open:** should `spwn up` in daemon mode print a one-line hint that the env keeps running after the command
-  exits, for users coming from the attached behaviour?
+- **Decision:** `spwn up` in daemon mode ends its summary with "(the env keeps running; `spwn down` destroys it)",
+  for users coming from the attached behaviour.
+- **Decision:** `SPWN_FOREGROUND=1` is the same as `--foreground` on every verb, so CI and devcontainers set it once.
+  The milestone 1 to 3 end-to-end tests run with it set and pass unchanged.
+- **Decision:** `up` of an env the daemon already supervises and that is running returns its status without
+  touching it (idempotent), instead of starting the services a second time.
+- **Decision:** re-exec uses `exec(2)`, so the daemon keeps its pid. On start it therefore adopts every env it
+  owns on record but does not supervise in memory, not only envs whose owner is dead.
+- **Decision:** the daemon rebuilds the proxy route table when every job ends, as well as every 500 ms, so the URLs
+  `up` and `fork` print answer at once.
+- **Verified (2026-11-08):** every criterion above has a test (`cmd/spwn/daemon_e2e_test.go` runs the real binary;
+  `internal/daemon`, `internal/engine/supervise_test.go`, `internal/job`). The kill -9 adoption and re-exec were also
+  checked by hand on macOS. Not yet re-run in the Linux test runner image.

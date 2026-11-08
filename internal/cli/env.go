@@ -12,8 +12,10 @@ import (
 	"sort"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spwn-gg/envs/internal/api"
+	"github.com/spwn-gg/envs/internal/client"
 	"github.com/spwn-gg/envs/internal/config"
 	"github.com/spwn-gg/envs/internal/engine"
 	"github.com/spwn-gg/envs/internal/osproc"
@@ -367,6 +369,12 @@ func runStatus(ctx context.Context, args []string, asJSON bool, stdout, stderr i
 	printStatus(stdout, st)
 	for _, sc := range shared {
 		fmt.Fprintf(stdout, "shared fork %s %s %s (spwn status --env %s)\n", sc.Slug, sc.Label, sc.State, sc.Slug)
+	}
+	// PRD 008 FR-8: say when the daemon runs without its proxy. Status never starts a daemon.
+	pctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if ds, err := client.New(c.dirs.Socket).Status(pctx); err == nil && !ds.ProxyServing {
+		fmt.Fprintf(stdout, "proxy %s (URLs above will not answer until it is free)\n", ds.Proxy)
 	}
 	return ExitOK
 }

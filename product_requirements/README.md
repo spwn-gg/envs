@@ -43,8 +43,8 @@ Claude only implements feature PRDs marked `Approved` or `In progress`.
 | [004](features/004-golden-snapshots-and-reset.md) | Golden snapshots and reset | R7 | Done | P0 |
 | [005](features/005-world-fork.md) | World fork | R6 | Done | P0 |
 | [006](features/006-container-driver.md) | Container driver | R16 | Done | P0 |
-| [007](features/007-daemon.md) | Per-user daemon and detached verbs | NFR reliability, footprint | In progress | P0 |
-| [008](features/008-preview-proxy.md) | Preview proxy | R14 | In progress | P0 |
+| [007](features/007-daemon.md) | Per-user daemon and detached verbs | NFR reliability, footprint | Done | P0 |
+| [008](features/008-preview-proxy.md) | Preview proxy | R14 | Done | P0 |
 | [009](features/009-doctor.md) | spwn doctor | NFR reliability | In progress | P0 |
 
 <!-- Example row:

@@ -418,6 +418,10 @@ Recorded here and in the spec's "Decisions" section.
     the daemon (PRD 005).
 16. **Milestones reordered** (2026-11-08): the container driver moves ahead of the daemon, because the images-only
     benchmark and the Postgres consistency test need it (§0).
+17. **The daemon re-executes in place** (2026-11-08, PRD 007): a version mismatch makes the daemon `exec(2)` the
+    client's binary, so it keeps its pid. On start, a daemon therefore adopts every env it owns on record but does
+    not supervise in memory, as well as envs whose owner is dead. `up` of an env it already supervises returns the
+    running env unchanged. `spwn doctor` checks in the CLI with no daemon; `doctor --fix` runs as a daemon job.
 
 ## 11. Build order (P0)
 
@@ -428,7 +432,7 @@ Seven milestones. Milestones 1 and 2 are done on macOS; the order after them cha
 | 1 | **Foundation** (done). Parse and validate, allocate ports, run processes and hooks, `up`/`down`/`status`/`logs`. With no daemon yet, `up` runs attached and supervises its services. Feature PRDs [001](../product_requirements/features/001-spwn-toml-parser.md), [002](../product_requirements/features/002-foreground-env-lifecycle.md) | `paths`, `config`, `template`, `registry`, `ports`, `osproc`, `drivers/process`, `probe`, `hooks`, `engine`, `cli` | R1, R2, R3, R8 |
 | 2 | **Fork and data** (done; only the ZFS contract test awaits a Linux machine with ZFS). `dir` entries, copy-on-write backends, golden snapshots, save, reset, world fork. Feature PRDs [003](../product_requirements/features/003-data-entries.md), [004](../product_requirements/features/004-golden-snapshots-and-reset.md), [005](../product_requirements/features/005-world-fork.md) | `data`, `data/fs`, `data/pg`, `worktree`, `engine` | R5 (dir), R6, R7 |
 | 3 | **Container driver** (done). `image` services, data entries as bind mounts, fork pause through `docker pause`, readiness, checkpoints and `in` hooks inside containers; the bench world and the Postgres test move to images; the containerized test runner. Feature PRD [006](../product_requirements/features/006-container-driver.md) | `drivers/container`, `drivers` (`Runtime`), `engine`, `data/pg`, `testdata/ci` | R16 |
-| 4 | **Daemon.** Socket API, jobs, supervisor with adoption, proxy; `up` detaches, `--foreground` keeps today's behaviour; `doctor`. (The idle/TTL reaper is R21, P1.) Feature PRDs [007](../product_requirements/features/007-daemon.md), [008](../product_requirements/features/008-preview-proxy.md), [009](../product_requirements/features/009-doctor.md) | `api`, `job`, `daemon`, `proxy`, `client`, `doctor` | R14, NFR reliability |
+| 4 | **Daemon** (done; doctor's kill -9 table is still open). Socket API, jobs, supervisor with adoption, proxy; `up` detaches, `--foreground` keeps today's behaviour; `doctor`. (The idle/TTL reaper is R21, P1.) Feature PRDs [007](../product_requirements/features/007-daemon.md), [008](../product_requirements/features/008-preview-proxy.md), [009](../product_requirements/features/009-doctor.md) | `api`, `job`, `daemon`, `proxy`, `client`, `doctor` | R14, NFR reliability |
 | 5 | **Compose and adoption.** Compose override driver, `spwn init`, `pg-database` entries | `compose`, `drivers/compose`, `scaffold`, `data/pg` | R4, R13, R5 (pg-database) |
 | 6 | **Agent surface.** MCP server, context files, `env_fork` over jobs | `mcp`, `agentctx`, `logtail` | R9, R10 |
 | 7 | **Distribution and proof.** Claude Code install, Herdr contract, telemetry, ZFS/btrfs on a Linux box, benchmark publish | `install`, `telemetry` | R11, R12, R15 |
