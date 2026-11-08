@@ -3,7 +3,9 @@ package drivers
 import (
 	"context"
 	"io"
-	"os"
+	"time"
+
+	"github.com/spwn-gg/envs/internal/osproc"
 )
 
 // LabelEnv is the container label that ties a container to its env id.
@@ -26,24 +28,35 @@ const (
 type Service struct {
 	Name  string
 	EnvID string
-	// Run is the command line for process services.
+	// Run is the argv for process services (usually the spec's shell plus the
+	// run string).
 	Run []string
 	// Image is the container image for container services.
 	Image string
 	Dir   string
-	Env   []string
+	// Env is the complete environment the service runs with.
+	Env []string
 	// Ports maps the service's declared port names to host ports.
 	Ports map[string]int
-	// Stdout and Stderr are the opened log files for process services.
-	Stdout *os.File
-	Stderr *os.File
+	// LogPath is .spwn/logs/<service>.log; output is appended to it.
+	LogPath string
+	// StopSignal (default SIGTERM) and StopTimeout (default 10s) control
+	// Stop.
+	StopSignal  string
+	StopTimeout time.Duration
+	// ID identifies an already running process service, as recorded in the
+	// registry, so a process other than the one that started it can check,
+	// pause or stop it.
+	ID osproc.Identity
 }
 
 // Status is a driver's view of one service.
 type Status struct {
 	State ServiceState
-	// PGID is set for process services.
-	PGID int
+	// PID, PGID and StartTime are set for process services.
+	PID       int
+	PGID      int
+	StartTime time.Time
 	// ContainerID is set for container and compose services.
 	ContainerID string
 	Message     string
