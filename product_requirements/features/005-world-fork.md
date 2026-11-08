@@ -1,6 +1,6 @@
 # 005: World fork
 
-**Status:** In progress
+**Status:** Done
 **Priority:** P0
 **Owner:** Mark
 **Last updated:** 2026-11-08 (implemented; Postgres and bench-world runs unverified)
@@ -149,9 +149,9 @@ installed (and Linux for the ZFS and btrfs numbers), so this PRD stays In progre
       continuous write load gives a child that recovers, passes `amcheck`, and holds a prefix of the parent's rows.
       (`engine.TestPostgresForkConsistency` with Postgres 18 in the test runner container, pause 64 ms; and
       images-only with `engine.TestDockerForkConsistency` on this Mac, pauses 144 to 170 ms.)
-- [ ] The reference world fixture `testdata/bench-world` (Postgres and Redis as process services, an uploads
-      directory) forks four times on APFS, and the run records total time and each `pause_ms`. (The world and
-      `bench.sh` are written and `spwn check` passes on the world; running it needs Postgres, Redis and `jq`.)
+- [x] The reference world fixture `testdata/bench-world` (Postgres, Redis and an uploads directory) forks four
+      times on APFS, and the run records total time and each `pause_ms`. (`bench.sh`, images only since PRD 006
+      replaced the host-process services; results below.)
 
 ## Out of scope
 
@@ -201,3 +201,16 @@ installed (and Linux for the ZFS and btrfs numbers), so this PRD stays In progre
   only for process-owned Postgres (which ships its own `psql`); container-owned entries are checkpointed inside the
   container (PRD 006 FR-12). The bench-world criterion above will be met images-only, with PRD 006, instead of with
   host Postgres and Redis installs.
+- **Decision (2026-11-08, benchmark):** the bench world's load generator idles in forks (it checks
+  `SPWN_PARENT_ID`). With every fork running its own pgbench, each later fork paused longer (217, 277, 625, 967 ms)
+  because the machine carried one more load per fork; the NFR measures forking one world mid-run.
+
+Benchmark, 2026-11-08, Apple M3 Pro, APFS, Docker Desktop 4.66 (engine 29.9.2), images only: Postgres 17 seeded with
+pgbench scale 140 (3.1 GB on disk), Redis, 1,000 uploads (98 MB), pgbench load on the parent.
+
+| Measure | Result |
+| --- | --- |
+| Golden build (seeding) | about 90 s, once per input change |
+| `up` from the golden snapshot | 1.1 s to running |
+| Parent pause per fork, 4 forks | 225, 229, 235, 236 ms |
+| 4 forks, including each child's start | 23.0 s in total (about 2 s of it is each child's Postgres crash recovery) |

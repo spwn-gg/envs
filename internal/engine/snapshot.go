@@ -523,8 +523,10 @@ func (e *Engine) Reset(ctx context.Context, opts ResetOptions) (*Session, error)
 		logf(opts.Log, "reset    %s to %s", n, id)
 	}
 	hooksSrc := ""
-	if only := single(targets); only != "" && only != "empty" && len(targets) == len(ownedEntries(env)) {
-		hooksSrc = filepath.Join(st.Path(only), data.HooksDir)
+	if len(targets) == len(ownedEntries(env)) {
+		if src := hooksSourceFor(targets, st); src != "" {
+			hooksSrc = filepath.Join(st.Path(src), data.HooksDir)
+		}
 	}
 	if err := copyHooksDir(ctx, hooksSrc, filepath.Join(env.DataRoot, data.HooksDir)); err != nil {
 		return nil, err

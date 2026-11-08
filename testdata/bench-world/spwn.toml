@@ -39,10 +39,11 @@ image = "nginx:1.27-alpine"
 ports = { 80 = "api" }
 data = "uploads"
 
-# Keeps writing while the benchmark forks, so every fork is taken mid-run.
+# Keeps writing while the benchmark forks, so every fork is taken mid-run. Forks idle (they see
+# SPWN_PARENT_ID), so each fork is measured against the same load rather than one more per earlier fork.
 [services.load]
 image = "postgres:17"
-command = "sh -c 'until pg_isready -q -h {{ services.postgres.host }} -U postgres; do sleep 0.2; done; exec pgbench -n -c 2 -T 86400 -h {{ services.postgres.host }} -U postgres bench'"
+command = "sh -c '[ -n \"$SPWN_PARENT_ID\" ] && exec sleep 86400; until pg_isready -q -h {{ services.postgres.host }} -U postgres; do sleep 0.2; done; exec pgbench -n -c 2 -T 86400 -h {{ services.postgres.host }} -U postgres bench'"
 
 [data.pgdata]
 kind = "dir"

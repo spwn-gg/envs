@@ -874,3 +874,35 @@ func TestSaveWhileWriting(t *testing.T) {
 		}
 	})
 }
+
+// TestGoldenHashesHoldWithAnEmptyCache is a regression test from the first bench-world run: an env whose entries
+// come from one golden snapshot plus an empty, uncaptured cache entry must skip the provision hooks the build ran.
+func TestGoldenHashesHoldWithAnEmptyCache(t *testing.T) {
+	e := newTestEngine(t, t.TempDir())
+	root := t.TempDir()
+	spec := goldenFixture(t, root, filepath.Join(t.TempDir(), "steps"))
+	cache := addService(spec, "cache", "sleep", nil)
+	cache.Stage = config.StageInfra
+	cache.Ready = ready(config.Ready{Log: "sleeping"})
+	addData(spec, "cache", "cache", "empty")
+	spec.Snapshots["seeded"].Data = []string{"db"}
+	ctx := context.Background()
+	s := mustUp(t, e, spec)
+	defer cleanupEnv(t, e, s, spec)
+	env := s.Env()
+	if n := countLines(filepath.Join(env.Data["db"].Path, "migrations.log")); n != 1 {
+		t.Errorf("migrations ran %d times in total, want 1 (in the build only)", n)
+	}
+	if !exists(env.Data["cache"].Path) {
+		t.Errorf("empty cache entry not created")
+	}
+	// Reset to bases keeps them valid too.
+	_ = s.Stop(ctx)
+	s, err := e.Reset(ctx, ResetOptions{Caller: caller(root), Spec: spec, Target: Target{ID: env.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := countLines(filepath.Join(env.Data["db"].Path, "migrations.log")); n != 1 {
+		t.Errorf("after reset migrations ran %d times in total, want 1", n)
+	}
+}

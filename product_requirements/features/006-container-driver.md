@@ -1,6 +1,6 @@
 # 006: Container driver
 
-**Status:** In progress
+**Status:** Done
 **Priority:** P0
 **Owner:** Mark
 **Last updated:** 2026-11-08
@@ -157,9 +157,9 @@ its engine was restarted.
       (`engine.TestDockerRestartThenDegraded`; `engine.TestContainerRestartThenDegraded` against the fake.)
 - [x] `up` with an `image` service and no reachable runtime fails before allocating ports, naming the runtime.
       (`engine.TestContainerNoRuntimeRefusedBeforeAllocation`)
-- [ ] `testdata/bench-world` passes `spwn check`, uses images for every stateful service, and `bench.sh` forks it 4
-      times on this Mac with only spwn and Docker installed, printing each `pause_ms`. (The world passes `spwn
-      check` and uses only images; `bench.sh` needs only spwn, git and the container runtime. Not yet run.)
+- [x] `testdata/bench-world` passes `spwn check`, uses images for every stateful service, and `bench.sh` forks it 4
+      times on this Mac with only spwn and Docker installed, printing each `pause_ms`. (Run 2026-11-08; results in
+      PRD 005.)
 - [x] `testdata/ci/run.sh` runs `go test -tags integration_pg,integration_btrfs ./...` in the test runner image and
       the Postgres and btrfs suites pass there. (All 18 packages pass with `-race`; the btrfs, reflink and Postgres
       tests ran, not skipped.)

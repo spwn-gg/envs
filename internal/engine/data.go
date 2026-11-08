@@ -130,19 +130,21 @@ func (s *Session) materialize(ctx context.Context, caller Caller) error {
 	}
 
 	rootExists := exists(s.env.DataRoot)
-	whole := ""
+	// hashSource is the snapshot whose provision hashes are valid for this env, if any (see hooksSourceFor).
+	hashSource := ""
 	if !rootExists && len(missing) == len(s.spec.Data) {
-		// Clone the snapshot root whole when every entry comes from the same snapshot and lives in the root.
-		for name, src := range missing {
-			if src == "empty" || s.env.Data[name].Path != filepath.Join(s.env.DataRoot, name) || (whole != "" && whole != src) {
-				whole = "-"
-				break
-			}
-			whole = src
+		hashSource = hooksSourceFor(missing, st)
+	}
+	// Clone that snapshot's root whole when every snapshot-sourced entry comes from it and lives in the root: one
+	// clone instead of one per entry, and the provision hashes come with it.
+	whole := hashSource
+	for name, src := range missing {
+		if src != "empty" && s.env.Data[name].Path != filepath.Join(s.env.DataRoot, name) {
+			whole = ""
 		}
 	}
 	bases := map[string]string{}
-	if whole != "" && whole != "-" {
+	if whole != "" {
 		if err := os.MkdirAll(filepath.Dir(s.env.DataRoot), 0o755); err != nil {
 			return step(err)
 		}
@@ -150,10 +152,22 @@ func (s *Session) materialize(ctx context.Context, caller Caller) error {
 			return step(fmt.Errorf("cloning snapshot %s: %w", whole, err))
 		}
 		_ = os.Remove(filepath.Join(s.env.DataRoot, "snapshot.json"))
-		for name := range missing {
-			bases[name] = whole
+		var from, empty []string
+		for _, name := range sortedKeys(missing) {
+			bases[name] = missing[name]
+			if missing[name] == "empty" {
+				if err := os.MkdirAll(s.env.Data[name].Path, 0o755); err != nil {
+					return step(err)
+				}
+				empty = append(empty, name)
+			} else {
+				from = append(from, name)
+			}
 		}
-		logf(s.log, "data     %s from %s (%s)", strings.Join(sortedKeys(missing), ", "), whole, be.Kind())
+		logf(s.log, "data     %s from %s (%s)", strings.Join(from, ", "), whole, be.Kind())
+		if len(empty) > 0 {
+			logf(s.log, "data     %s empty", strings.Join(empty, ", "))
+		}
 	} else {
 		if err := be.CreateRoot(ctx, s.env.DataRoot); err != nil {
 			return step(err)
@@ -177,12 +191,9 @@ func (s *Session) materialize(ctx context.Context, caller Caller) error {
 			}
 			logf(s.log, "data     %s from %s (%s)", name, src, ebe.Kind())
 		}
-		// Provision hashes come along only when every entry was restored from one snapshot.
-		if !rootExists {
-			if only := single(missing); only != "" && only != "empty" {
-				if err := copyHooksDir(ctx, filepath.Join(st.Path(only), data.HooksDir), filepath.Join(s.env.DataRoot, data.HooksDir)); err != nil {
-					return step(err)
-				}
+		if hashSource != "" {
+			if err := copyHooksDir(ctx, filepath.Join(st.Path(hashSource), data.HooksDir), filepath.Join(s.env.DataRoot, data.HooksDir)); err != nil {
+				return step(err)
 			}
 		}
 	}
@@ -227,6 +238,40 @@ func entryBackend(root fs.Backend, rec registry.DataRecord) (fs.Backend, error) 
 		return root, nil
 	}
 	return fs.ForKind(fs.Kind(rec.Backend))
+}
+
+// hooksSourceFor returns the snapshot whose provision hashes describe an env whose entries come from targets
+// (entry -> snapshot id or "empty"), or "". A golden build creates every data entry and captures some, so its hashes
+// hold for "captured entries as in the snapshot, every other entry empty": that is, when all snapshot-sourced
+// entries come from one snapshot S and every empty entry is one S does not capture.
+func hooksSourceFor(targets map[string]string, st data.Store) string {
+	src := ""
+	for _, t := range targets {
+		if t == "empty" {
+			continue
+		}
+		if src != "" && src != t {
+			return ""
+		}
+		src = t
+	}
+	if src == "" {
+		return ""
+	}
+	meta, err := st.Get(src)
+	if err != nil {
+		return ""
+	}
+	captured := map[string]bool{}
+	for _, n := range meta.Entries {
+		captured[n] = true
+	}
+	for n, t := range targets {
+		if t == "empty" && captured[n] {
+			return ""
+		}
+	}
+	return src
 }
 
 func single(m map[string]string) string {

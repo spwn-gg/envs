@@ -118,9 +118,9 @@ the built binary. Unticked items need a Linux machine and stay open, so this PRD
 - [x] The `reflink` backend passes the contract test under `-tags integration_btrfs` (and XFS when available).
       (`fs.TestReflinkContract` on btrfs in the test runner container, `testdata/ci/run.sh`; XFS not available
       there.)
-- [ ] An explicit `path` on another filesystem warns at `up`; a clone across filesystems on a CoW backend is
-      refused with both paths named. (The refusal is verified by `fs.TestCrossFilesystemRefused`; the warning at
-      `up` is implemented but needs a second mounted filesystem to test, which was not set up on this machine.)
+- [x] An explicit `path` on another filesystem warns at `up`; a clone across filesystems on a CoW backend is
+      refused with both paths named. (`engine.TestExplicitPathOnAnotherFilesystemWarns` in the test runner, with
+      the data root on its overlay filesystem and the path on its btrfs mount; `fs.TestCrossFilesystemRefused`)
 - [x] A ZFS permission failure prints the `zfs allow` command (tested with a fake `zfs` on `PATH`).
       (`fs.TestZFSPermissionHint`)
 - [x] `status --json` reports each entry's path, backend and size. (`engine.TestDataEntryLifecycle`; manual run)
@@ -160,9 +160,12 @@ need Linux.
 - **Decision (2026-11-08, implementation):** a hook's skip-hash covers its command as written in `spwn.toml`, not
   the rendered command. The rendered command names env-specific paths (`{{ data.db.path }}`), so a hash recorded
   in one env would never match in a clone of its data and migrations would always re-run.
-- **Decision (2026-11-08):** when every entry of a new env comes from the same golden snapshot, the snapshot's
-  whole root is cloned in one operation (one `clonefile` on APFS, one `zfs clone` on ZFS), bringing the provision
-  hashes along. Otherwise entries are cloned one by one and provision hashes come along only if all entries share
-  one source.
+- **Decision (2026-11-08, revised after the first bench run):** a golden build creates every data entry and
+  captures some, so its provision hashes hold for "captured entries as in the snapshot, every other entry empty".
+  A new env (or a reset) whose snapshot-sourced entries all come from one snapshot S, and whose empty entries are
+  ones S does not capture, gets S's hashes; in that case S's root is cloned whole and the empty entries are
+  created beside it. The first rule (hashes only when every entry shares one source) re-ran 25 s of seeding on
+  every `up` of the bench world, whose Redis cache starts empty; `engine.TestGoldenHashesHoldWithAnEmptyCache`
+  guards it.
 - **Decision (2026-11-08):** an entry with an explicit `path` is destroyed on `down` only when that path is under
   spwn's own directories (the data root or the env's state directory); anything else is kept and reported.
