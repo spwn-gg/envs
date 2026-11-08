@@ -1,0 +1,236 @@
+package engine
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/spwn-gg/envs/internal/config"
+	"github.com/spwn-gg/envs/internal/registry"
+	"github.com/spwn-gg/envs/internal/template"
+)
+
+// stateDirName is the per-worktree state directory.
+const stateDirName = ".spwn"
+
+// worldContext is everything an env's templates, hooks and services can see. Secrets live only here, in memory.
+type worldContext struct {
+	spec *config.Spec
+	env  *registry.Env
+	// vars are template variables without secrets; secretVars adds "secrets.NAME" entries.
+	vars       map[string]string
+	secretVars map[string]string
+	secrets    map[string]string
+	// base is the environment every hook and service starts from: caller env, env_file vars, spwn vars.
+	base []string
+}
+
+func stateDir(root string) string { return filepath.Join(root, stateDirName) }
+
+// newWorldContext resolves the template context for env. Secrets are resolved from the caller's environment.
+func (e *Engine) newWorldContext(ctx context.Context, spec *config.Spec, env *registry.Env, caller Caller) (*worldContext, error) {
+	wc := &worldContext{spec: spec, env: env, vars: map[string]string{}, secrets: map[string]string{}}
+	v := wc.vars
+	v["name"] = spec.Name
+	v["env.id"] = env.ID
+	v["env.slug"] = env.Slug
+	v["env.parent"] = env.Parent
+	v["worktree.path"] = env.Worktree
+	v["state.dir"] = stateDir(env.Worktree)
+	v["git.branch"], v["git.sha"] = gitHead(ctx, env.Worktree)
+	for _, p := range spec.Ports {
+		port := env.Ports[p.Name]
+		v["ports."+p.Name] = strconv.Itoa(port)
+		if p.Route != "" && spec.Proxy.Enabled {
+			v["proxy."+p.Route+".url"] = e.proxyURL(spec, p.Route, env.Slug)
+		}
+	}
+	for name := range spec.Services {
+		v["services."+name+".host"] = "127.0.0.1"
+	}
+
+	if err := resolveSecrets(spec, caller, wc.secrets); err != nil {
+		return nil, err
+	}
+	wc.secretVars = make(map[string]string, len(v)+len(wc.secrets))
+	for k, val := range v {
+		wc.secretVars[k] = val
+	}
+	for k, val := range wc.secrets {
+		wc.secretVars["secrets."+k] = val
+	}
+
+	// The base environment: caller, then spwn variables, then env_file vars (which may use templates).
+	base := append([]string(nil), caller.Environ...)
+	base = append(base,
+		"SPWN_ENV_ID="+env.ID,
+		"SPWN_ENV_SLUG="+env.Slug,
+		"SPWN_PARENT_ID="+env.Parent,
+		"SPWN_WORKTREE="+env.Worktree,
+		"SPWN_CONTEXT="+filepath.Join(stateDir(env.Worktree), "context.json"),
+	)
+	for _, p := range spec.Ports {
+		port := strconv.Itoa(env.Ports[p.Name])
+		base = append(base, "SPWN_PORT_"+envName(p.Name)+"="+port, p.Env+"="+port)
+	}
+	fileVars := spec.EnvFile.Vars
+	keys := sortedKeys(fileVars)
+	for _, k := range keys {
+		vars := wc.vars
+		if spec.EnvFile.IncludeSecrets {
+			vars = wc.secretVars
+		}
+		val, err := template.Render(fileVars[k], vars)
+		if err != nil {
+			return nil, fmt.Errorf("env_file.vars.%s: %w", k, err)
+		}
+		base = append(base, k+"="+val)
+	}
+	wc.base = base
+	return wc, nil
+}
+
+func (e *Engine) proxyURL(spec *config.Spec, route, slug string) string {
+	host, err := template.Render(spec.Proxy.Host, map[string]string{
+		"route": route, "env.slug": slug, "domain": spec.Proxy.Domain,
+	})
+	if err != nil || host == "" {
+		host = route + "." + slug + "." + spec.Proxy.Domain
+	}
+	if e.deps.ProxyListen == 80 {
+		return "http://" + host
+	}
+	return "http://" + host + ":" + strconv.Itoa(e.deps.ProxyListen)
+}
+
+// render expands a template, with secrets available only when allowSecrets is true.
+func (wc *worldContext) render(s string, allowSecrets bool) (string, error) {
+	if allowSecrets {
+		return template.Render(s, wc.secretVars)
+	}
+	return template.Render(s, wc.vars)
+}
+
+// environ returns base plus extra (rendered "K=V" pairs) plus secrets when allowed.
+func (wc *worldContext) environ(extra map[string]string, allowSecrets bool) ([]string, error) {
+	out := append([]string(nil), wc.base...)
+	for _, k := range sortedKeys(extra) {
+		val, err := wc.render(extra[k], allowSecrets)
+		if err != nil {
+			return nil, fmt.Errorf("env.%s: %w", k, err)
+		}
+		out = append(out, k+"="+val)
+	}
+	if allowSecrets {
+		for _, k := range sortedKeys(wc.secrets) {
+			out = append(out, k+"="+wc.secrets[k])
+		}
+	}
+	return out, nil
+}
+
+// writeContextFile writes .spwn/context.json: every template variable except secrets (FR-14).
+func (wc *worldContext) writeContextFile() error {
+	path := filepath.Join(stateDir(wc.env.Worktree), "context.json")
+	b, err := json.MarshalIndent(wc.vars, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(path, append(b, '\n'))
+}
+
+// prepareStateDir creates .spwn/ with logs/ and hooks/ and a .gitignore that hides it from git.
+func prepareStateDir(root string) error {
+	dir := stateDir(root)
+	for _, d := range []string{dir, filepath.Join(dir, "logs"), filepath.Join(dir, "hooks")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return err
+		}
+	}
+	gi := filepath.Join(dir, ".gitignore")
+	if _, err := os.Stat(gi); os.IsNotExist(err) {
+		return os.WriteFile(gi, []byte("*\n"), 0o644)
+	}
+	return nil
+}
+
+func resolveSecrets(spec *config.Spec, caller Caller, out map[string]string) error {
+	s := spec.Secrets
+	if len(s.Refs) == 0 && len(s.Generate) == 0 {
+		return nil
+	}
+	if s.Provider != "" && s.Provider != "env" {
+		return fmt.Errorf("secrets provider %q: %w (arrives with R20)", s.Provider, ErrUnsupported)
+	}
+	var missing []string
+	for _, name := range sortedKeys(s.Refs) {
+		val, ok := caller.Getenv(s.Refs[name])
+		if !ok {
+			missing = append(missing, fmt.Sprintf("%s (from $%s)", name, s.Refs[name]))
+			continue
+		}
+		out[name] = val
+	}
+	if len(missing) > 0 && s.Required {
+		return fmt.Errorf("unresolved secrets: %s", strings.Join(missing, ", "))
+	}
+	for _, name := range s.Generate {
+		buf := make([]byte, 32)
+		if _, err := rand.Read(buf); err != nil {
+			return fmt.Errorf("generating secret %s: %w", name, err)
+		}
+		out[name] = hex.EncodeToString(buf)
+	}
+	return nil
+}
+
+func gitHead(ctx context.Context, dir string) (branch, sha string) {
+	run := func(args ...string) string {
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = dir
+		out, err := cmd.Output()
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSpace(string(out))
+	}
+	return run("rev-parse", "--abbrev-ref", "HEAD"), run("rev-parse", "HEAD")
+}
+
+func envName(name string) string {
+	return strings.ToUpper(strings.NewReplacer("-", "_", ".", "_").Replace(name))
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func writeFileAtomic(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	if err != nil {
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		os.Remove(tmp.Name())
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}

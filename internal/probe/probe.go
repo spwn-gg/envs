@@ -84,8 +84,10 @@ func Wait(ctx context.Context, c Check) error {
 	tctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	lp := &logProgress{offset: c.LogOffset}
-	tick := time.NewTicker(interval)
-	defer tick.Stop()
+	// Poll fast at first, since most services become ready within milliseconds, then back off to interval.
+	wait := min(25*time.Millisecond, interval)
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
 	var last error
 	for {
 		last = once(tctx, c, re, lp)
@@ -97,8 +99,10 @@ func Wait(ctx context.Context, c Check) error {
 			return fmt.Errorf("%s check %q: %w", c.Kind, c.Target, ctx.Err())
 		case <-tctx.Done():
 			return fmt.Errorf("%s check %q not ready after %v (last: %v): %w", c.Kind, c.Target, timeout, last, ErrTimeout)
-		case <-tick.C:
+		case <-timer.C:
 		}
+		wait = min(wait*2, interval)
+		timer.Reset(wait)
 	}
 }
 

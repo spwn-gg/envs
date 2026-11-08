@@ -1,9 +1,9 @@
 # 001: spwn.toml parser and `spwn check`
 
-**Status:** In progress
+**Status:** Done
 **Priority:** P0
 **Owner:** Mark
-**Last updated:** 2026-11-08
+**Last updated:** 2026-11-08 (implemented)
 **Requirements:** R1
 **Related:** [spec](../spec/spwn-toml-v1.md), [design §9 `config`, `template`](../../design/001-architecture.md), [002](002-foreground-env-lifecycle.md)
 
@@ -99,16 +99,26 @@ func Load(ctx context.Context, path string, opts LoadOptions) (*Spec, []Diagnost
 
 ## Acceptance criteria
 
-- [ ] The spec's minimal example and full example pass `spwn check` with zero errors.
-- [ ] Each FR-4 to FR-10 rule has at least one table-driven fixture under `internal/config/testdata/` that fails
-      with the expected key, message and position.
-- [ ] A file with five independent errors reports all five in one run.
-- [ ] A misspelled key and a misspelled service name each get a "did you mean" suggestion.
-- [ ] A template `{{ secrets.STRIPE_KEY }}` in a service without `secrets = true` is an error at its line.
-- [ ] `--json` output matches a golden file for a fixture with errors and warnings.
-- [ ] Exit codes are 0, 1 and 2 for a valid file, an invalid file, and a directory with no `spwn.toml`.
-- [ ] Every default listed in the spec is asserted in a test against the typed `Spec` of the minimal example.
-- [ ] `go test -race ./internal/config/... ./internal/template/... ./internal/cli/...` passes.
+Verified by the named tests (`go test -race ./...`) and a manual run of the built binary on 2026-11-08.
+
+- [x] The spec's minimal example and full example pass `spwn check` with zero errors. (`TestExamplesPass`,
+      `TestCheckExitCodes`; manual run)
+- [x] Each FR-4 to FR-10 rule has at least one table-driven fixture that fails with the expected key, message and
+      position. (`TestDiagnostics`, about 60 cases. The fixtures are inline TOML in the table, written to a temp
+      dir, rather than files under `internal/config/testdata/`; see decisions.)
+- [x] A file with five independent errors reports all five in one run. (`TestAllErrorsInOnePass`)
+- [x] A misspelled key and a misspelled service name each get a "did you mean" suggestion. (`TestDiagnostics`:
+      "unknown service key", "depends_on unknown")
+- [x] A template `{{ secrets.STRIPE_KEY }}` in a service without `secrets = true` is an error at its line.
+      (`TestDiagnostics`: "secret without secrets = true")
+- [x] `--json` output matches a golden file for a fixture with errors and warnings. (`TestCheckJSONGolden`)
+- [x] Exit codes are 0, 1 and 2 for a valid file, an invalid file, and a directory with no `spwn.toml`.
+      (`TestCheckExitCodes`, `TestCheckFindsFileFromWorkingDirectory`)
+- [x] Every default listed in the spec is asserted in a test against the typed `Spec` of the minimal example.
+      (`TestMinimalDefaults`, `TestFullExampleResolved`)
+- [x] `go test -race ./internal/config/... ./internal/template/... ./internal/cli/...` passes.
+
+NFR-2 measured manually: ten `spwn check` runs of the full example took 0.22 s in total, about 22 ms each.
 
 ## Out of scope
 
@@ -132,6 +142,17 @@ func Load(ctx context.Context, path string, opts LoadOptions) (*Spec, []Diagnost
 
 - **Decision (2026-11-08):** unknown keys are errors, not warnings. `version` is pinned, so a key spwn does not
   know is a typo or a newer spec, and either deserves a stop. Revisit if v1.x adds keys.
-- **Open:** literal `{{` escape. Proposed `{{ "{{" }}` to match Go and Helm habits; alternatives are `\{{` or none.
 - **Decision (2026-11-08):** `extends` is an error until a feature PRD covers it, because no R-ID owns it.
 - **Note for the skeleton:** `config.Spec` is a placeholder holding only `Origin`; this feature defines its fields.
+- **Decision (2026-11-08, implementation):** diagnostics fixtures live inline in the `TestDiagnostics` table
+  rather than as files under `testdata/`; only the two spec examples and the JSON golden fixture are files. The
+  table keeps each input next to its expected key, line and column.
+- **Decision (2026-11-08):** `FormatDiagnostic` omits the `key:` part when a diagnostic has no key (TOML syntax
+  errors), instead of printing `error: : message`.
+- **Decision (2026-11-08):** `spwn check` also checks an existing `spwn.local.toml` for known top-level keys and
+  warns that it is not applied yet (R22). `Load` with a profile returns an error diagnostic naming R22.
+- **Decision (2026-11-08):** `name` must be lowercase letters, digits and dashes, since it ends up in URLs and
+  Compose project names; when unset, the directory name is normalised to that form.
+- **Decision (2026-11-08):** a port `offset` must be below the port count rounded up to 10, which is how the spec
+  sizes the block. `[remote]` keys are type-checked (`placement` enum, `pool` integer) though otherwise ignored.
+- **Resolved:** the literal `{{` escape is `{{ "{{" }}`, as proposed.

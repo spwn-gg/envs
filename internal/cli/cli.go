@@ -119,6 +119,11 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		rest = rest[1:]
 	}
 
+	// Env verbs parse their own flags (--force, -n, -f, --profile).
+	if h, ok := envHandlers[verb]; ok {
+		return h(ctx, rest, *jsonOut, stdout, stderr)
+	}
+
 	fs := flag.NewFlagSet("spwn "+verb, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	verbJSON := fs.Bool("json", false, "machine-readable output")

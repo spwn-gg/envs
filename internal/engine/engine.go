@@ -2,70 +2,117 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
+	"strings"
 	"time"
 
+	"github.com/spwn-gg/envs/internal/config"
 	"github.com/spwn-gg/envs/internal/data/fs"
 	"github.com/spwn-gg/envs/internal/drivers"
-	"github.com/spwn-gg/envs/internal/osproc"
+	"github.com/spwn-gg/envs/internal/drivers/process"
+	"github.com/spwn-gg/envs/internal/hooks"
+	"github.com/spwn-gg/envs/internal/ports"
 	"github.com/spwn-gg/envs/internal/registry"
 	"github.com/spwn-gg/envs/internal/spwnerr"
 )
 
-// Spawner starts host processes. Tests script it; production uses osproc.
-type Spawner interface {
-	Spawn(ctx context.Context, cmd osproc.Command) (osproc.Identity, error)
+// Store is the registry the engine reads and writes. registry.FileStore implements it.
+type Store interface {
+	Get(ctx context.Context, id string) (*registry.Env, error)
+	List(ctx context.Context) ([]*registry.Env, error)
+	Put(ctx context.Context, env *registry.Env) error
+	Delete(ctx context.Context, id string) error
+	ByWorktree(ctx context.Context, path string) (string, error)
+	Index(ctx context.Context, path, id string) error
+	Unindex(ctx context.Context, path string) error
+	Lock(ctx context.Context) (release func() error, err error)
 }
 
-// Clock supplies time so timeouts and timestamps are testable.
+// Clock tells the engine the time; tests inject a fixed one.
 type Clock interface {
 	Now() time.Time
 }
 
-// SecretSource resolves a secret name to its value at spawn time. The env
-// implementation reads the caller's environment; a full secrets package is
-// P1.
-type SecretSource interface {
-	Lookup(ctx context.Context, name string) (string, error)
-}
+// SystemClock is the wall clock.
+type SystemClock struct{}
 
-// Deps are the collaborators an Engine needs.
+// Now returns time.Now.
+func (SystemClock) Now() time.Time { return time.Now() }
+
+// Deps are the engine's collaborators. Fields marked "later" are wired in later milestones and may be nil now.
 type Deps struct {
-	Spawner  Spawner
-	Backend  fs.Backend
-	Registry registry.Store
-	Runtime  drivers.Runtime
-	Clock    Clock
-	Secrets  SecretSource
+	Store   Store
+	Process *process.Driver
+	Hooks   *hooks.Runner
+	Clock   Clock
+	// PortRange is the machine-wide range envs take blocks from.
+	PortRange ports.Range
+	// PortProbe reports whether a port is free; nil uses the allocator's bind test.
+	PortProbe func(port int) bool
+	// Self identifies the process that will own envs it brings up (the foreground CLI).
+	Self registry.Process
+	// ProxyListen is the proxy port used to render preview URLs.
+	ProxyListen int
+
+	Backend fs.Backend      // later: milestone 2
+	Runtime drivers.Runtime // later: milestone 4
 }
 
-// Caller is the identity of the request: the environment and working
-// directory everything spawned on its behalf inherits.
+// Caller is the environment and working directory of the client that asked for an operation. Hooks and services
+// are spawned with the caller's environment, never the engine's own (design §1.1).
 type Caller struct {
 	Environ []string
 	Cwd     string
 }
 
+// Getenv returns a variable from the caller's environment.
+func (c Caller) Getenv(name string) (string, bool) {
+	prefix := name + "="
+	for i := len(c.Environ) - 1; i >= 0; i-- {
+		if strings.HasPrefix(c.Environ[i], prefix) {
+			return c.Environ[i][len(prefix):], true
+		}
+	}
+	return "", false
+}
+
 // UpOptions configures Up.
 type UpOptions struct {
 	Caller Caller
-	// Worktree is the repository checkout the env belongs to.
-	Worktree string
-	// Profile selects a [profiles.X] layer.
+	// Spec is the loaded, validated spec of the worktree; Spec.Root is the worktree.
+	Spec *config.Spec
+	// Profile must be empty until layering ships (R22).
 	Profile string
-	// Log receives job output.
+	// Log receives progress lines.
 	Log io.Writer
+}
+
+// DownOptions configures Down.
+type DownOptions struct {
+	Caller Caller
+	// Worktree selects the env by worktree path; ID selects it directly. One must be set.
+	Worktree string
+	ID       string
+	// Spec is the worktree's spec, used for teardown hooks and stop signals. It may be nil when the spec can no
+	// longer be loaded; teardown hooks are then skipped and services get SIGTERM.
+	Spec *config.Spec
+	// Force skips teardown hooks.
+	Force bool
+	Log   io.Writer
+	// OwnerWait bounds how long Down waits for a live foreground owner to exit after SIGTERM; default 60s.
+	OwnerWait time.Duration
 }
 
 // ForkOptions configures Fork.
 type ForkOptions struct {
 	Caller Caller
-	// Parent is the env to fork.
 	Parent string
 	Log    io.Writer
 }
 
-// ForkResult is what a fork returns to the agent.
+// ForkResult is what a fork returns to its caller: a complete new world.
 type ForkResult struct {
 	ID       string            `json:"id"`
 	Slug     string            `json:"slug"`
@@ -76,47 +123,67 @@ type ForkResult struct {
 	JobID    string            `json:"job_id,omitempty"`
 }
 
-// Engine runs the verbs.
+// ErrAlreadyUp means another live process owns the env.
+var ErrAlreadyUp = errors.New("env is already up")
+
+// ErrNoEnv means no env is registered for the worktree or id.
+var ErrNoEnv = errors.New("no env")
+
+// ErrUnsupported marks a spec feature that this build of spwn does not run yet.
+var ErrUnsupported = errors.New("not supported yet")
+
+// StepError reports which lifecycle step failed, with the tail of its output.
+type StepError struct {
+	Step string
+	Err  error
+	Tail []string
+}
+
+func (e *StepError) Error() string { return fmt.Sprintf("%s: %v", e.Step, e.Err) }
+
+// Unwrap returns the underlying error.
+func (e *StepError) Unwrap() error { return e.Err }
+
+// Engine runs the env verbs. It is a library: the foreground CLI hosts it now, the daemon later.
 type Engine struct {
 	deps Deps
 }
 
-// New returns an Engine over deps.
+// New returns an engine. Clock defaults to the wall clock and ProxyListen to 8642.
 func New(deps Deps) *Engine {
+	if deps.Clock == nil {
+		deps.Clock = SystemClock{}
+	}
+	if deps.ProxyListen == 0 {
+		deps.ProxyListen = 8642
+	}
+	if deps.Process == nil {
+		deps.Process = process.New()
+	}
+	if deps.Hooks == nil {
+		deps.Hooks = hooks.NewRunner()
+	}
 	return &Engine{deps: deps}
 }
 
-// Up creates or resumes the env for a worktree and returns its record.
-func (e *Engine) Up(ctx context.Context, opts UpOptions) (*registry.Env, error) {
-	return nil, spwnerr.NotImplemented("up")
-}
-
-// Down stops and destroys an env and its children.
-func (e *Engine) Down(ctx context.Context, caller Caller, id string, log io.Writer) error {
-	return spwnerr.NotImplemented("down")
-}
-
-// Fork creates a child env with its own ports, data and worktree.
+// Fork creates a child env with its own ports, data and worktree (milestone 2).
 func (e *Engine) Fork(ctx context.Context, opts ForkOptions) (*ForkResult, error) {
 	return nil, spwnerr.NotImplemented("fork")
 }
 
-// Reset returns an env's data to its base snapshot.
+// Reset returns an env's data to its base snapshot (milestone 2).
 func (e *Engine) Reset(ctx context.Context, caller Caller, id string, log io.Writer) error {
 	return spwnerr.NotImplemented("reset")
 }
 
-// Snapshot captures an env's data as a new golden snapshot and returns its id.
+// Snapshot captures an env's data as a new golden snapshot and returns its id (milestone 2).
 func (e *Engine) Snapshot(ctx context.Context, caller Caller, id, name string, log io.Writer) (string, error) {
 	return "", spwnerr.NotImplemented("snapshot")
 }
 
-// Status returns the env record with live service status folded in.
-func (e *Engine) Status(ctx context.Context, id string) (*registry.Env, error) {
-	return nil, spwnerr.NotImplemented("status")
-}
-
-// Logs streams the named services' logs to w.
-func (e *Engine) Logs(ctx context.Context, id string, services []string, follow bool, w io.Writer) error {
-	return spwnerr.NotImplemented("logs")
+func logf(w io.Writer, format string, args ...any) {
+	if w == nil {
+		return
+	}
+	fmt.Fprintf(w, "spwn: "+format+"\n", args...)
 }

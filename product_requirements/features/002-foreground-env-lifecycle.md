@@ -1,9 +1,9 @@
 # 002: Foreground env lifecycle: ports, process services, hooks
 
-**Status:** In progress
+**Status:** Done
 **Priority:** P0
 **Owner:** Mark
-**Last updated:** 2026-11-08
+**Last updated:** 2026-11-08 (implemented)
 **Requirements:** R2, R3, R8
 **Related:** [spec](../spec/spwn-toml-v1.md) "Lifecycle and hooks", "Ports and preview URLs", "Services";
 [design §1, §2, §3, §5, §11 milestone 1](../../design/001-architecture.md); depends on [001](001-spwn-toml-parser.md)
@@ -151,26 +151,46 @@ spwn: ready    k7mq running
 
 ## Acceptance criteria
 
-- [ ] Four `up`s of the same fixture repo in four worktrees, run concurrently, get four disjoint port blocks and
-      four running services that each answer on their own port.
-- [ ] A port held by a foreign listener inside the first candidate block makes the allocator take the next block.
-- [ ] Re-`up` after `down` in the same worktree reuses the id; re-`up` after Ctrl-C reuses the id and block.
-- [ ] Services start in stage and `depends_on` order, verified by a fixture whose services log start timestamps.
-- [ ] Each readiness check type passes and times out in a table-driven test.
-- [ ] A service that exits 1 is restarted 3 times, then the env is `degraded` and its siblings keep running.
-- [ ] A service that ignores `SIGTERM` is killed after `stop_timeout`; a service that spawns a grandchild leaves
-      no process behind after `down`.
-- [ ] A `create` hook with `inputs` runs on the first `up`, is skipped on the second, and runs again after an input
-      file changes or its `run` string changes.
-- [ ] A failing hook with `on_fail = "abort"` leaves the env `failed` and exits 1; with `"warn"`, `up` continues.
-- [ ] Every variable in FR-14 is present in a hook's and a service's environment; no secret value appears in
-      `.spwn/context.json`, `.spwn/logs/*` or `status --json`.
-- [ ] `kill -9` of the foreground `up`, then `spwn down`, leaves no live process from the env and all its ports
-      bindable.
-- [ ] A spec with an `image` service is refused before any port is allocated, naming R16.
-- [ ] Teardown is tested as heavily as start-up: a failure-injection table fails each `up` step in turn, then runs
+Verified by the named tests (`go test -race ./...`, repeated with `-count=5` for the engine) and a manual run of
+the built binary on 2026-11-08.
+
+- [x] Four `up`s of the same fixture repo in four worktrees, run concurrently, get four disjoint port blocks and
+      four running services that each answer on their own port. (`engine.TestFourConcurrentEnvsGetDisjointBlocks`)
+- [x] A port held by a foreign listener inside the first candidate block makes the allocator take the next block.
+      (`ports.TestAllocate`, `ports.TestAllocateRealListener`)
+- [x] Re-`up` after Ctrl-C reuses the id and block; `up` after `down` creates a new env, because `down` destroys
+      it. (`engine.TestReUpReusesIDAndBlock`; criterion corrected, see decisions)
+- [x] Services start in stage and `depends_on` order, verified by a fixture whose services log start timestamps.
+      (`engine.TestStageAndDependsOnOrder`)
+- [x] Each readiness check type passes and times out in a table-driven test. (`probe.TestWaitPassesAndTimesOut`,
+      `TestWaitLogAppearsLater`, `TestWaitTCPAppearsLater`)
+- [x] A service that exits 1 is restarted 3 times, then the env is `degraded` and its siblings keep running.
+      (`engine.TestRestartThenDegraded`)
+- [x] A service that ignores `SIGTERM` is killed after `stop_timeout`; a service that spawns a grandchild leaves
+      no process behind after `down`. (`process.TestStop`, `osproc.TestStopGroup`, `cmd/spwn TestKill9ThenDown`)
+- [x] A `create` hook with `inputs` runs on the first `up`, is skipped on the second, and runs again after an input
+      file changes or its `run` string changes. (`engine.TestHookInputsSkipAndRerun`, `hooks.TestRunSkipsUnchangedInputs`)
+- [x] A failing hook with `on_fail = "abort"` leaves the env `failed` and exits 1; with `"warn"`, `up` continues.
+      (`engine.TestHookOnFail`, `hooks.TestRunOnFail`)
+- [x] Every variable in FR-14 is present in a hook's and a service's environment; no secret value appears in
+      `.spwn/context.json`, `.spwn/logs/*` or `status --json`. (`engine.TestUpServeStatusDown`)
+- [x] `kill -9` of the foreground `up`, then `spwn down`, leaves no live process from the env and all its ports
+      bindable. (`cmd/spwn TestKill9ThenDown`, against the built binary)
+- [x] A spec with an `image` service is refused before any port is allocated, naming R16.
+      (`engine.TestUnsupportedRefusedBeforeAllocation`, which also covers compose, data, hook `in`, other secrets
+      providers and `--profile`; manual run of `spwn up` on the spec's full example)
+- [x] Teardown is tested as heavily as start-up: a failure-injection table fails each `up` step in turn, then runs
       `down`, and asserts no registry record, no live pgid and no held port remain.
-- [ ] `go test -race ./...` passes with no Docker or network access.
+      (`engine.TestFailureAtEachStepThenDown`)
+- [x] `go test -race ./...` passes with no Docker or network access.
+
+Non-functional targets measured manually on macOS (Apple silicon), 2026-11-08:
+
+| Target | Measured |
+| --- | --- |
+| NFR-1: `up` to `running` under 1 s, excluding hook and service start-up | 179 ms for four services, including their start-up |
+| NFR-2: overhead under 50 MB RSS supervising four services | 12 MB |
+| NFR-3: nothing left after `kill -9` of `up`, then `down` | verified by `TestKill9ThenDown` |
 
 ## Out of scope
 
@@ -205,8 +225,28 @@ spwn: ready    k7mq running
 - **Decision (2026-11-08):** the machine-wide lock guards allocation in this milestone. The design drops
   per-write locking once the daemon is the only writer; the lock file and its path stay the same.
 - **Decision (2026-11-08):** `on_fail` values are `abort` and `warn`, per spec. The skeleton's
-  `hooks.OnFailContinue` is renamed to `OnFailWarn`, and `hooks.Hook` gains `Env` and `Secrets` fields.
+  `hooks.OnFailContinue` is renamed to `OnFailWarn`, and `hooks.Hook` gains `Env` and `Secrets` fields. Done.
 - **Open:** should `up` in the foreground also print each service's log lines, prefixed with the service name, as
   `docker compose up` does? Proposed: yes, with `--quiet` to suppress.
 - **Open:** `generate` secrets change on every `up` because they can't be persisted. Acceptable for session
   secrets; a stable per-env value would need the secrets provider work in R20.
+- **Decision (2026-11-08, implementation):** `down` destroys the env, so a later `up` creates a new id. The
+  original acceptance criterion ("re-`up` after `down` reuses the id") contradicted FR-20 and the spec's
+  "Allocation" paragraph, which only promises reuse while the env exists; it was corrected.
+- **Decision (2026-11-08):** a path-only `ready.http` (e.g. `"/healthz"`) targets the `http` port named like the
+  service, else the first `http` port in declaration order. Process services do not declare which ports they own.
+- **Decision (2026-11-08):** readiness polling starts at 25 ms and doubles up to `interval`, so a service that is
+  ready at once is seen at once; `interval` stays the steady-state rate. Without it every service paid one full
+  interval (500 ms).
+- **Decision (2026-11-08):** `up` writes `.spwn/.gitignore` containing `*`, so the state directory never shows up
+  as untracked files in the user's repo.
+- **Decision (2026-11-08):** a `teardown` hook that fails with `on_fail = "abort"` stops `down` and leaves the env
+  running; `spwn down --force` skips teardown hooks.
+- **Decision (2026-11-08):** interrupting `up` (`SIGINT`) during start-up stops what started and leaves the env
+  `stopped`, not `failed`.
+- **Decision (2026-11-08):** with `--json`, env verbs report errors as an `api.Response` on stdout, the same shape
+  `spwn check` uses; human-readable errors always go to stderr.
+- **Decision (2026-11-08):** a hook's process group is stopped when the hook exits, so `daemon &` inside a hook
+  does not outlive it. Long-running processes belong in `[services]`.
+- **Decision (2026-11-08):** the worktree index canonicalises paths (absolute, cleaned, symlinks resolved), so
+  `/var/...` and `/private/var/...` on macOS are the same worktree.
