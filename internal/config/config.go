@@ -31,14 +31,6 @@ type Diagnostic struct {
 	Position Position
 }
 
-// Spec is the strictly decoded, merged environment spec. Field groups follow
-// the spwn.toml v1 sections; they are filled in by the config feature PRD and
-// stay empty in the skeleton.
-type Spec struct {
-	// Origin maps each dotted key path to the layer that set it.
-	Origin map[string]Position
-}
-
 // LoadOptions selects the layers to merge.
 type LoadOptions struct {
 	// Profile is the [profiles.X] layer to apply, if any.
