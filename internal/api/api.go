@@ -104,9 +104,10 @@ type DownArgs struct {
 // ForkArgs are the arguments of a fork job.
 type ForkArgs struct {
 	Target
-	Spec     string `json:"spec"`
-	Label    string `json:"label,omitempty"`
-	Worktree string `json:"worktree,omitempty"`
+	Spec  string `json:"spec"`
+	Label string `json:"label,omitempty"`
+	// Mode is the worktree fork mode: "clone" or "shared"; empty uses [fork].worktree.
+	Mode string `json:"mode,omitempty"`
 }
 
 // ResetArgs are the arguments of a reset job.
