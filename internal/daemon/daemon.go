@@ -446,8 +446,12 @@ func (d *daemon) jobFor(ctx context.Context, req api.Request) (job.Func, string,
 		return func(ctx context.Context, log func(string)) (any, error) {
 			opts := d.doctorOptions(caller, lineWriter(log))
 			fixed, after, err := doctor.Fix(ctx, opts, doctor.FixOptions{Destructive: a.Destructive})
-			if err != nil {
+			if err != nil && ctx.Err() != nil {
 				return nil, err
+			}
+			if err != nil {
+				// Failed fixes stay in after; report them and keep the rest of the result.
+				log("doctor: " + err.Error())
 			}
 			return map[string]any{"fixed": fixed, "after": after}, nil
 		}, "doctor", nil

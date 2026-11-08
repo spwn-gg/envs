@@ -39,6 +39,10 @@ func (e *Engine) Keep(sess *Session) {
 	sv := &supervision{sess: sess, cancel: cancel, done: make(chan struct{})}
 	id := sess.Env().ID
 	e.sup.mu.Lock()
+	if old := e.sup.m[id]; old != nil && old.sess == sess {
+		e.sup.mu.Unlock()
+		return // already supervised
+	}
 	if old := e.sup.m[id]; old != nil {
 		old.cancel()
 	}
@@ -247,9 +251,11 @@ func (e *Engine) AdoptOrphans(ctx context.Context, caller Caller, log io.Writer)
 		}
 		if env.Owner != nil {
 			if env.Owner.PID == e.deps.Self.PID {
-				continue
-			}
-			if alive, _ := osproc.Alive(ctx, osproc.Identity{PID: env.Owner.PID, StartTime: env.Owner.StartTime}); alive {
+				// Ours on record but not in memory: this process re-executed (PRD 007 FR-6) and keeps its pid.
+				if e.session(env.ID) != nil {
+					continue
+				}
+			} else if alive, _ := osproc.Alive(ctx, osproc.Identity{PID: env.Owner.PID, StartTime: env.Owner.StartTime}); alive {
 				continue
 			}
 		}

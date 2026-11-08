@@ -259,3 +259,54 @@ run = "true"
 		}
 	}
 }
+
+// TestAdoptedServiceRestartsThenDegrades is PRD 007's criterion for adopted services: one that is not the
+// daemon's child and exits is restarted up to maxRestarts times, then the env is degraded.
+func TestAdoptedServiceRestartsThenDegrades(t *testing.T) {
+	first, next := daemonPair(t)
+	root := t.TempDir()
+	spec := testSpec(root)
+	spec.Name = "flaky"
+	addService(spec, "flaky", "exit", map[string]string{"HELPER_CODE": "1", "HELPER_DELAY": "1h"})
+	steady := addService(spec, "steady", "sleep", nil)
+	steady.Ready = ready(config.Ready{Log: "sleeping"})
+	// After adoption the service fails fast every time it is started.
+	failing := testSpec(root)
+	failing.Name = "flaky"
+	addService(failing, "flaky", "exit", map[string]string{"HELPER_CODE": "1", "HELPER_DELAY": "200ms"})
+	s2 := addService(failing, "steady", "sleep", nil)
+	s2.Ready = ready(config.Ready{Log: "sleeping"})
+	next.deps.LoadSpec = func(_ context.Context, env *registry.Env) (*config.Spec, error) { return specFor(failing, env), nil }
+
+	ctx := context.Background()
+	s, err := first.Up(ctx, UpOptions{Caller: caller(root), Spec: spec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.Keep(s)
+	before := s.Env()
+	first.DetachAll()
+	if err := next.AdoptOrphans(ctx, caller(root), nil); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = next.Release(ctx, before.ID, true)
+		_ = next.Down(ctx, DownOptions{Caller: caller(root), ID: before.ID, Spec: failing})
+	})
+	if r, _ := next.deps.Store.Get(ctx, before.ID); r.Services["flaky"].PID != before.Services["flaky"].PID {
+		t.Fatalf("healthy flaky was restarted on adoption")
+	}
+	// The adopted process (not a child of next) exits with a failure.
+	_ = syscall.Kill(-before.Services["flaky"].PGID, syscall.SIGKILL)
+	waitFor(t, "degraded", func() bool {
+		r, _ := next.deps.Store.Get(ctx, before.ID)
+		return r.State == registry.StateDegraded
+	})
+	r, _ := next.deps.Store.Get(ctx, before.ID)
+	if got := r.Services["flaky"].Restarts; got != maxRestarts {
+		t.Errorf("restarts = %d, want %d", got, maxRestarts)
+	}
+	if alive, _ := osproc.Alive(ctx, osproc.Identity{PID: r.Services["steady"].PID, StartTime: r.Services["steady"].StartTime}); !alive {
+		t.Errorf("steady stopped when flaky degraded")
+	}
+}

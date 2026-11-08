@@ -61,6 +61,7 @@ func TestMain(m *testing.M) {
 type e2e struct {
 	t    *testing.T
 	bin  string
+	dir  string
 	repo string
 	env  []string
 }
@@ -120,8 +121,10 @@ ready = { http = "/" }
 		"XDG_CONFIG_HOME="+filepath.Join(dir, "config"),
 		"XDG_STATE_HOME="+filepath.Join(dir, "state"),
 		"XDG_RUNTIME_DIR="+filepath.Join(dir, "run"),
+		// Milestone 1-3 behaviour (PRD 007: their tests pass unchanged with --foreground); daemon tests drop it.
+		"SPWN_FOREGROUND=1",
 	)
-	return &e2e{t: t, bin: bin, repo: repo, env: append(env, gitEnv[len(os.Environ()):]...)}
+	return &e2e{t: t, bin: bin, dir: dir, repo: repo, env: append(env, gitEnv[len(os.Environ()):]...)}
 }
 
 // dataSpec replaces spwn.toml with one whose service counts up in a data entry.

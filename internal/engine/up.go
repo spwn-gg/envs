@@ -101,6 +101,14 @@ func (e *Engine) Up(ctx context.Context, opts UpOptions) (*Session, error) {
 	if err := e.checkRuntime(ctx, spec, opts.Caller); err != nil {
 		return nil, err
 	}
+	// Idempotent under the daemon (PRD 007): an env this process already supervises and that is running is
+	// returned as it is, not started a second time.
+	if id, err := e.deps.Store.ByWorktree(ctx, spec.Root); err == nil && id != "" {
+		if s := e.session(id); s != nil && s.Env().State == registry.StateRunning {
+			logf(opts.Log, "env %s already running", s.Env().Slug)
+			return s, nil
+		}
+	}
 	env, err := e.allocate(ctx, spec)
 	if err != nil {
 		return nil, err
