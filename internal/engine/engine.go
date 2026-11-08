@@ -62,6 +62,8 @@ type Deps struct {
 
 	// Runtime runs the container CLI; nil uses the docker CLI (PRD 006).
 	Runtime drivers.Runtime
+	// LoadSpec loads an env's spec for adoption; nil reads its worktree's spwn.toml.
+	LoadSpec func(ctx context.Context, env *registry.Env) (*config.Spec, error)
 }
 
 // Caller is the environment and working directory of the client that asked for an operation. Hooks and services
@@ -175,6 +177,8 @@ func (e *StepError) Unwrap() error { return e.Err }
 type Engine struct {
 	deps       Deps
 	containers *container.Driver
+	sup        supervisor
+	specs      specCache
 }
 
 // New returns an engine. Clock defaults to the wall clock and ProxyListen to 8642.
@@ -197,7 +201,11 @@ func New(deps Deps) *Engine {
 	if deps.Runtime == nil {
 		deps.Runtime = drivers.DockerCLI{}
 	}
-	return &Engine{deps: deps, containers: container.New(deps.Runtime)}
+	if deps.LoadSpec == nil {
+		deps.LoadSpec = LoadSpec
+	}
+	return &Engine{deps: deps, containers: container.New(deps.Runtime),
+		sup: supervisor{m: map[string]*supervision{}}, specs: specCache{m: map[string]cachedSpec{}}}
 }
 
 func logf(w io.Writer, format string, args ...any) {

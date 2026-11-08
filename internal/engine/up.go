@@ -37,6 +37,8 @@ type Session struct {
 	env     *registry.Env
 	started []string // service names in start order
 	svcs    map[string]drivers.Service
+	// held services were stopped on purpose; their channel closes when they are started again.
+	held map[string]chan struct{}
 }
 
 // Env returns a copy of the env record as this session knows it.
@@ -112,7 +114,7 @@ func (e *Engine) newSession(spec *config.Spec, env *registry.Env, log io.Writer)
 	if env.Services == nil {
 		env.Services = map[string]registry.ServiceRecord{}
 	}
-	return &Session{e: e, spec: spec, log: log, env: env, svcs: map[string]drivers.Service{}}
+	return &Session{e: e, spec: spec, log: log, env: env, svcs: map[string]drivers.Service{}, held: map[string]chan struct{}{}}
 }
 
 // run brings the session's env up and records the outcome: running, failed, or stopped when interrupted.
@@ -735,6 +737,13 @@ func (s *Session) httpPortFor(service string) (int, bool) {
 // Supervise keeps the env's services running until ctx is done, restarting on failure per their policy, then
 // stops every service and leaves the env stopped with its id and port block kept (PRD 002 FR-17).
 func (s *Session) Supervise(ctx context.Context) error {
+	s.Watch(ctx)
+	return s.Stop(context.Background())
+}
+
+// Watch supervises the env's services until ctx is done and returns without stopping them, so a daemon that
+// exits or re-executes leaves them running for the next one to adopt (PRD 007 FR-9).
+func (s *Session) Watch(ctx context.Context) {
 	var wg sync.WaitGroup
 	s.mu.Lock()
 	names := append([]string(nil), s.started...)
@@ -747,9 +756,7 @@ func (s *Session) Supervise(ctx context.Context) error {
 		}()
 	}
 	<-ctx.Done()
-	err := s.Stop(context.Background())
 	wg.Wait()
-	return err
 }
 
 func (s *Session) watch(ctx context.Context, name string) {
@@ -761,6 +768,18 @@ func (s *Session) watch(ctx context.Context, name string) {
 		code, err := s.e.driverFor(ds).Wait(ctx, ds)
 		if ctx.Err() != nil || err != nil {
 			return
+		}
+		// A service stopped on purpose (quiesce = "stop", PRD 007 FR-13) is not a failure: wait to be resumed.
+		s.mu.Lock()
+		resumed, held := s.held[name]
+		s.mu.Unlock()
+		if held {
+			select {
+			case <-resumed:
+				continue
+			case <-ctx.Done():
+				return
+			}
 		}
 		s.mu.Lock()
 		rec := s.env.Services[name]

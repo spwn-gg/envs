@@ -489,7 +489,11 @@ func (e *Engine) Reset(ctx context.Context, opts ResetOptions) (*Session, error)
 		}
 	}
 
-	// Take the env over from a live owner (PRD 004 FR-11).
+	// An env this process supervises is reset in place (PRD 007 FR-14); one a foreground process owns is taken
+	// over (PRD 004 FR-11).
+	if err := e.releaseIfMine(ctx, env); err != nil {
+		return nil, err
+	}
 	if err := e.takeOver(ctx, env, opts.OwnerWait, opts.Log); err != nil {
 		return nil, err
 	}

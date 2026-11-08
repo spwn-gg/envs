@@ -2,6 +2,8 @@ package paths
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -64,6 +66,12 @@ func Resolve(getenv func(string) string) (Dirs, error) {
 	d.DataRoot = filepath.Join(d.State, "data")
 	d.WorktreeRoot = filepath.Join(d.State, "worktrees")
 	d.Socket = filepath.Join(d.Runtime, "daemon.sock")
+	if len(d.Socket) > maxSocketPath {
+		// Unix socket paths are limited (104 bytes on macOS); fall back to a short, per-user, deterministic path in
+		// the temp dir, inside a 0700 directory the daemon creates (PRD 007 edge case).
+		sum := sha256.Sum256([]byte(d.Socket))
+		d.Socket = filepath.Join(os.TempDir(), "spwn-"+hex.EncodeToString(sum[:])[:12], "d.sock")
+	}
 	return d, nil
 }
 
@@ -182,3 +190,6 @@ func parseRange(s string) (int, int, error) {
 	}
 	return l, h, nil
 }
+
+// maxSocketPath keeps socket paths under the smallest platform limit (macOS sun_path is 104 bytes).
+const maxSocketPath = 100

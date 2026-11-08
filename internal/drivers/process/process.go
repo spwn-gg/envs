@@ -74,7 +74,23 @@ func (d *Driver) Start(ctx context.Context, svc drivers.Service) (drivers.Status
 func (d *Driver) Wait(ctx context.Context, svc drivers.Service) (int, error) {
 	p := d.proc(svc)
 	if p == nil {
-		return -1, fmt.Errorf("waiting for %s: not started by this driver", svc.Name)
+		// Not this driver's child (an adopted service, PRD 007 FR-10): poll its identity. The exit code is unknown,
+		// so it is reported as -1, which restart policies treat as a failure.
+		if svc.ID.PID == 0 {
+			return -1, fmt.Errorf("waiting for %s: not started by this driver", svc.Name)
+		}
+		t := time.NewTicker(adoptPoll)
+		defer t.Stop()
+		for {
+			if alive, _ := osproc.Alive(ctx, svc.ID); !alive && !osproc.GroupAlive(svc.ID.PGID) {
+				return -1, nil
+			}
+			select {
+			case <-ctx.Done():
+				return -1, ctx.Err()
+			case <-t.C:
+			}
+		}
 	}
 	select {
 	case <-p.Done():
@@ -289,3 +305,9 @@ func (d *Driver) Exec(ctx context.Context, svc drivers.Service, req drivers.Exec
 }
 
 var _ drivers.Driver = (*Driver)(nil)
+
+// adoptPoll is how often an adopted (non-child) process is checked (PRD 007 decision).
+const adoptPoll = 500 * time.Millisecond
+
+// Has reports whether this driver started svc and still holds its process.
+func (d *Driver) Has(svc drivers.Service) bool { return d.proc(svc) != nil }

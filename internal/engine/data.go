@@ -361,6 +361,34 @@ func (e *Engine) capture(ctx context.Context, c captureSpec) (paused time.Durati
 	if c.pause {
 		owners = e.owners(ctx, c)
 	}
+	// quiesce = "stop" owners are stopped through their supervising session and started again afterwards.
+	var stopNames []string
+	var kept []pauser
+	for _, o := range owners {
+		if d := c.spec.Data[ownedEntry(c, o.service)]; d != nil && d.Quiesce == "stop" {
+			stopNames = append(stopNames, o.service)
+			continue
+		}
+		kept = append(kept, o)
+	}
+	owners = kept
+	if len(stopNames) > 0 {
+		sess := e.session(c.env.ID)
+		if sess == nil {
+			return 0, fmt.Errorf("quiesce = \"stop\" for %v needs the env's supervising session", stopNames)
+		}
+		holdStart := time.Now()
+		resume, err := sess.Hold(ctx, stopNames)
+		if err != nil {
+			return 0, err
+		}
+		defer func() {
+			if rerr := resume(context.Background()); rerr != nil && err == nil {
+				err = rerr
+			}
+			paused = time.Since(holdStart)
+		}()
+	}
 	// Containers flush to their bind mounts before they are frozen (PRD 006 FR-15); a paused container cannot exec.
 	for _, o := range owners {
 		if o.ds != nil {
@@ -448,6 +476,16 @@ func pruneRoot(root string, keep []string) error {
 		}
 	}
 	return nil
+}
+
+// ownedEntry returns the captured entry the service owns.
+func ownedEntry(c captureSpec, service string) string {
+	for _, n := range c.entries {
+		if d := c.spec.Data[n]; d != nil && d.Service == service {
+			return n
+		}
+	}
+	return ""
 }
 
 // pauser is one owner to pause during a capture: a process group, or a container (ds set).

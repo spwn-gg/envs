@@ -52,8 +52,10 @@ func (e *Engine) Fork(ctx context.Context, opts ForkOptions) (*Session, *ForkRes
 		return nil, nil, fmt.Errorf("--worktree %q: want clone or shared", mode)
 	}
 	for _, n := range sortedKeys(pspec.Data) {
-		if pspec.Data[n].Quiesce == "stop" {
-			return nil, nil, fmt.Errorf("data.%s: quiesce = \"stop\" %w until the daemon exists (milestone 3); use \"pause\"", n, ErrUnsupported)
+		// Stopping a service on purpose needs its supervisor's cooperation, which only a session this process
+		// keeps can give (PRD 007 FR-13).
+		if pspec.Data[n].Quiesce == "stop" && e.session(parent.ID) == nil {
+			return nil, nil, fmt.Errorf("data.%s: quiesce = \"stop\" needs the env to be supervised by the daemon; it is %w for an env a foreground process owns (use \"pause\")", n, ErrUnsupported)
 		}
 	}
 

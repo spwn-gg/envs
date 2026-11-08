@@ -781,7 +781,7 @@ func TestForkRefusesUnsupportedModes(t *testing.T) {
 		t.Errorf("branch mode: %v", err)
 	}
 	spec.Data["a"].Quiesce = "stop"
-	if _, _, err := e.Fork(ctx, ForkOptions{Caller: caller(root), Spec: spec, Parent: Target{Worktree: root}}); !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "milestone 3") {
+	if _, _, err := e.Fork(ctx, ForkOptions{Caller: caller(root), Spec: spec, Parent: Target{Worktree: root}}); !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "supervised by the daemon") {
 		t.Errorf("quiesce stop: %v", err)
 	}
 }

@@ -65,7 +65,12 @@ func (e *Engine) downOne(ctx context.Context, env *registry.Env, spec *config.Sp
 		}
 	}
 
-	// 2. a live foreground owner stops its own services.
+	// 2. supervision this process holds must let go first, or it would restart what is about to stop.
+	if err := e.releaseIfMine(ctx, env); err != nil {
+		logf(opts.Log, "warning: stopping supervision of %s: %v", env.Slug, err)
+	}
+
+	// 3. a live foreground owner stops its own services.
 	if env.Owner != nil && env.Owner.PID != e.deps.Self.PID {
 		owner := osproc.Identity{PID: env.Owner.PID, StartTime: env.Owner.StartTime}
 		if alive, _ := osproc.Alive(ctx, owner); alive {
@@ -89,12 +94,12 @@ func (e *Engine) downOne(ctx context.Context, env *registry.Env, spec *config.Sp
 		}
 	}
 
-	// 3. stop whatever is still alive, dependents first, verifying identity so a reused pid is never signalled.
+	// 4. stop whatever is still alive, dependents first, verifying identity so a reused pid is never signalled.
 	if err := e.stopRecorded(ctx, spec, env, opts.Caller.Environ, opts.Log); err != nil {
 		return err
 	}
 
-	// 4. data, then the worktree of a clone-mode child (PRD 005 FR-13).
+	// 5. data, then the worktree of a clone-mode child (PRD 005 FR-13).
 	if err := e.destroyData(ctx, env, opts.Log); err != nil {
 		return err
 	}
@@ -116,7 +121,7 @@ func (e *Engine) downOne(ctx context.Context, env *registry.Env, spec *config.Sp
 		}
 	}
 
-	// 5. forget the env and unlink it from its parent.
+	// 6. forget the env and unlink it from its parent.
 	release, err := e.deps.Store.Lock(ctx)
 	if err != nil {
 		return err

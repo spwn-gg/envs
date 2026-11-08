@@ -67,3 +67,81 @@ type JobEvent struct {
 	Result json.RawMessage `json:"result,omitempty"`
 	Error  *Error          `json:"error,omitempty"`
 }
+
+// JobStarted is the first event of a streamed job; it carries the job id so a client can cancel it.
+const JobStarted JobEventKind = "started"
+
+// Verbs the daemon runs as jobs (PRD 007 FR-7).
+const (
+	VerbUp        = "up"
+	VerbDown      = "down"
+	VerbFork      = "fork"
+	VerbReset     = "reset"
+	VerbSnapshot  = "snapshot"
+	VerbDoctorFix = "doctor-fix"
+)
+
+// Target selects an env: by id or slug, else by worktree.
+type Target struct {
+	ID       string `json:"id,omitempty"`
+	Worktree string `json:"worktree,omitempty"`
+}
+
+// UpArgs are the arguments of an up job. Spec is the path of the spwn.toml the client validated.
+type UpArgs struct {
+	Spec    string `json:"spec"`
+	Profile string `json:"profile,omitempty"`
+}
+
+// DownArgs are the arguments of a down job; Spec may be empty when the spec no longer loads.
+type DownArgs struct {
+	Target
+	Spec           string `json:"spec,omitempty"`
+	Force          bool   `json:"force,omitempty"`
+	RemoveWorktree bool   `json:"remove_worktree,omitempty"`
+}
+
+// ForkArgs are the arguments of a fork job.
+type ForkArgs struct {
+	Target
+	Spec     string `json:"spec"`
+	Label    string `json:"label,omitempty"`
+	Worktree string `json:"worktree,omitempty"`
+}
+
+// ResetArgs are the arguments of a reset job.
+type ResetArgs struct {
+	Target
+	Spec string `json:"spec"`
+	To   string `json:"to,omitempty"`
+}
+
+// SnapshotArgs are the arguments of a snapshot (save) job.
+type SnapshotArgs struct {
+	Target
+	Spec string `json:"spec"`
+	Name string `json:"name,omitempty"`
+}
+
+// DoctorFixArgs are the arguments of a doctor fix run inside the daemon (PRD 009 FR-13).
+type DoctorFixArgs struct {
+	Destructive bool `json:"destructive"`
+}
+
+// DaemonStatus is what `spwn daemon status` reports.
+type DaemonStatus struct {
+	PID     int       `json:"pid"`
+	Version string    `json:"version"`
+	Started time.Time `json:"started"`
+	// Envs are the slugs of envs the daemon supervises.
+	Envs []string `json:"envs"`
+	Jobs int      `json:"jobs"`
+	// Proxy is the proxy's address when it serves, or why it does not.
+	Proxy        string `json:"proxy"`
+	ProxyServing bool   `json:"proxy_serving"`
+}
+
+// ReexecArgs ask the daemon to re-execute itself as Binary (PRD 007 FR-6).
+type ReexecArgs struct {
+	Binary string `json:"binary"`
+}
