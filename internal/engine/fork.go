@@ -27,7 +27,7 @@ func (e *Engine) Fork(ctx context.Context, opts ForkOptions) (*Session, *ForkRes
 	if parent.State != registry.StateRunning && parent.State != registry.StateDegraded {
 		return nil, nil, fmt.Errorf("env %s is %s; only a running or degraded env can be forked", parent.Slug, parent.State)
 	}
-	if err := checkNotFrozen(parent); err != nil {
+	if err := e.checkNotFrozen(ctx, parent, opts.Caller.Environ); err != nil {
 		return nil, nil, err
 	}
 	pspec := specFor(opts.Spec, parent)
@@ -35,6 +35,9 @@ func (e *Engine) Fork(ctx context.Context, opts ForkOptions) (*Session, *ForkRes
 		return nil, nil, errors.New("fork: no spec")
 	}
 	if err := CheckSupported(pspec, ""); err != nil {
+		return nil, nil, err
+	}
+	if err := e.checkRuntime(ctx, pspec, opts.Caller); err != nil {
 		return nil, nil, err
 	}
 	mode := opts.Worktree

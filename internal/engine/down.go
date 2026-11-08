@@ -1,14 +1,17 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
+	"sync"
 	"syscall"
 	"time"
 
@@ -87,7 +90,7 @@ func (e *Engine) downOne(ctx context.Context, env *registry.Env, spec *config.Sp
 	}
 
 	// 3. stop whatever is still alive, dependents first, verifying identity so a reused pid is never signalled.
-	if err := e.stopRecorded(ctx, spec, env, opts.Log); err != nil {
+	if err := e.stopRecorded(ctx, spec, env, opts.Caller.Environ, opts.Log); err != nil {
 		return err
 	}
 
@@ -141,7 +144,7 @@ func (e *Engine) downOne(ctx context.Context, env *registry.Env, spec *config.Sp
 	return nil
 }
 
-func (e *Engine) stopRecorded(ctx context.Context, spec *config.Spec, env *registry.Env, logw io.Writer) error {
+func (e *Engine) stopRecorded(ctx context.Context, spec *config.Spec, env *registry.Env, cliEnv []string, logw io.Writer) error {
 	var order []string
 	if spec != nil {
 		order = sortServicesReverseDeps(spec)
@@ -162,6 +165,19 @@ func (e *Engine) stopRecorded(ctx context.Context, spec *config.Spec, env *regis
 	var errs []error
 	for _, name := range order {
 		rec, ok := env.Services[name]
+		if ok && rec.ContainerID != "" {
+			ds := recordedContainer(env, name, rec, cliEnv, spec)
+			if running, paused := e.containerState(ctx, cliEnv, rec.ContainerID); running || paused {
+				if paused {
+					_ = e.containers.Resume(ctx, ds)
+				}
+				logf(logw, "stop     %s (container %s)", name, ds.Container.Name)
+			}
+			if err := e.containers.Stop(ctx, ds); err != nil {
+				errs = append(errs, fmt.Errorf("stopping %s: %w", name, err))
+			}
+			continue
+		}
 		if !ok || rec.PGID == 0 {
 			continue
 		}
@@ -192,17 +208,24 @@ func (e *Engine) stopRecorded(ctx context.Context, spec *config.Spec, env *regis
 			errs = append(errs, fmt.Errorf("stopping %s: %w", name, err))
 		}
 	}
+	// Containers are found by label too, so one left by a crashed spwn is removed with its network (PRD 006 FR-16).
+	if envHasContainers(env, spec) {
+		if err := e.containers.RemoveEnv(ctx, cliEnv, env.ID, networkName(env)); err != nil {
+			errs = append(errs, fmt.Errorf("removing containers: %w", err))
+		}
+	}
 	return errors.Join(errs...)
 }
 
 // ServiceView is one service in a status report.
 type ServiceView struct {
-	Name     string `json:"name"`
-	State    string `json:"state"`
-	PID      int    `json:"pid,omitempty"`
-	Alive    bool   `json:"alive"`
-	Ready    bool   `json:"ready"`
-	Restarts int    `json:"restarts,omitempty"`
+	Name      string `json:"name"`
+	Container string `json:"container,omitempty"`
+	State     string `json:"state"`
+	PID       int    `json:"pid,omitempty"`
+	Alive     bool   `json:"alive"`
+	Ready     bool   `json:"ready"`
+	Restarts  int    `json:"restarts,omitempty"`
 }
 
 // DataView is one data entry in a status report (PRD 003 FR-11).
@@ -283,8 +306,12 @@ func (e *Engine) view(ctx context.Context, env *registry.Env, spec *config.Spec)
 	}
 	for _, name := range sortedKeys(env.Services) {
 		rec := env.Services[name]
-		sv := ServiceView{Name: name, State: rec.State, PID: rec.PID, Restarts: rec.Restarts}
-		if rec.PID > 0 {
+		sv := ServiceView{Name: name, State: rec.State, PID: rec.PID, Restarts: rec.Restarts, Container: rec.ContainerID}
+		switch {
+		case rec.ContainerID != "":
+			running, paused := e.containerState(ctx, nil, rec.ContainerID)
+			sv.Alive = running && !paused
+		case rec.PID > 0:
 			sv.Alive, _ = osproc.Alive(ctx, osproc.Identity{PID: rec.PID, PGID: rec.PGID, StartTime: rec.StartTime})
 		}
 		sv.Ready = rec.Ready && sv.Alive
@@ -323,18 +350,121 @@ type LogsOptions struct {
 	Grep     string
 }
 
-// Logs writes the env's service logs to w. It reads files only and works for stopped envs too.
+// Logs writes the env's service logs to w. Process services' logs are files; container services' output comes from
+// the runtime (PRD 006 FR-8). It works for stopped envs too, as far as their logs still exist.
 func (e *Engine) Logs(ctx context.Context, opts LogsOptions, w io.Writer) error {
 	dir := filepath.Join(opts.Worktree, stateDirName)
-	if env, err := e.lookup(ctx, opts.ID, opts.Worktree); err == nil {
+	env, err := e.lookup(ctx, opts.ID, opts.Worktree)
+	if err == nil {
 		dir = stateDirOf(env)
 	} else if !errors.Is(err, ErrNoEnv) || opts.Worktree == "" {
 		return err
 	}
-	return logtail.Tail(ctx, logtail.Options{
-		Dir: filepath.Join(dir, "logs"), Services: opts.Services,
-		Lines: opts.Lines, Follow: opts.Follow, Grep: opts.Grep,
-	}, w)
+	want := map[string]bool{}
+	for _, s := range opts.Services {
+		want[s] = true
+	}
+	var containers []drivers.Service
+	var files []string
+	if env != nil {
+		for _, name := range sortedKeys(env.Services) {
+			rec := env.Services[name]
+			if rec.ContainerID == "" || (len(want) > 0 && !want[name]) {
+				continue
+			}
+			containers = append(containers, recordedContainer(env, name, rec, nil, nil))
+		}
+	}
+	for _, s := range opts.Services {
+		if env == nil || env.Services[s].ContainerID == "" {
+			files = append(files, s)
+		}
+	}
+	tailFiles := len(containers) == 0 || len(want) == 0 || len(files) > 0
+	if len(containers) == 0 {
+		return logtail.Tail(ctx, logtail.Options{Dir: filepath.Join(dir, "logs"), Services: opts.Services,
+			Lines: opts.Lines, Follow: opts.Follow, Grep: opts.Grep}, w)
+	}
+	var re *regexp.Regexp
+	if opts.Grep != "" {
+		if re, err = regexp.Compile(opts.Grep); err != nil {
+			return err
+		}
+	}
+	lines := opts.Lines
+	if lines == 0 {
+		lines = 200
+	}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	errs := make(chan error, len(containers)+1)
+	run := func(fn func() error) {
+		if opts.Follow {
+			wg.Add(1)
+			go func() { defer wg.Done(); errs <- fn() }()
+			return
+		}
+		errs <- fn()
+	}
+	if tailFiles {
+		run(func() error {
+			return logtail.Tail(ctx, logtail.Options{Dir: filepath.Join(dir, "logs"), Services: files,
+				Lines: opts.Lines, Follow: opts.Follow, Grep: opts.Grep}, &lockedWriter{mu: &mu, w: w})
+		})
+	}
+	for _, ds := range containers {
+		pw := &prefixWriter{prefix: ds.Name + " | ", mu: &mu, w: w, re: re}
+		run(func() error { return e.containers.Logs(ctx, ds, lines, opts.Follow, pw) })
+	}
+	wg.Wait()
+	close(errs)
+	var all []error
+	for err := range errs {
+		if err != nil && ctx.Err() == nil {
+			all = append(all, err)
+		}
+	}
+	return errors.Join(all...)
+}
+
+type lockedWriter struct {
+	mu *sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}
+
+// prefixWriter writes whole lines with a prefix, filtered by re when set.
+type prefixWriter struct {
+	prefix string
+	mu     *sync.Mutex
+	w      io.Writer
+	re     *regexp.Regexp
+	buf    []byte
+}
+
+func (p *prefixWriter) Write(b []byte) (int, error) {
+	p.buf = append(p.buf, b...)
+	for {
+		i := bytes.IndexByte(p.buf, '\n')
+		if i < 0 {
+			return len(b), nil
+		}
+		line := p.buf[:i+1]
+		if p.re == nil || p.re.Match(line) {
+			p.mu.Lock()
+			_, err := io.WriteString(p.w, p.prefix+string(line))
+			p.mu.Unlock()
+			if err != nil {
+				return len(b), err
+			}
+		}
+		p.buf = p.buf[i+1:]
+	}
 }
 
 func firstNonEmpty(s ...string) string {

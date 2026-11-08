@@ -23,19 +23,25 @@ const stateDirName = ".spwn"
 
 // worldContext is everything an env's templates, hooks and services can see. Secrets live only here, in memory.
 type worldContext struct {
-	spec *config.Spec
-	env  *registry.Env
+	spec   *config.Spec
+	env    *registry.Env
+	caller Caller
 	// vars are template variables without secrets; secretVars adds "secrets.NAME" entries.
 	vars       map[string]string
 	secretVars map[string]string
 	secrets    map[string]string
 	// base is the environment every hook and service starts from: caller env, env_file vars, spwn vars.
 	base []string
+	// inside* are the same, seen from inside a container on the env's network (PRD 006 FR-9): container ports
+	// for ports a container maps, service aliases as hosts, mounts as data paths. insideBase carries no caller
+	// environment, which means nothing inside an image (FR-4).
+	insideVars, insideSecretVars map[string]string
+	insideBase                   []string
 }
 
 // newWorldContext resolves the template context for env. Secrets are resolved from the caller's environment.
 func (e *Engine) newWorldContext(ctx context.Context, spec *config.Spec, env *registry.Env, caller Caller) (*worldContext, error) {
-	wc := &worldContext{spec: spec, env: env, vars: map[string]string{}, secrets: map[string]string{}}
+	wc := &worldContext{spec: spec, env: env, caller: caller, vars: map[string]string{}, secrets: map[string]string{}}
 	v := wc.vars
 	v["name"] = spec.Name
 	v["env.id"] = env.ID
@@ -106,7 +112,122 @@ func (e *Engine) newWorldContext(ctx context.Context, spec *config.Spec, env *re
 		base = append(base, k+"="+val)
 	}
 	wc.base = base
+	if err := wc.buildInside(); err != nil {
+		return nil, err
+	}
 	return wc, nil
+}
+
+// buildInside derives the in-container view of the context (PRD 006 FR-9).
+func (wc *worldContext) buildInside() error {
+	spec, env := wc.spec, wc.env
+	insidePort := map[string]int{}
+	for _, name := range spec.ServiceNames() {
+		svc := spec.Services[name]
+		if svc.Driver != config.DriverContainer && svc.Driver != config.DriverCompose {
+			continue
+		}
+		for cport, pname := range svc.PortMap {
+			insidePort[pname] = cport
+		}
+	}
+	iv := make(map[string]string, len(wc.vars))
+	for k, v := range wc.vars {
+		iv[k] = v
+	}
+	for pname, cport := range insidePort {
+		iv["ports."+pname] = strconv.Itoa(cport)
+	}
+	for name, svc := range spec.Services {
+		if svc.Driver == config.DriverContainer || svc.Driver == config.DriverCompose {
+			iv["services."+name+".host"] = name
+		}
+	}
+	for name, d := range spec.Data {
+		if d.Mount != "" {
+			iv["data."+name+".path"] = d.Mount
+		}
+	}
+	for _, name := range sortedKeys(spec.Data) {
+		if u := spec.Data[name].URL; u != "" {
+			val, err := template.Render(u, iv)
+			if err != nil {
+				return fmt.Errorf("data.%s.url: %w", name, err)
+			}
+			iv["data."+name+".url"] = val
+		}
+	}
+	isv := make(map[string]string, len(iv)+len(wc.secrets))
+	for k, v := range iv {
+		isv[k] = v
+	}
+	for k, v := range wc.secrets {
+		isv["secrets."+k] = v
+	}
+	wc.insideVars, wc.insideSecretVars = iv, isv
+
+	base := []string{"SPWN_ENV_ID=" + env.ID, "SPWN_ENV_SLUG=" + env.Slug, "SPWN_PARENT_ID=" + env.Parent}
+	for _, p := range spec.Ports {
+		port := iv["ports."+p.Name]
+		base = append(base, "SPWN_PORT_"+envName(p.Name)+"="+port, p.Env+"="+port)
+	}
+	vars := iv
+	if spec.EnvFile.IncludeSecrets {
+		vars = isv
+	}
+	for _, k := range sortedKeys(spec.EnvFile.Vars) {
+		val, err := template.Render(spec.EnvFile.Vars[k], vars)
+		if err != nil {
+			return fmt.Errorf("env_file.vars.%s: %w", k, err)
+		}
+		base = append(base, k+"="+val)
+	}
+	wc.insideBase = base
+	return nil
+}
+
+// renderInside expands a template as seen from inside a container.
+func (wc *worldContext) renderInside(s string, allowSecrets bool) (string, error) {
+	if allowSecrets {
+		return template.Render(s, wc.insideSecretVars)
+	}
+	return template.Render(s, wc.insideVars)
+}
+
+// insideEnviron is a container's environment: the in-container base, extra (rendered inside), and secrets when
+// allowed. Later entries win.
+func (wc *worldContext) insideEnviron(extra map[string]string, allowSecrets bool) ([]string, error) {
+	out := append([]string(nil), wc.insideBase...)
+	for _, k := range sortedKeys(extra) {
+		val, err := wc.renderInside(extra[k], allowSecrets)
+		if err != nil {
+			return nil, fmt.Errorf("env.%s: %w", k, err)
+		}
+		out = append(out, k+"="+val)
+	}
+	if allowSecrets {
+		for _, k := range sortedKeys(wc.secrets) {
+			out = append(out, k+"="+wc.secrets[k])
+		}
+	}
+	return dedupeEnv(out), nil
+}
+
+// dedupeEnv keeps the last value of each name, in first-seen order.
+func dedupeEnv(env []string) []string {
+	last := map[string]int{}
+	for i, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		last[name] = i
+	}
+	out := make([]string, 0, len(last))
+	for i, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		if last[name] == i {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 func (e *Engine) proxyURL(spec *config.Spec, route, slug string) string {

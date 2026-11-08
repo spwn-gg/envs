@@ -11,6 +11,7 @@ import (
 	"github.com/spwn-gg/envs/internal/config"
 	"github.com/spwn-gg/envs/internal/data/fs"
 	"github.com/spwn-gg/envs/internal/drivers"
+	"github.com/spwn-gg/envs/internal/drivers/container"
 	"github.com/spwn-gg/envs/internal/drivers/process"
 	"github.com/spwn-gg/envs/internal/hooks"
 	"github.com/spwn-gg/envs/internal/ports"
@@ -59,7 +60,8 @@ type Deps struct {
 	// Detect picks the copy backend for a directory; nil uses fs.Detect.
 	Detect func(ctx context.Context, dir string) (fs.Backend, error)
 
-	Runtime drivers.Runtime // later: milestone 4
+	// Runtime runs the container CLI; nil uses the docker CLI (PRD 006).
+	Runtime drivers.Runtime
 }
 
 // Caller is the environment and working directory of the client that asked for an operation. Hooks and services
@@ -154,6 +156,9 @@ var ErrUnsupported = errors.New("not supported yet")
 // ErrFrozen means a service of the env is stopped by SIGSTOP, as a crashed fork can leave it (PRD 005 NFR-2).
 var ErrFrozen = errors.New("service is frozen")
 
+// ErrNoRuntime means the spec has container services and no container runtime answers (PRD 006 FR-17).
+var ErrNoRuntime = errors.New("no container runtime")
+
 // StepError reports which lifecycle step failed, with the tail of its output.
 type StepError struct {
 	Step string
@@ -168,7 +173,8 @@ func (e *StepError) Unwrap() error { return e.Err }
 
 // Engine runs the env verbs. It is a library: the foreground CLI hosts it now, the daemon later.
 type Engine struct {
-	deps Deps
+	deps       Deps
+	containers *container.Driver
 }
 
 // New returns an engine. Clock defaults to the wall clock and ProxyListen to 8642.
@@ -188,7 +194,10 @@ func New(deps Deps) *Engine {
 	if deps.Detect == nil {
 		deps.Detect = fs.Detect
 	}
-	return &Engine{deps: deps}
+	if deps.Runtime == nil {
+		deps.Runtime = drivers.DockerCLI{}
+	}
+	return &Engine{deps: deps, containers: container.New(deps.Runtime)}
 }
 
 func logf(w io.Writer, format string, args ...any) {

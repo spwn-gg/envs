@@ -1,0 +1,174 @@
+//go:build integration_docker
+
+package engine
+
+import (
+	"bytes"
+	"context"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/spwn-gg/envs/internal/config"
+	"github.com/spwn-gg/envs/internal/drivers"
+	"github.com/spwn-gg/envs/internal/drivers/container"
+	"github.com/spwn-gg/envs/internal/registry"
+)
+
+// dockerEngine is a test engine on the real docker CLI. These tests pull postgres:17, redis:7 and busybox.
+func dockerEngine(t *testing.T) *Engine {
+	t.Helper()
+	e := newTestEngine(t, t.TempDir())
+	e.deps.Runtime = drivers.DockerCLI{}
+	e.containers = container.New(e.deps.Runtime)
+	if err := e.containers.Available(context.Background(), nil); err != nil {
+		t.Skipf("no container runtime: %v", err)
+	}
+	return e
+}
+
+// psqlIn runs a query with the container's own psql and returns its output.
+func psqlIn(t *testing.T, e *Engine, env registry.Env, sql string) string {
+	t.Helper()
+	ds := recordedContainer(&env, "postgres", env.Services["postgres"], nil, nil)
+	var out bytes.Buffer
+	code, err := e.containers.Exec(context.Background(), ds, drivers.ExecRequest{
+		Argv: []string{"psql", "-qtA", "-U", "postgres", "-c", sql}, Stdout: &out, Stderr: &out})
+	if err != nil || code != 0 {
+		t.Fatalf("psql %q in %s: %d %v\n%s", sql, env.Slug, code, err, out.String())
+	}
+	return strings.TrimSpace(out.String())
+}
+
+func pgSpec(root string) *config.Spec {
+	spec := testSpec(root)
+	spec.Name = "dockertest"
+	spec.Fork = config.Fork{Worktree: "shared", Branch: "spwn/{{ env.slug }}"}
+	addPort(spec, "pg", config.ProtocolTCP)
+	addPort(spec, "redis", config.ProtocolTCP)
+	pg := addContainer(spec, "postgres", "postgres:17", map[int]string{5432: "pg"})
+	pg.Env = map[string]string{"POSTGRES_HOST_AUTH_METHOD": "trust"}
+	pg.StopTimeout = 30 * time.Second
+	pg.Ready = ready(config.Ready{Cmd: "pg_isready -q -U postgres -p {{ ports.pg }}", Timeout: 120 * time.Second})
+	d := addData(spec, "pgdata", "postgres", "empty")
+	d.Mount = "/var/lib/postgresql/data"
+	redis := addContainer(spec, "redis", "redis:7", map[int]string{6379: "redis"})
+	redis.Ready = ready(config.Ready{TCP: "redis", Timeout: 60 * time.Second})
+	rd := addData(spec, "redisdata", "redis", "empty")
+	rd.Mount = "/data"
+	h := addHook(spec, config.HookProvision, "schema", `psql -q -U postgres -c "create table if not exists t (id bigserial primary key, v int not null)"`)
+	h.In = "postgres"
+	return spec
+}
+
+// TestDockerPostgresRedis: images only, no Postgres or Redis tools on the host (PRD 006 acceptance).
+func TestDockerPostgresRedis(t *testing.T) {
+	e := dockerEngine(t)
+	root := t.TempDir()
+	spec := pgSpec(root)
+	ctx := context.Background()
+	s, err := e.Up(ctx, UpOptions{Caller: caller(root), Spec: spec})
+	if err != nil {
+		t.Fatalf("up: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = s.Stop(ctx)
+		_ = e.Down(ctx, DownOptions{Caller: caller(root), Worktree: root, Spec: spec})
+	})
+	env := s.Env()
+	psqlIn(t, e, env, "insert into t (v) values (42)")
+	if got := psqlIn(t, e, env, "select v from t"); got != "42" {
+		t.Errorf("row = %q", got)
+	}
+	st, err := e.Status(ctx, "", root, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sv := range st.Services {
+		if !sv.Alive || !sv.Ready {
+			t.Errorf("%s not ready: %+v", sv.Name, sv)
+		}
+	}
+	_ = s.Stop(ctx)
+	if err := e.Down(ctx, DownOptions{Caller: caller(root), Worktree: root, Spec: spec}); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	_, _ = drivers.DockerCLI{}.Run(ctx, drivers.Call{Args: []string{"ps", "--all", "--quiet", "--filter", "label=spwn.env=" + env.ID}, Stdout: &out})
+	if strings.TrimSpace(out.String()) != "" {
+		t.Errorf("containers left: %s", out.String())
+	}
+	if exists(env.DataRoot) {
+		t.Errorf("data root left")
+	}
+}
+
+// TestDockerForkConsistency is the images-only consistency proof (PRD 006 acceptance): a fork during a write load
+// gives a child whose Postgres recovers and holds a gap-free prefix of the parent's rows.
+func TestDockerForkConsistency(t *testing.T) {
+	e := dockerEngine(t)
+	root := t.TempDir()
+	gitRepo(t, root)
+	spec := pgSpec(root)
+	loader := addContainer(spec, "loader", "postgres:17", nil)
+	loader.Stage = config.StageApp
+	loader.Command = `sh -c 'while true; do psql -q -h {{ services.postgres.host }} -U postgres -c "insert into t (v) select g from generate_series(1, 50) g" >/dev/null || exit 1; done'`
+	ctx := context.Background()
+	parent, err := e.Up(ctx, UpOptions{Caller: caller(root), Spec: spec})
+	if err != nil {
+		t.Fatalf("up: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = parent.Stop(ctx)
+		_ = e.Down(ctx, DownOptions{Caller: caller(root), Worktree: root, Spec: spec})
+	})
+	time.Sleep(3 * time.Second)
+
+	child, res, err := e.Fork(ctx, ForkOptions{Caller: caller(root), Spec: spec, Parent: Target{ID: parent.Env().ID}})
+	if err != nil {
+		t.Fatalf("fork: %v", err)
+	}
+	t.Logf("fork pause %d ms", res.PauseMS)
+	cenv := child.Env()
+	_ = e.containers.Stop(ctx, recordedContainer(&cenv, "loader", cenv.Services["loader"], nil, nil))
+	psqlIn(t, e, cenv, "create extension if not exists amcheck")
+	psqlIn(t, e, cenv, "select bt_index_check('t_pkey', true)")
+	count, _ := strconv.Atoi(psqlIn(t, e, cenv, "select count(*) from t"))
+	max, _ := strconv.Atoi(psqlIn(t, e, cenv, "select coalesce(max(id), 0) from t"))
+	pmax, _ := strconv.Atoi(psqlIn(t, e, parent.Env(), "select coalesce(max(id), 0) from t"))
+	if count == 0 || count != max || pmax < max {
+		t.Errorf("child rows %d, max id %d, parent max id %d: want a non-empty gap-free prefix", count, max, pmax)
+	}
+	_ = child.Stop(ctx)
+}
+
+// TestDockerRestartThenDegraded: a container that exits non-zero is restarted 3 times, then the env is degraded.
+func TestDockerRestartThenDegraded(t *testing.T) {
+	e := dockerEngine(t)
+	root := t.TempDir()
+	spec := testSpec(root)
+	spec.Name = "dockerrestart"
+	crash := addContainer(spec, "crash", "busybox", nil)
+	crash.Command = `sh -c 'sleep 0.5; exit 3'`
+	ctx, cancel := context.WithCancel(context.Background())
+	s, err := e.Up(ctx, UpOptions{Caller: caller(root), Spec: spec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		_ = e.Down(context.Background(), DownOptions{Caller: caller(root), Worktree: root, Spec: spec})
+	})
+	done := make(chan error, 1)
+	go func() { done <- s.Supervise(ctx) }()
+	deadline := time.Now().Add(60 * time.Second)
+	for time.Now().Before(deadline) && s.Env().State != registry.StateDegraded {
+		time.Sleep(200 * time.Millisecond)
+	}
+	if env := s.Env(); env.State != registry.StateDegraded || env.Services["crash"].Restarts != maxRestarts {
+		t.Errorf("state %s, restarts %d", env.State, env.Services["crash"].Restarts)
+	}
+	cancel()
+	<-done
+}

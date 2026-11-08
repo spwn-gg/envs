@@ -42,7 +42,7 @@ Claude only implements feature PRDs marked `Approved` or `In progress`.
 | [003](features/003-data-entries.md) | Data entries and copy-on-write backends | R5 | In progress | P0 |
 | [004](features/004-golden-snapshots-and-reset.md) | Golden snapshots and reset | R7 | In progress | P0 |
 | [005](features/005-world-fork.md) | World fork | R6 | In progress | P0 |
-| [006](features/006-container-driver.md) | Container driver | R16 | Draft | P0 |
+| [006](features/006-container-driver.md) | Container driver | R16 | In progress | P0 |
 
 <!-- Example row:
 | [001](features/001-spwn-toml-parser.md) | spwn.toml parser and `spwn check` | R1 | Approved | P0 |

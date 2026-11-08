@@ -27,10 +27,11 @@ const maxRestarts = 3
 
 // Session is an env brought up by this process. The foreground CLI calls Supervise on it; later the daemon does.
 type Session struct {
-	e    *Engine
-	spec *config.Spec
-	wc   *worldContext
-	log  io.Writer
+	e      *Engine
+	spec   *config.Spec
+	wc     *worldContext
+	log    io.Writer
+	caller Caller
 
 	mu      sync.Mutex
 	env     *registry.Env
@@ -56,8 +57,6 @@ func CheckSupported(spec *config.Spec, profile string) error {
 	}
 	for _, name := range spec.ServiceNames() {
 		switch spec.Services[name].Driver {
-		case config.DriverContainer:
-			return fmt.Errorf("services.%s: container services %w (arrive with R16)", name, ErrUnsupported)
 		case config.DriverCompose:
 			return fmt.Errorf("services.%s: compose services %w (arrive with R4)", name, ErrUnsupported)
 		}
@@ -72,13 +71,6 @@ func CheckSupported(spec *config.Spec, profile string) error {
 		}
 		if d.Fork == "template" {
 			return fmt.Errorf("data.%s: fork = \"template\" %w (arrives with milestone 4)", name, ErrUnsupported)
-		}
-	}
-	for _, point := range config.HookPoints {
-		for _, h := range spec.Hooks[point] {
-			if h.In != "" {
-				return fmt.Errorf("hooks.%s %q: running a hook inside a service %w (arrives with R16)", point, h.Name, ErrUnsupported)
-			}
 		}
 	}
 	if (len(spec.Secrets.Refs) > 0 || len(spec.Secrets.Generate) > 0) && spec.Secrets.Provider != "env" {
@@ -102,6 +94,9 @@ func (e *Engine) Up(ctx context.Context, opts UpOptions) (*Session, error) {
 		return nil, errors.New("up: no spec")
 	}
 	if err := CheckSupported(spec, opts.Profile); err != nil {
+		return nil, err
+	}
+	if err := e.checkRuntime(ctx, spec, opts.Caller); err != nil {
 		return nil, err
 	}
 	env, err := e.allocate(ctx, spec)
@@ -134,13 +129,32 @@ func (s *Session) run(ctx context.Context, caller Caller, lc lifecycle) error {
 	return nil
 }
 
-// checkNotFrozen refuses to touch an env whose services were left stopped by an interrupted fork (PRD 005 NFR-2).
-func checkNotFrozen(env *registry.Env) error {
+// checkRuntime fails before anything is allocated when the spec needs a container runtime and none answers
+// (PRD 006 FR-17).
+func (e *Engine) checkRuntime(ctx context.Context, spec *config.Spec, caller Caller) error {
+	if !hasContainers(spec) {
+		return nil
+	}
+	if err := e.containers.Available(ctx, caller.Environ); err != nil {
+		return fmt.Errorf("%w: %v", ErrNoRuntime, err)
+	}
+	return nil
+}
+
+// checkNotFrozen refuses to touch an env whose services were left stopped or paused by an interrupted fork
+// (PRD 005 NFR-2).
+func (e *Engine) checkNotFrozen(ctx context.Context, env *registry.Env, cliEnv []string) error {
 	for _, name := range sortedKeys(env.Services) {
 		rec := env.Services[name]
 		if rec.PID > 0 && osproc.Stopped(rec.PID) {
 			return fmt.Errorf("service %s (pid %d) of env %s: %w by an interrupted fork; continue it with `kill -CONT -%d`",
 				name, rec.PID, env.Slug, ErrFrozen, rec.PGID)
+		}
+		if rec.ContainerID != "" {
+			if _, paused := e.containerState(ctx, cliEnv, rec.ContainerID); paused {
+				return fmt.Errorf("service %s (container %s) of env %s: %w by an interrupted fork; continue it with `docker unpause %s`",
+					name, containerName(env, name), env.Slug, ErrFrozen, containerName(env, name))
+			}
 		}
 	}
 	return nil
@@ -172,7 +186,7 @@ func (e *Engine) allocate(ctx context.Context, spec *config.Spec) (*registry.Env
 	}
 	now := e.deps.Clock.Now()
 	if env != nil {
-		if err := e.claimable(ctx, env); err != nil {
+		if err := e.claimable(ctx, env, nil); err != nil {
 			return nil, err
 		}
 	}
@@ -198,14 +212,14 @@ func (e *Engine) allocate(ctx context.Context, spec *config.Spec) (*registry.Env
 }
 
 // claimable refuses an env owned by another live process or left frozen.
-func (e *Engine) claimable(ctx context.Context, env *registry.Env) error {
+func (e *Engine) claimable(ctx context.Context, env *registry.Env, cliEnv []string) error {
 	if env.Owner != nil && env.Owner.PID != e.deps.Self.PID {
 		alive, _ := osproc.Alive(ctx, osproc.Identity{PID: env.Owner.PID, StartTime: env.Owner.StartTime})
 		if alive {
 			return fmt.Errorf("env %s is already up (pid %d): %w", env.Slug, env.Owner.PID, ErrAlreadyUp)
 		}
 	}
-	return checkNotFrozen(env)
+	return e.checkNotFrozen(ctx, env, cliEnv)
 }
 
 // newEnv makes a fresh record with a new id and slug. Caller holds the registry lock.
@@ -259,6 +273,7 @@ func (e *Engine) assignPorts(ctx context.Context, spec *config.Spec, env *regist
 }
 
 func (s *Session) bringUp(ctx context.Context, caller Caller, lc lifecycle) error {
+	s.caller = caller
 	if err := prepareStateDir(s.env); err != nil {
 		return &StepError{Step: "allocate", Err: err}
 	}
@@ -382,6 +397,12 @@ func (e *Engine) renderHooks(spec *config.Spec, wc *worldContext, point config.H
 		out = append(out, hooks.Hook{Name: h.Name, Run: run, HashKey: h.Run, Inputs: h.Inputs, Timeout: h.Timeout,
 			OnFail: hooks.OnFail(h.OnFail), Secrets: h.Secrets})
 		last := &out[len(out)-1]
+		if h.In != "" {
+			if last.Exec, err = e.inHookExec(wc, h, wc.caller); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if last.Dir, err = wc.render(h.Cwd, false); err != nil {
 			return nil, fmt.Errorf("hook %q cwd: %w", h.Name, err)
 		}
@@ -460,7 +481,7 @@ func (s *Session) startStage(ctx context.Context, stage config.Stage) error {
 	pending := map[string]*config.Service{}
 	for _, name := range s.spec.ServiceNames() {
 		svc := s.spec.Services[name]
-		if svc.Stage == stage && svc.Driver == config.DriverProcess {
+		if svc.Stage == stage && (svc.Driver == config.DriverProcess || svc.Driver == config.DriverContainer) {
 			pending[name] = svc
 		}
 	}
@@ -510,8 +531,11 @@ func (s *Session) startStage(ctx context.Context, stage config.Stage) error {
 	return nil
 }
 
-// buildService renders a process service into a driver service.
+// buildService renders a service into a driver service.
 func (s *Session) buildService(svc *config.Service) (drivers.Service, error) {
+	if isContainer(svc) {
+		return s.buildContainerService(svc)
+	}
 	run, err := s.wc.render(svc.Run, svc.Secrets)
 	if err != nil {
 		return drivers.Service{}, fmt.Errorf("run: %w", err)
@@ -541,11 +565,12 @@ func (s *Session) startService(ctx context.Context, svc *config.Service) error {
 	if err != nil {
 		return &StepError{Step: step, Err: err}
 	}
-	// Leftovers from a crashed run would hold the ports; stop them first.
+	// Leftovers from a crashed run would hold the ports; stop them first. (A container of the same name is
+	// replaced by the driver.)
 	s.mu.Lock()
 	prev, had := s.env.Services[svc.Name]
 	s.mu.Unlock()
-	if had && prev.PGID > 0 {
+	if had && prev.PGID > 0 && ds.Container == nil {
 		old := ds
 		old.ID = osproc.Identity{PID: prev.PID, PGID: prev.PGID, StartTime: prev.StartTime}
 		if alive, _ := osproc.Alive(ctx, old.ID); alive {
@@ -554,31 +579,60 @@ func (s *Session) startService(ctx context.Context, svc *config.Service) error {
 	}
 	offset := fileSize(ds.LogPath)
 	begin := time.Now()
-	st, err := s.e.deps.Process.Start(ctx, ds)
+	st, err := s.e.driverFor(ds).Start(ctx, ds)
 	if err != nil {
 		return &StepError{Step: step, Err: err}
 	}
-	ds.ID = osproc.Identity{PID: st.PID, PGID: st.PGID, StartTime: st.StartTime}
-	s.mu.Lock()
-	s.svcs[svc.Name] = ds
-	s.started = append(s.started, svc.Name)
-	rec := s.env.Services[svc.Name]
-	rec.PID, rec.PGID, rec.StartTime, rec.State, rec.Ready = st.PID, st.PGID, st.StartTime, string(drivers.ServiceStarting), false
-	s.env.Services[svc.Name] = rec
-	s.mu.Unlock()
+	s.recordStart(svc.Name, &ds, st)
 	_ = s.persist(ctx, false)
 
 	if err := s.waitReady(ctx, svc, ds, offset); err != nil {
-		return &StepError{Step: step, Err: err, Tail: tailFile(ds.LogPath, 20)}
+		return &StepError{Step: step, Err: err, Tail: s.tail(ds)}
 	}
 	s.mu.Lock()
-	rec = s.env.Services[svc.Name]
+	rec := s.env.Services[svc.Name]
 	rec.State, rec.Ready = string(drivers.ServiceRunning), true
 	s.env.Services[svc.Name] = rec
 	s.mu.Unlock()
 	_ = s.persist(ctx, false)
 	logf(s.log, "start    %s ready in %s", svc.Name, time.Since(begin).Round(100*time.Millisecond))
 	return nil
+}
+
+// recordStart notes a started service's identity in the session and its record.
+func (s *Session) recordStart(name string, ds *drivers.Service, st drivers.Status) {
+	if ds.Container != nil {
+		ds.Container.ID = st.ContainerID
+	} else {
+		ds.ID = osproc.Identity{PID: st.PID, PGID: st.PGID, StartTime: st.StartTime}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.svcs[name] = *ds
+	if !slicesContains(s.started, name) {
+		s.started = append(s.started, name)
+	}
+	rec := s.env.Services[name]
+	rec.PID, rec.PGID, rec.StartTime, rec.ContainerID = st.PID, st.PGID, st.StartTime, st.ContainerID
+	rec.State, rec.Ready = string(drivers.ServiceStarting), false
+	s.env.Services[name] = rec
+}
+
+func slicesContains(xs []string, x string) bool {
+	for _, v := range xs {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+// tail is the last output of a service, for failure messages.
+func (s *Session) tail(ds drivers.Service) []string {
+	if ds.Container != nil {
+		return s.e.containerTail(ds, 20)
+	}
+	return tailFile(ds.LogPath, 20)
 }
 
 // waitReady runs every readiness check of svc concurrently and fails fast if the process exits first.
@@ -594,7 +648,7 @@ func (s *Session) waitReady(ctx context.Context, svc *config.Service, ds drivers
 	defer cancel()
 	exited := make(chan int, 1)
 	go func() {
-		code, err := s.e.deps.Process.Wait(cctx, ds)
+		code, err := s.e.driverFor(ds).Wait(cctx, ds)
 		if err == nil {
 			exited <- code
 		}
@@ -617,6 +671,9 @@ func (s *Session) waitReady(ctx context.Context, svc *config.Service, ds drivers
 }
 
 func (s *Session) readyChecks(svc *config.Service, ds drivers.Service, logOffset int64) ([]probe.Check, error) {
+	if ds.Container != nil {
+		return s.containerReadyChecks(svc, ds)
+	}
 	r := svc.Ready
 	base := probe.Check{Env: ds.Env, Dir: ds.Dir, Interval: r.Interval, Timeout: r.Timeout}
 	var out []probe.Check
@@ -701,7 +758,7 @@ func (s *Session) watch(ctx context.Context, name string) {
 		s.mu.Lock()
 		ds := s.svcs[name]
 		s.mu.Unlock()
-		code, err := s.e.deps.Process.Wait(ctx, ds)
+		code, err := s.e.driverFor(ds).Wait(ctx, ds)
 		if ctx.Err() != nil || err != nil {
 			return
 		}
@@ -726,16 +783,18 @@ func (s *Session) watch(ctx context.Context, name string) {
 		}
 		logf(s.log, "service  %s exited with code %d; restart %d of %d", name, code, rec.Restarts, maxRestarts)
 		offset := fileSize(ds.LogPath)
-		st, err := s.e.deps.Process.Start(ctx, ds)
+		st, err := s.e.driverFor(ds).Start(ctx, ds)
 		if err != nil {
 			s.markDegraded(ctx, name, err)
 			return
 		}
-		ds.ID = osproc.Identity{PID: st.PID, PGID: st.PGID, StartTime: st.StartTime}
 		s.mu.Lock()
-		s.svcs[name] = ds
+		restarts := s.env.Services[name].Restarts
+		s.mu.Unlock()
+		s.recordStart(name, &ds, st)
+		s.mu.Lock()
 		rec = s.env.Services[name]
-		rec.PID, rec.PGID, rec.StartTime = st.PID, st.PGID, st.StartTime
+		rec.Restarts = restarts
 		s.env.Services[name] = rec
 		s.mu.Unlock()
 		if err := s.waitReady(ctx, svc, ds, offset); err != nil {
@@ -777,7 +836,7 @@ func (s *Session) Stop(ctx context.Context) error {
 		s.mu.Lock()
 		ds := s.svcs[names[i]]
 		s.mu.Unlock()
-		if err := s.e.deps.Process.Stop(ctx, ds); err != nil {
+		if err := s.e.driverFor(ds).Stop(ctx, ds); err != nil {
 			errs = append(errs, fmt.Errorf("stopping %s: %w", names[i], err))
 		}
 		s.mu.Lock()

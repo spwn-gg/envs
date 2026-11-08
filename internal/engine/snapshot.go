@@ -187,7 +187,7 @@ func (e *Engine) reapBuilds(ctx context.Context, spec *config.Spec, name string,
 			}
 		}
 		logf(log, "snapshot removing an interrupted build of %s (%s)", name, env.Slug)
-		_ = e.stopRecorded(ctx, buildSpec(spec, name, data.Captured(spec, name)), env, nil)
+		_ = e.stopRecorded(ctx, buildSpec(spec, name, data.Captured(spec, name)), env, nil, nil)
 		_ = e.destroyData(ctx, env, nil)
 		_ = e.deps.Store.Delete(ctx, env.ID)
 	}
@@ -307,7 +307,7 @@ func (e *Engine) Save(ctx context.Context, opts SaveOptions) (data.Meta, error) 
 	if err != nil {
 		return data.Meta{}, err
 	}
-	if err := checkNotFrozen(env); err != nil {
+	if err := e.checkNotFrozen(ctx, env, opts.Caller.Environ); err != nil {
 		return data.Meta{}, err
 	}
 	spec := specFor(opts.Spec, env)
@@ -431,11 +431,14 @@ func (e *Engine) Reset(ctx context.Context, opts ResetOptions) (*Session, error)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkNotFrozen(env); err != nil {
+	if err := e.checkNotFrozen(ctx, env, opts.Caller.Environ); err != nil {
 		return nil, err
 	}
 	spec := specFor(opts.Spec, env)
 	if err := CheckSupported(spec, ""); err != nil {
+		return nil, err
+	}
+	if err := e.checkRuntime(ctx, spec, opts.Caller); err != nil {
 		return nil, err
 	}
 	st := e.store(env.Project)
@@ -491,7 +494,7 @@ func (e *Engine) Reset(ctx context.Context, opts ResetOptions) (*Session, error)
 	if fresh, err := e.deps.Store.Get(ctx, env.ID); err == nil {
 		env = fresh
 	}
-	if err := e.stopRecorded(ctx, spec, env, opts.Log); err != nil {
+	if err := e.stopRecorded(ctx, spec, env, opts.Caller.Environ, opts.Log); err != nil {
 		return nil, err
 	}
 

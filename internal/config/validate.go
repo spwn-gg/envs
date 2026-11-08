@@ -84,6 +84,17 @@ func (d *decoder) validate(s *Spec, disabled map[string]bool) {
 		if e.Service != "" {
 			refService(joinPath(path, "service"), joinPath(path, "service"), e.Service)
 		}
+		// A container service sees its data only through a bind mount (PRD 006 FR-3).
+		if e.Kind == DataDir && e.Mount == "" {
+			for _, svcName := range sortedKeys(s.Services) {
+				svc := s.Services[svcName]
+				if (svc.Data == name || e.Service == svcName) && (svc.Driver == DriverContainer || svc.Driver == DriverCompose) {
+					d.errorf(path, "is used by %s service %q, which sees it only through a mount; set mount to the path inside the container",
+						svc.Driver, svcName)
+					break
+				}
+			}
+		}
 		if snap := e.SourceSnapshot(); snap != "" {
 			refSnapshot(joinPath(path, "source"), joinPath(path, "source"), snap)
 		}
@@ -109,6 +120,11 @@ func (d *decoder) validate(s *Spec, disabled map[string]bool) {
 				continue
 			}
 			k := joinPath(elem("hooks."+string(point), i), "in")
+			if point == HookCreate {
+				// create hooks run before any service starts, so there is no container to run in (PRD 006 FR-11).
+				d.errorf(k, "create hooks run before services start; use provision or a later hook point to run inside %q", h.In)
+				continue
+			}
 			if refService(k, k, h.In) {
 				if drv := s.Services[h.In].Driver; drv != DriverContainer && drv != DriverCompose {
 					d.errorf(k, "service %q is a %s service; in needs a container or compose service", h.In, drv)

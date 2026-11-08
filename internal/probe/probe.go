@@ -55,6 +55,10 @@ type Check struct {
 	// Interval and Timeout default to 500ms and 60s.
 	Interval time.Duration
 	Timeout  time.Duration
+	// Func, when set, performs one attempt of the check instead of the built-in one for Kind; Kind and Target
+	// still name the check in errors. The engine uses it for cmd and log checks of container services, which run
+	// inside the container (PRD 006 FR-10).
+	Func func(ctx context.Context) error
 }
 
 // Wait polls c until it passes, its Timeout elapses (an error wrapping
@@ -107,6 +111,9 @@ func Wait(ctx context.Context, c Check) error {
 }
 
 func once(ctx context.Context, c Check, re *regexp.Regexp, lp *logProgress) error {
+	if c.Func != nil {
+		return c.Func(ctx)
+	}
 	switch c.Kind {
 	case KindHTTP:
 		return checkHTTP(ctx, c.Target)

@@ -16,6 +16,7 @@ import (
 	"github.com/spwn-gg/envs/internal/data"
 	"github.com/spwn-gg/envs/internal/data/fs"
 	"github.com/spwn-gg/envs/internal/data/pg"
+	"github.com/spwn-gg/envs/internal/drivers"
 	"github.com/spwn-gg/envs/internal/osproc"
 	"github.com/spwn-gg/envs/internal/registry"
 	"github.com/spwn-gg/envs/internal/template"
@@ -311,31 +312,53 @@ func (e *Engine) capture(ctx context.Context, c captureSpec) (paused time.Durati
 	if err != nil {
 		return 0, err
 	}
-	var pgids []int
+	var owners []pauser
 	if c.pause {
-		pgids = e.owners(c)
+		owners = e.owners(ctx, c)
+	}
+	// Containers flush to their bind mounts before they are frozen (PRD 006 FR-15); a paused container cannot exec.
+	for _, o := range owners {
+		if o.ds != nil {
+			_, _ = e.containers.Exec(ctx, *o.ds, drivers.ExecRequest{Argv: []string{"sync"}})
+		}
 	}
 	start := time.Now()
-	var frozen []int
+	var frozen []pauser
 	defer func() {
 		// Resume first, always (PRD 005 FR-11, NFR-2); a panic still resumes and then propagates.
-		for _, g := range frozen {
-			_ = osproc.Thaw(context.Background(), g)
+		for _, o := range frozen {
+			if o.ds != nil {
+				_ = e.containers.Resume(context.Background(), *o.ds)
+			} else {
+				_ = osproc.Thaw(context.Background(), o.pgid)
+			}
 		}
 		if len(frozen) > 0 {
 			paused = time.Since(start)
 		}
 	}()
-	for _, g := range pgids {
-		if err := osproc.Freeze(ctx, g); err != nil {
-			return 0, fmt.Errorf("pausing process group %d: %w", g, err)
+	for _, o := range owners {
+		var err error
+		if o.ds != nil {
+			err = e.containers.Pause(ctx, *o.ds)
+		} else {
+			err = osproc.Freeze(ctx, o.pgid)
 		}
-		frozen = append(frozen, g)
+		if err != nil {
+			return 0, fmt.Errorf("pausing %s: %w", o.service, err)
+		}
+		frozen = append(frozen, o)
 	}
 	if len(frozen) > 0 {
 		syscall.Sync()
 		if testHookFrozen != nil {
-			testHookFrozen(frozen)
+			var pgids []int
+			for _, o := range frozen {
+				if o.pgid != 0 {
+					pgids = append(pgids, o.pgid)
+				}
+			}
+			testHookFrozen(pgids)
 		}
 	}
 	for _, n := range c.entries {
@@ -382,29 +405,49 @@ func pruneRoot(root string, keep []string) error {
 	return nil
 }
 
-// owners returns the live process groups of the services owning the captured entries, skipping quiesce = "none".
-func (e *Engine) owners(c captureSpec) []int {
-	seen := map[int]bool{}
-	var out []int
+// pauser is one owner to pause during a capture: a process group, or a container (ds set).
+type pauser struct {
+	service string
+	pgid    int
+	ds      *drivers.Service
+}
+
+// owners returns the running services owning the captured entries, skipping quiesce = "none".
+func (e *Engine) owners(ctx context.Context, c captureSpec) []pauser {
+	seen := map[string]bool{}
+	var out []pauser
 	for _, n := range c.entries {
 		d := c.spec.Data[n]
-		if d == nil || d.Quiesce == "none" || d.Service == "" {
+		if d == nil || d.Quiesce == "none" || d.Service == "" || seen[d.Service] {
 			continue
 		}
 		rec, ok := c.env.Services[d.Service]
-		if !ok || rec.PGID == 0 || seen[rec.PGID] {
+		if !ok {
 			continue
 		}
-		if alive, _ := osproc.Alive(context.Background(), osproc.Identity{PID: rec.PID, StartTime: rec.StartTime}); !alive {
-			continue // not running (degraded): its data is copied as it is on disk
+		switch {
+		case rec.ContainerID != "":
+			if running, _ := e.containerState(ctx, c.caller.Environ, rec.ContainerID); !running {
+				continue // not running (degraded): its data is copied as it is on disk
+			}
+			ds := recordedContainer(c.env, d.Service, rec, c.caller.Environ, c.spec)
+			out = append(out, pauser{service: d.Service, ds: &ds})
+		case rec.PGID != 0:
+			if alive, _ := osproc.Alive(ctx, osproc.Identity{PID: rec.PID, StartTime: rec.StartTime}); !alive {
+				continue
+			}
+			out = append(out, pauser{service: d.Service, pgid: rec.PGID})
+		default:
+			continue
 		}
-		seen[rec.PGID] = true
-		out = append(out, rec.PGID)
+		seen[d.Service] = true
 	}
 	return out
 }
 
-// checkpoint asks each Postgres cluster among the entries to CHECKPOINT; failures are warnings (PRD 005 FR-4).
+// checkpoint asks each Postgres cluster among the entries to CHECKPOINT: inside its container when a container
+// owns it (PRD 006 FR-12), else with the host psql that ships with a process-run Postgres. Failures are warnings
+// (PRD 005 FR-4).
 func (e *Engine) checkpoint(ctx context.Context, c captureSpec) {
 	for _, n := range c.entries {
 		rec := c.env.Data[n]
@@ -412,7 +455,18 @@ func (e *Engine) checkpoint(ctx context.Context, c captureSpec) {
 			continue
 		}
 		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		err := pg.Checkpoint(cctx, pg.Conn{DSN: c.urls[n], Env: c.caller.Environ})
+		var err error
+		d := c.spec.Data[n]
+		if d != nil && d.Service != "" && c.env.Services[d.Service].ContainerID != "" {
+			ds := recordedContainer(c.env, d.Service, c.env.Services[d.Service], c.caller.Environ, c.spec)
+			user := ""
+			if svc := c.spec.Services[d.Service]; svc != nil {
+				user = svc.Env["POSTGRES_USER"]
+			}
+			err = e.checkpointInContainer(cctx, ds, user)
+		} else {
+			err = pg.Checkpoint(cctx, pg.Conn{DSN: c.urls[n], Env: c.caller.Environ})
+		}
 		cancel()
 		if err != nil {
 			logf(c.log, "warning: CHECKPOINT for %s skipped (%v); the copy is still crash-consistent", n, err)
