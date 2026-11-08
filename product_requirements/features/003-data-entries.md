@@ -112,10 +112,12 @@ the built binary. Unticked items need a Linux machine and stay open, so this PRD
       a write to the copy does not change the original. Runs untagged on macOS. (`fs.TestAPFSContract`)
 - [x] The `copy` backend passes the same contract test everywhere. (`fs.TestCopyContract`)
 - [ ] The `zfs` backend passes the same contract test under `-tags integration_zfs` on a file-backed pool, and
-      `btrfs` under `-tags integration_btrfs` on a loop device. (Written as `fs.TestZFSContract` and
-      `fs.TestBtrfsContract`; they compile and vet for Linux but need a Linux machine to run.)
-- [ ] The `reflink` backend passes the contract test under `-tags integration_btrfs` (and XFS when available).
-      (Written as `fs.TestReflinkContract`; needs Linux.)
+      `btrfs` under `-tags integration_btrfs` on a loop device. (The btrfs half passes: `fs.TestBtrfsContract` in
+      the test runner container on a loopback btrfs filesystem, 2026-11-08. ZFS still needs a Linux machine with
+      the ZFS module; Docker Desktop's kernel has none.)
+- [x] The `reflink` backend passes the contract test under `-tags integration_btrfs` (and XFS when available).
+      (`fs.TestReflinkContract` on btrfs in the test runner container, `testdata/ci/run.sh`; XFS not available
+      there.)
 - [ ] An explicit `path` on another filesystem warns at `up`; a clone across filesystems on a CoW backend is
       refused with both paths named. (The refusal is verified by `fs.TestCrossFilesystemRefused`; the warning at
       `up` is implemented but needs a second mounted filesystem to test, which was not set up on this machine.)

@@ -1,6 +1,6 @@
 # 004: Golden snapshots and reset
 
-**Status:** In progress
+**Status:** Done
 **Priority:** P0
 **Owner:** Mark
 **Last updated:** 2026-11-08 (implemented; Postgres consistency unverified)
@@ -124,9 +124,10 @@ built binary. The Postgres item needs Postgres installed and stays open, so this
 - [x] `spwn reset --to save@1` restores that save point. (`engine.TestSaveAndReset`)
 - [x] Reset of an entry with `source = "empty"` re-runs provision hooks on the next start.
       (`engine.TestResetEmptyEntryRerunsProvision`)
-- [ ] Postgres consistency (`-tags integration_pg`, needs `initdb`): a snapshot taken while a writer runs starts,
-      recovers, and passes `amcheck`. (Written as `engine.TestPostgresForkConsistency`, which covers the fork path
-      that saves share; it compiles and skips here because Postgres is not installed.)
+- [x] Postgres consistency (`-tags integration_pg`, needs `initdb`): a snapshot taken while a writer runs starts,
+      recovers, and passes `amcheck`. (`engine.TestPostgresForkConsistency` in the test runner container, and
+      `engine.TestDockerForkConsistency` against containerized Postgres on this Mac. Both take the copy through
+      the capture path that `spwn snapshot` uses, and check recovery, `amcheck` and a gap-free prefix.)
 
 Manual run on APFS: `spwn snapshot` of a 190.7 MB entry paused its owners for 66 ms.
 

@@ -126,10 +126,9 @@ url = "postgres://postgres:dev@127.0.0.1:{{ ports.pg }}/orders?sslmode=disable" 
 
 ## Acceptance criteria
 
-Verified on 2026-11-08 by the named tests, which use a fake runtime (`internal/drivers/drivertest`) so no unit test
-touches real infrastructure. The real-Docker items are written (`-tags integration_docker`, `testdata/ci`,
-`bench.sh`) but not yet run: Docker Desktop's engine on this Mac was not running and could not be restarted from
-this session. This PRD stays In progress until they run.
+Verified on 2026-11-08. Unit tests use a fake runtime (`internal/drivers/drivertest`), so no unit test touches real
+infrastructure; the real-Docker items ran with `-tags integration_docker` on Docker Desktop (engine 29.9.2) after
+its engine was restarted.
 
 - [x] With a fake `Runtime`, `up` of the spec's full example (minus Compose) issues the expected `docker network
       create`, `docker run` (name, labels, network alias, `127.0.0.1` publishes, bind mounts, `--env-file`) and
@@ -142,26 +141,28 @@ this session. This PRD stays In progress until they run.
       `PGPORT` is 5432 in the container and the host port on the host)
 - [x] `spwn check` rejects a container service's data entry without `mount` and an `in` hook at `create`.
       (`config.TestDiagnostics`: "container data without mount", "hook in at create")
-- [ ] Real Docker (`-tags integration_docker`): `up` of a Postgres-and-Redis spec brings both up with no Postgres or
+- [x] Real Docker (`-tags integration_docker`): `up` of a Postgres-and-Redis spec brings both up with no Postgres or
       Redis tools on the host's PATH; `status` shows them ready; `down` removes containers, network and data.
-      (Written as `engine.TestDockerPostgresRedis`. This Mac has no Postgres or Redis tools installed.)
-- [ ] Real Docker: a fork during a write load gives a child whose Postgres recovers and holds a gap-free prefix of
+      (`engine.TestDockerPostgresRedis` on Docker Desktop 4.66, engine 29.9.2; this Mac has no Postgres or Redis
+      tools installed. Up to ready in under 3 s with images present.)
+- [x] Real Docker: a fork during a write load gives a child whose Postgres recovers and holds a gap-free prefix of
       the parent's rows (the consistency proof, now images-only), and `pause_ms` is reported.
-      (Written as `engine.TestDockerForkConsistency`; the same sequence of checkpoint, sync, pause and unpause is
-      verified against the fake by `engine.TestContainerForkPausesAndCheckpointsInside`.)
-- [ ] Real Docker: `kill -9` of `spwn up`, then `spwn down`, removes every container with the env's label.
-      (Written as `cmd/spwn TestDockerKill9ThenDown`; the label sweep is verified against the fake by
-      `engine.TestContainerLeftoverRemovedByLabel`.)
-- [ ] Real Docker: a container exiting non-zero is restarted 3 times, then the env is `degraded`.
-      (Written as `engine.TestDockerRestartThenDegraded`; verified against the fake by
-      `engine.TestContainerRestartThenDegraded`.)
+      (`engine.TestDockerForkConsistency`, run four times: pauses of 144, 156, 170 ms; `amcheck` passes in the
+      child. The checkpoint, sync, pause, unpause order is also checked against the fake by
+      `engine.TestContainerForkPausesAndCheckpointsInside`.)
+- [x] Real Docker: `kill -9` of `spwn up`, then `spwn down`, removes every container with the env's label.
+      (`cmd/spwn TestDockerKill9ThenDown`, which also checks the network is gone;
+      `engine.TestContainerLeftoverRemovedByLabel` against the fake.)
+- [x] Real Docker: a container exiting non-zero is restarted 3 times, then the env is `degraded`.
+      (`engine.TestDockerRestartThenDegraded`; `engine.TestContainerRestartThenDegraded` against the fake.)
 - [x] `up` with an `image` service and no reachable runtime fails before allocating ports, naming the runtime.
       (`engine.TestContainerNoRuntimeRefusedBeforeAllocation`)
 - [ ] `testdata/bench-world` passes `spwn check`, uses images for every stateful service, and `bench.sh` forks it 4
       times on this Mac with only spwn and Docker installed, printing each `pause_ms`. (The world passes `spwn
       check` and uses only images; `bench.sh` needs only spwn, git and the container runtime. Not yet run.)
-- [ ] `testdata/ci/run.sh` runs `go test -tags integration_pg,integration_btrfs ./...` in the test runner image and
-      the Postgres and btrfs suites pass there. (Written; not yet built or run.)
+- [x] `testdata/ci/run.sh` runs `go test -tags integration_pg,integration_btrfs ./...` in the test runner image and
+      the Postgres and btrfs suites pass there. (All 18 packages pass with `-race`; the btrfs, reflink and Postgres
+      tests ran, not skipped.)
 
 ## Out of scope
 
@@ -213,3 +214,15 @@ this session. This PRD stays In progress until they run.
   container's user (Postgres: uid 999, mode 0700). spwn's per-file clones (reflink, copy) need to read them; ZFS
   and btrfs snapshots do not. Likely answer: run data-owning containers as the invoking user (`--user`), which the
   official Postgres image supports. Verify on Linux before choosing.
+- **Decision (2026-11-08, first real-Docker run):** Postgres readiness must check over TCP
+  (`pg_isready -h 127.0.0.1`), as the spec's own example does. On first start the official image runs a temporary
+  server on the Unix socket only, and a socket check passes against it moments before it restarts; a migration
+  hook then fails to connect. The bench world and tests use the TCP form.
+- **Confirmed (2026-11-08):** Docker accepts `--env-file /dev/stdin` for `run` and `exec`, and the official
+  Postgres image initializes on a bind mount through Docker Desktop's file sharing on macOS (both were open risks).
+- **Decision (2026-11-08, first Linux run):** a process group whose members are all zombies counts as gone. The
+  test runner, like many devcontainers and Coder workspaces, has no init to reap orphans, so a killed service's
+  children lingered as zombies and every stop waited out its timeout and then failed. `osproc.GroupAlive` and
+  `PidAlive` now ask the kernel for member states (`/proc` on Linux, `kern.proc.pgrp` on macOS); a plain signal
+  check cannot tell a zombie from a live process. The runner deliberately runs without `--init`, so it keeps
+  proving spwn works in such containers.

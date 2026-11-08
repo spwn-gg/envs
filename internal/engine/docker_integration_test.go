@@ -50,7 +50,7 @@ func pgSpec(root string) *config.Spec {
 	pg := addContainer(spec, "postgres", "postgres:17", map[int]string{5432: "pg"})
 	pg.Env = map[string]string{"POSTGRES_HOST_AUTH_METHOD": "trust"}
 	pg.StopTimeout = 30 * time.Second
-	pg.Ready = ready(config.Ready{Cmd: "pg_isready -q -U postgres -p {{ ports.pg }}", Timeout: 120 * time.Second})
+	pg.Ready = ready(config.Ready{Cmd: "pg_isready -q -h 127.0.0.1 -U postgres -p {{ ports.pg }}", Timeout: 120 * time.Second})
 	d := addData(spec, "pgdata", "postgres", "empty")
 	d.Mount = "/var/lib/postgresql/data"
 	redis := addContainer(spec, "redis", "redis:7", map[int]string{6379: "redis"})
@@ -113,7 +113,8 @@ func TestDockerForkConsistency(t *testing.T) {
 	spec := pgSpec(root)
 	loader := addContainer(spec, "loader", "postgres:17", nil)
 	loader.Stage = config.StageApp
-	loader.Command = `sh -c 'while true; do psql -q -h {{ services.postgres.host }} -U postgres -c "insert into t (v) select g from generate_series(1, 50) g" >/dev/null || exit 1; done'`
+	// Children idle: their own inserts would follow recovery's sequence skip-ahead and blur the check below.
+	loader.Command = `sh -c '[ -n "$SPWN_PARENT_ID" ] && exec sleep 86400; while true; do psql -q -h {{ services.postgres.host }} -U postgres -c "insert into t (v) select g from generate_series(1, 50) g" >/dev/null || exit 1; done'`
 	ctx := context.Background()
 	parent, err := e.Up(ctx, UpOptions{Caller: caller(root), Spec: spec})
 	if err != nil {
@@ -131,7 +132,6 @@ func TestDockerForkConsistency(t *testing.T) {
 	}
 	t.Logf("fork pause %d ms", res.PauseMS)
 	cenv := child.Env()
-	_ = e.containers.Stop(ctx, recordedContainer(&cenv, "loader", cenv.Services["loader"], nil, nil))
 	psqlIn(t, e, cenv, "create extension if not exists amcheck")
 	psqlIn(t, e, cenv, "select bt_index_check('t_pkey', true)")
 	count, _ := strconv.Atoi(psqlIn(t, e, cenv, "select count(*) from t"))

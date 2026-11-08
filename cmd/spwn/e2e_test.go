@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/spwn-gg/envs/internal/osproc"
 )
 
 // The test binary doubles as a service: with E2E_HELPER=serve it serves HTTP on $WEB_PORT.
@@ -282,7 +284,7 @@ func TestKill9ThenDown(t *testing.T) {
 
 	_ = up.Process.Signal(syscall.SIGKILL)
 	_ = up.Wait()
-	if syscall.Kill(-pgid, 0) != nil {
+	if !osproc.GroupAlive(pgid) {
 		t.Fatalf("service group died with the owner; the test needs it orphaned")
 	}
 
@@ -290,10 +292,10 @@ func TestKill9ThenDown(t *testing.T) {
 		t.Fatalf("down: %d\n%s", code, out)
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) && syscall.Kill(-pgid, 0) == nil {
+	for time.Now().Before(deadline) && osproc.GroupAlive(pgid) {
 		time.Sleep(50 * time.Millisecond)
 	}
-	if syscall.Kill(-pgid, 0) == nil {
+	if osproc.GroupAlive(pgid) {
 		t.Errorf("service group %d still alive after down", pgid)
 	}
 	if !portFree(st.Ports["web"]) {
@@ -555,7 +557,7 @@ inputs = ["spwn.toml"]
 		t.Errorf("second up did not reap the dead build:\n%s", upErr.String())
 	}
 	for _, pid := range orphanPIDs {
-		if syscall.Kill(pid, 0) == nil {
+		if osproc.PidAlive(pid) {
 			t.Errorf("orphaned build service pid %d still alive", pid)
 		}
 	}

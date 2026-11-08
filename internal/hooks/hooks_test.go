@@ -9,9 +9,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
+
+	"github.com/spwn-gg/envs/internal/osproc"
 )
 
 var baseEnv = []string{"PATH=/usr/bin:/bin"}
@@ -292,10 +293,7 @@ func TestErrorTailKeepsLastLines(t *testing.T) {
 	}
 }
 
-func pidAlive(pid int) bool {
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
-}
+func pidAlive(pid int) bool { return osproc.PidAlive(pid) }
 
 func readPid(t *testing.T, path string) int {
 	t.Helper()

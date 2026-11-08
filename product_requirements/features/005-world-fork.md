@@ -145,9 +145,10 @@ installed (and Linux for the ZFS and btrfs numbers), so this PRD stays In progre
       `cmd/spwn TestForkThroughCLI`)
 - [x] `quiesce = "stop"` and `--worktree branch` are refused with the milestone or requirement that adds them.
       (`engine.TestForkRefusesUnsupportedModes`)
-- [ ] Postgres consistency (`-tags integration_pg`, needs Postgres 16+ with `initdb`): forking during a
+- [x] Postgres consistency (`-tags integration_pg`, needs Postgres 16+ with `initdb`): forking during a
       continuous write load gives a child that recovers, passes `amcheck`, and holds a prefix of the parent's rows.
-      (Written as `engine.TestPostgresForkConsistency`; it compiles and skips because Postgres is not installed.)
+      (`engine.TestPostgresForkConsistency` with Postgres 18 in the test runner container, pause 64 ms; and
+      images-only with `engine.TestDockerForkConsistency` on this Mac, pauses 144 to 170 ms.)
 - [ ] The reference world fixture `testdata/bench-world` (Postgres and Redis as process services, an uploads
       directory) forks four times on APFS, and the run records total time and each `pause_ms`. (The world and
       `bench.sh` are written and `spwn check` passes on the world; running it needs Postgres, Redis and `jq`.)

@@ -205,15 +205,33 @@ func Alive(ctx context.Context, id Identity) (bool, error) {
 	return d <= startTolerance, nil
 }
 
-func pidExists(pid int) bool {
+func pidExists(pid int) bool { return PidAlive(pid) }
+
+// PidAlive reports whether pid is a live process. A zombie (exited but not yet reaped, as happens in a container
+// whose PID 1 does not reap orphans) is not alive.
+func PidAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
 	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
+	if err != nil && !errors.Is(err, syscall.EPERM) {
+		return false
+	}
+	if info, ierr := infoOf(pid); ierr == nil && info.zombie {
+		return false
+	}
+	return true
 }
 
-// GroupAlive reports whether any process remains in process group pgid.
+// GroupAlive reports whether any live (not zombie) process remains in process group pgid.
 func GroupAlive(pgid int) bool {
 	if pgid <= 0 {
 		return false
+	}
+	// A group whose members are all zombies is dead: nothing in it can run, hold a port or write a file. Signal
+	// checks cannot tell, so ask the kernel for the members' states where it can say.
+	if alive, ok := groupAlive(pgid); ok {
+		return alive
 	}
 	err := syscall.Kill(-pgid, 0)
 	return err == nil || errors.Is(err, syscall.EPERM)

@@ -5,9 +5,9 @@ FROM golang:1.27 AS go
 
 FROM postgres:18
 COPY --from=go /usr/local/go /usr/local/go
-ENV PATH=/usr/local/go/bin:$PATH
+ENV PATH=/usr/local/go/bin:$PATH CGO_ENABLED=1
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git redis-server btrfs-progs ca-certificates \
+ && apt-get install -y --no-install-recommends git redis-server btrfs-progs ca-certificates gcc libc6-dev \
  && rm -rf /var/lib/apt/lists/*
 COPY in-container.sh /usr/local/bin/spwn-in-container
 ENTRYPOINT ["/usr/local/bin/spwn-in-container"]

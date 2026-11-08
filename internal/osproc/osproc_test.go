@@ -441,3 +441,29 @@ func TestStartErrors(t *testing.T) {
 		t.Fatalf("missing binary: %v", err)
 	}
 }
+
+// TestZombieGroupIsDead: a group whose only member exited but was not reaped (a container whose PID 1 does not reap
+// orphans) is dead. Signal checks alone would call it alive and stops would wait for it forever.
+func TestZombieGroupIsDead(t *testing.T) {
+	cmd := exec.Command("/bin/sh", "-c", "exit 0")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	defer cmd.Wait()
+	// Not waited for yet, so it lingers as a zombie once it exits.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && (PidAlive(pid) || GroupAlive(pid)) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if syscall.Kill(pid, 0) != nil {
+		t.Skip("the exited child was reaped already; no zombie to test")
+	}
+	if PidAlive(pid) {
+		t.Errorf("PidAlive(zombie) = true")
+	}
+	if GroupAlive(pid) {
+		t.Errorf("GroupAlive(group of only a zombie) = true")
+	}
+}

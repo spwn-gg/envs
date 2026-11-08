@@ -2,7 +2,6 @@ package process
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -122,8 +121,7 @@ func (d *Driver) group(ctx context.Context, svc drivers.Service) (int, bool, err
 // pidReused reports whether pid exists (as a different process than ours,
 // since Alive already said ours is gone).
 func pidReused(pid int) bool {
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
+	return osproc.PidAlive(pid)
 }
 
 // Stop implements drivers.Driver: StopSignal to the group, then SIGKILL after

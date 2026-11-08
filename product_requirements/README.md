@@ -40,7 +40,7 @@ Claude only implements feature PRDs marked `Approved` or `In progress`.
 | [001](features/001-spwn-toml-parser.md) | spwn.toml parser and `spwn check` | R1 | Done | P0 |
 | [002](features/002-foreground-env-lifecycle.md) | Foreground env lifecycle: ports, process services, hooks | R2, R3, R8 | Done | P0 |
 | [003](features/003-data-entries.md) | Data entries and copy-on-write backends | R5 | In progress | P0 |
-| [004](features/004-golden-snapshots-and-reset.md) | Golden snapshots and reset | R7 | In progress | P0 |
+| [004](features/004-golden-snapshots-and-reset.md) | Golden snapshots and reset | R7 | Done | P0 |
 | [005](features/005-world-fork.md) | World fork | R6 | In progress | P0 |
 | [006](features/006-container-driver.md) | Container driver | R16 | In progress | P0 |
 

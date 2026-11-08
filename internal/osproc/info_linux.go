@@ -74,3 +74,39 @@ func infoOf(pid int) (procInfo, error) {
 	start := bt.Add(time.Duration(ticks) * time.Second / clockTicks)
 	return procInfo{start: start, zombie: f[0] == "Z" || f[0] == "X", stopped: f[0] == "T" || f[0] == "t"}, nil
 }
+
+// groupAlive scans /proc for a member of pgid that is not a zombie. ok is false when /proc cannot be read.
+func groupAlive(pgid int) (alive, ok bool) {
+	ents, err := os.ReadDir("/proc")
+	if err != nil {
+		return false, false
+	}
+	for _, e := range ents {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		b, err := os.ReadFile("/proc/" + e.Name() + "/stat")
+		if err != nil {
+			continue // exited while scanning
+		}
+		s := string(b)
+		i := strings.LastIndexByte(s, ')')
+		if i < 0 {
+			continue
+		}
+		f := strings.Fields(s[i+1:])
+		// f[0] is field 3 (state), f[2] field 5 (pgrp).
+		if len(f) < 3 {
+			continue
+		}
+		if g, err := strconv.Atoi(f[2]); err != nil || g != pgid {
+			continue
+		}
+		if f[0] != "Z" && f[0] != "X" {
+			return true, true
+		}
+		_ = pid
+	}
+	return false, true
+}

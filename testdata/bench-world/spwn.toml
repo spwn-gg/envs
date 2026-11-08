@@ -22,7 +22,7 @@ image = "postgres:17"
 ports = { 5432 = "pg" }
 env = { POSTGRES_HOST_AUTH_METHOD = "trust" }
 data = "pgdata"
-ready = { cmd = "pg_isready -q -U postgres -p {{ ports.pg }}", timeout = "120s" }
+ready = { cmd = "pg_isready -q -h 127.0.0.1 -U postgres -p {{ ports.pg }}", timeout = "120s" }
 
 [services.redis]
 stage = "infra"

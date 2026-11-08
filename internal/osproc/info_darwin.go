@@ -30,3 +30,17 @@ func infoOf(pid int) (procInfo, error) {
 		stopped: kp.Proc.P_stat == sStop,
 	}, nil
 }
+
+// groupAlive asks the kernel for pgid's members and reports whether any is not a zombie.
+func groupAlive(pgid int) (alive, ok bool) {
+	kps, err := unix.SysctlKinfoProcSlice("kern.proc.pgrp", pgid)
+	if err != nil {
+		return false, false
+	}
+	for _, kp := range kps {
+		if kp.Proc.P_stat != sZomb {
+			return true, true
+		}
+	}
+	return false, true
+}

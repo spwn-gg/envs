@@ -16,7 +16,7 @@ fi
 
 mkdir -p /cache
 chown -R postgres /cache
-export GOCACHE=/cache/build GOMODCACHE=/cache/mod GOFLAGS=-buildvcs=false HOME=/tmp
+export GOCACHE=/cache/build GOMODCACHE=/cache/mod GOFLAGS=-buildvcs=false HOME=/tmp CGO_ENABLED=1
 
 if [ $# -eq 0 ]; then
   set -- ./...

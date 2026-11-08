@@ -59,10 +59,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-func pidAlive(pid int) bool {
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
-}
+func pidAlive(pid int) bool { return osproc.PidAlive(pid) }
 
 func readPid(t *testing.T, path string) int {
 	t.Helper()
