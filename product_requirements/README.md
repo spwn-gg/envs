@@ -46,6 +46,9 @@ Claude only implements feature PRDs marked `Approved` or `In progress`.
 | [007](features/007-daemon.md) | Per-user daemon and detached verbs | NFR reliability, footprint | Done | P0 |
 | [008](features/008-preview-proxy.md) | Preview proxy | R14 | Done | P0 |
 | [009](features/009-doctor.md) | spwn doctor | NFR reliability | Done | P0 |
+| [010](features/010-compose-driver.md) | Compose driver | R4 | Draft | P0 |
+| [011](features/011-spwn-init.md) | `spwn init` from a Compose file | R13 | Draft | P0 |
+| [012](features/012-pg-database.md) | Postgres database entries (`pg-database`) | R5 | Draft | P0 |
 
 <!-- Example row:
 | [001](features/001-spwn-toml-parser.md) | spwn.toml parser and `spwn check` | R1 | Approved | P0 |
