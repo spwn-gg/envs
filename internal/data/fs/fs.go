@@ -3,8 +3,11 @@ package fs
 import (
 	"context"
 	"errors"
-
-	"github.com/spwn-gg/envs/internal/spwnerr"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 )
 
 // Kind names a copy mechanism.
@@ -56,23 +59,144 @@ func (e *PermissionError) Unwrap() error { return e.Err }
 // ErrCrossFilesystem means a clone was asked to cross filesystems on a copy-on-write backend.
 var ErrCrossFilesystem = errors.New("source and destination are on different filesystems")
 
+// Linux statfs magic numbers.
+const (
+	magicZFS   = 0x2fc12fc2
+	magicBtrfs = 0x9123683e
+)
+
+// prober is the seam Detect uses to look at the machine; tests replace it.
+type prober struct {
+	goos           string
+	fsMagic        func(dir string) (int64, error)
+	inZFSDataset   func(ctx context.Context, dir string) bool
+	haveCLI        func(name string) bool
+	probeFICLONE   func(dir string) bool
+	probeClonefile func(dir string) bool
+}
+
+func systemProber() prober {
+	return prober{
+		goos:    runtime.GOOS,
+		fsMagic: fsMagic,
+		inZFSDataset: func(ctx context.Context, dir string) bool {
+			_, err := NewZFS().datasetFor(ctx, dir)
+			return err == nil
+		},
+		haveCLI: func(name string) bool {
+			_, err := exec.LookPath(name)
+			return err == nil
+		},
+		probeFICLONE:   probeFICLONE,
+		probeClonefile: probeClonefile,
+	}
+}
+
 // Detect returns the cheapest backend that can clone within dir, which must exist, proving it with a real clone of
 // a temporary file or directory (never trusting the filesystem name alone).
 func Detect(ctx context.Context, dir string) (Backend, error) {
-	return nil, spwnerr.NotImplemented("fs.Detect")
+	return detectWith(ctx, dir, systemProber())
+}
+
+func detectWith(ctx context.Context, dir string, p prober) (Backend, error) {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return nil, fmt.Errorf("detecting backend for %s: %w", dir, err)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("detecting backend for %s: not a directory", dir)
+	}
+	switch p.goos {
+	case "darwin":
+		if p.probeClonefile(dir) {
+			return NewAPFS(), nil
+		}
+	case "linux":
+		magic, err := p.fsMagic(dir)
+		if err != nil {
+			return nil, fmt.Errorf("detecting backend for %s: %w", dir, err)
+		}
+		switch magic {
+		case magicZFS:
+			if p.haveCLI("zfs") && p.inZFSDataset(ctx, dir) {
+				return NewZFS(), nil
+			}
+		case magicBtrfs:
+			if p.haveCLI("btrfs") {
+				return NewBtrfs(), nil
+			}
+		}
+		if p.probeFICLONE(dir) {
+			return NewReflink(), nil
+		}
+	}
+	return NewCopy(), nil
 }
 
 // ForKind returns the backend of the given kind without probing (for records that already name their backend).
 func ForKind(k Kind) (Backend, error) {
-	return nil, spwnerr.NotImplemented("fs.ForKind")
+	goos := runtime.GOOS
+	switch k {
+	case KindCopy:
+		return NewCopy(), nil
+	case KindAPFS:
+		if goos == "darwin" {
+			return NewAPFS(), nil
+		}
+	case KindReflink:
+		if goos == "linux" {
+			return NewReflink(), nil
+		}
+	case KindZFS:
+		if goos == "linux" {
+			return NewZFS(), nil
+		}
+	case KindBtrfs:
+		if goos == "linux" {
+			return NewBtrfs(), nil
+		}
+	default:
+		return nil, fmt.Errorf("unknown backend kind %q", k)
+	}
+	return nil, fmt.Errorf("backend %s is not available on %s", k, goos)
 }
 
 // SameFilesystem reports whether two existing paths are on the same filesystem.
 func SameFilesystem(a, b string) (bool, error) {
-	return false, spwnerr.NotImplemented("fs.SameFilesystem")
+	da, err := devOf(a)
+	if err != nil {
+		return false, err
+	}
+	db, err := devOf(b)
+	if err != nil {
+		return false, err
+	}
+	return da == db, nil
 }
 
 // Usage returns the bytes used by the regular files in the tree at path. A missing path is 0.
 func Usage(path string) (int64, error) {
-	return 0, spwnerr.NotImplemented("fs.Usage")
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	return usage(path)
+}
+
+func errUnsupportedOS(what string) error {
+	return fmt.Errorf("%s is not available on %s: %w", what, runtime.GOOS, errors.ErrUnsupported)
+}
+
+// probePair creates a small file in dir, runs clone(src, dst) on it, and cleans up. It reports whether the clone
+// worked.
+func probePair(dir string, clone func(src, dst string) error) bool {
+	tmp, err := os.MkdirTemp(dir, ".spwn-probe-")
+	if err != nil {
+		return false
+	}
+	defer os.RemoveAll(tmp)
+	src := filepath.Join(tmp, "src")
+	if err := os.WriteFile(src, []byte("spwn clone probe\n"), 0o600); err != nil {
+		return false
+	}
+	return clone(src, filepath.Join(tmp, "dst")) == nil
 }
