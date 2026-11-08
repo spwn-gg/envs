@@ -11,8 +11,9 @@ This folder defines **what** spwn should do. `CLAUDE.md` at the repo root covers
 | [`strategy.md`](strategy.md) | Positioning, competitive analysis, packaging and pricing, risks, sources | Product and business decisions; not needed to implement features |
 | [`features/`](features/) | One PRD per feature (`NNN-short-name.md`), each covering one or more R-IDs | When building that feature |
 | [`features/_template.md`](features/_template.md) | Template for a new feature PRD. Copy it, don't edit it. | When drafting a feature |
+| [`spec/spwn-toml-v1.md`](spec/spwn-toml-v1.md) | The `spwn.toml` v1 contract: schema, lifecycle, fork strategies, MCP tools, plus the decisions that amend the draft | Before touching config parsing (R1), drivers, data or MCP |
 
-Source: spwn PRD v0.1 (Nov 8, 2026), split into the files above. The architecture and roadmap diagrams weren't in the export; placeholders mark where they go.
+Source: spwn PRD v0.1 (Nov 8, 2026), split into the files above. The architecture and roadmap diagrams weren't in the export; placeholders mark where they go. The technical design that implements these requirements is [`design/001-architecture.md`](../design/001-architecture.md).
 
 ## How requirements become features
 

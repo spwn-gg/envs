@@ -14,8 +14,11 @@ spwn does **not** run or supervise agents, manage sessions, or host cloud sandbo
 `product_requirements/overview.md`). This repo is separate from the older spwn session-manager code, and nothing
 carries over from it.
 
-The source of truth for *what* to build is [`product_requirements/`](product_requirements/README.md).
-This file covers *how* to build it.
+The source of truth for *what* to build is [`product_requirements/`](product_requirements/README.md); the
+`spwn.toml` contract is [`product_requirements/spec/spwn-toml-v1.md`](product_requirements/spec/spwn-toml-v1.md).
+The technical design (processes, state on disk, the fork algorithm, package responsibilities, build order, test
+strategy) is [`design/001-architecture.md`](design/001-architecture.md); feature PRDs reference it instead of
+restating it. This file covers conventions.
 
 ## Spec-first workflow
 
@@ -43,35 +46,42 @@ unresolved: if work depends on one, ask instead of picking an answer.
 
 ## Tech stack
 
-- **Language:** Go (latest stable; pin the version in `go.mod`). The PRD still lists language as an open decision
-  with Go recommended; this repo assumes Go.
-- **Modules:** single module at the repo root
+- **Language:** Go 1.27 (pinned in `go.mod`; installed with `brew install go` on macOS).
+- **Module:** `github.com/spwn-gg/envs`, single module at the repo root; the binary is still called `spwn`.
 - **Output:** one static binary for macOS (APFS) and Linux (ext4, XFS, btrfs, ZFS)
 - **Dependencies:** prefer the standard library; add a third-party dependency only when it clearly earns its place,
-  and mention it when you do. `compose-go` is expected (R4: read Compose files exactly as Docker does).
+  and mention it when you do. The design allows exactly these: `github.com/pelletier/go-toml/v2` (TOML with key
+  positions), `github.com/compose-spec/compose-go/v2` (R4: read Compose files exactly as Docker does),
+  `github.com/modelcontextprotocol/go-sdk` (MCP), `golang.org/x/sys` (clonefile, FICLONE, flock, setpgid).
+  Containers go through the `docker` CLI, not an SDK. Anything else needs a note in `design/001-architecture.md`.
 
 ## Repository layout
 
-Planned layout (create directories as they're needed, not ahead of time):
-
 ```
-cmd/spwn/            # the single binary (CLI + MCP server); keep main.go thin
-internal/            # application code, not importable by other modules
-  config/            # spwn.toml parsing and validation (R1)
-  ...                # one package per domain concept (ports, drivers, data, snapshots, mcp, ...)
+cmd/spwn/            # the single binary (CLI, MCP server, daemon); main.go stays thin
+internal/            # application code, not importable by other modules; one package per responsibility,
+                     # see design/001-architecture.md §9 for the full table and what each package must never do
+  config/            # spwn.toml layering, strict decode, file:line diagnostics (R1)
+  engine/            # the verbs and the lifecycle state machine; a library the daemon hosts
+  drivers/           # Driver interface; process/, container/, compose/, external/
+  data/              # [data.*] materialize/fork/reset, golden snapshots; fs/ backends, pg/
+  daemon/, client/, api/, job/   # the per-user daemon and its socket protocol
+  mcp/, agentctx/    # the agent surface
+  ...
+design/              # numbered technical design docs (001-architecture.md first)
 pkg/                 # only for code intended for external import (avoid until needed)
-testdata/            # fixtures for tests
+testdata/            # fixtures for tests; bench-world/ is the reference world
 product_requirements/  # PRDs (what to build); see its README.md
 ```
 
 ## Commands
 
-> Update this section once the module is initialized.
-
 ```bash
 go build ./...                 # build everything
-go test ./...                  # run all tests
+go test ./...                  # run all unit tests (no Docker, ZFS or Postgres needed)
 go test -race ./...            # run tests with the race detector
+go test -tags integration_docker ./...   # real Docker; also integration_zfs, integration_btrfs, integration_pg
+go run ./cmd/spwn --help       # list verbs
 go test ./internal/foo -run TestName   # run a single test
 go vet ./...                   # static checks
 gofmt -l .                     # list unformatted files (should print nothing)
@@ -101,7 +111,9 @@ This project creates and tears down environments, so mistakes can be costly.
   VMs, DNS, credentials) without asking first. Prefer dry-run modes and fakes.
 - Every operation that mutates external state should be **idempotent** and support a **dry-run** path.
 - Tests must not touch real infrastructure. Put external systems behind interfaces and use fakes in unit tests;
-  gate any integration tests behind a build tag (`//go:build integration`) or env var.
+  gate integration tests behind the build tags `integration_docker`, `integration_zfs`, `integration_btrfs`,
+  `integration_pg` (see `design/001-architecture.md` §12). APFS clone tests may run untagged on macOS against
+  `t.TempDir()`.
 - Never hard-code or log secrets. Read them from the environment or a secrets manager, and redact them in output.
 - Teardown and cleanup paths deserve the same test coverage as creation paths.
 
@@ -118,4 +130,6 @@ Hard constraints from the non-functional requirements (full list in `product_req
 ## Git
 
 - Small, focused commits. Reference the PRD number in the message when relevant, e.g. `feat(001): ...`.
+- Record design decisions in `design/001-architecture.md` §10 and mirror spec changes into
+  `product_requirements/spec/spwn-toml-v1.md`.
 - Don't commit generated binaries, `.env` files, or credentials.
