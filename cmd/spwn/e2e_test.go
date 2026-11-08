@@ -80,7 +80,8 @@ func newE2E(t *testing.T) *e2e {
 	}
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "spwn")
-	build := exec.Command(gobin, "build", "-o", bin, ".")
+	// spwn_failpoints lets crash tests stop the binary at a named step (internal/engine/failpoint_on.go).
+	build := exec.Command(gobin, "build", "-tags", "spwn_failpoints", "-o", bin, ".")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}

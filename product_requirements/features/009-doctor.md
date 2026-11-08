@@ -1,6 +1,6 @@
 # 009: spwn doctor
 
-**Status:** In progress
+**Status:** Done
 **Priority:** P0
 **Owner:** Mark
 **Last updated:** 2026-11-08
@@ -101,7 +101,7 @@ fixed 3, nothing left
 
 - [x] Each check (FR-1 to FR-10) has a test that creates the condition, sees exactly that finding, fixes it, and sees
       a clean report afterwards.
-- [ ] `kill -9` at each of these points, then `spwn doctor --fix --yes`, leaves no container, network, data root,
+- [x] `kill -9` at each of these points, then `spwn doctor --fix --yes`, leaves no container, network, data root,
       staging directory, fork point, index entry or held port that no record accounts for: during `up` after
       allocation, during a golden build's steps, during a fork's pause, after a fork's worktree copy, during a save,
       and of the daemon with envs running.
@@ -161,6 +161,10 @@ fixed 3, nothing left
 - **Verified (2026-11-08):** on a demo world, kill -9 of the daemon and of one service, then `spwn doctor` reported
   both orphaned envs and the stale socket; `--fix` brought them under a new daemon, restarted only the dead service,
   and kept the healthy one's pid. A service frozen with SIGSTOP was reported and thawed.
-- **Still open:** the kill -9 table covers only the daemon point (`TestDaemonKill9Adopts` and the manual run). Kills
-  during `up` after allocation, a golden build, a fork's pause, after a fork's worktree copy and during a save
-  still need their test.
+- **Verified (2026-11-08):** `TestKill9ThenDoctorFix` (`cmd/spwn/crash_e2e_test.go`) kills the daemon at every
+  point in the list, using hooks and build steps or a test-only failpoint to stop there. Then `doctor --fix --yes`
+  exits 0, `doctor` is clean, and `down` leaves no env, data root or held port.
+- **Finding:** a service frozen by a fork or save pause whose parent is the daemon is not left frozen when the
+  daemon dies. Its process group becomes orphaned while stopped, so the kernel sends it SIGHUP and SIGCONT. It
+  resumes, or exits on SIGHUP and is restarted on adoption. A service the daemon adopted (not its child) stays
+  frozen; the table's "after adoption" cases check that doctor reports it and thaws it in place, same pid.

@@ -106,6 +106,7 @@ func (e *Engine) Fork(ctx context.Context, opts ForkOptions) (*Session, *ForkRes
 			return nil, nil, err
 		}
 		logf(opts.Log, "fork     %s -> %s (clone)  worktree %s  branch %s", parent.Slug, child.Slug, child.Worktree, branch)
+		failpoint(ctx, opts.Caller, "fork-worktree")
 	} else {
 		logf(opts.Log, "fork     %s -> %s (shared worktree)", parent.Slug, child.Slug)
 	}
@@ -137,7 +138,7 @@ func (e *Engine) Fork(ctx context.Context, opts ForkOptions) (*Session, *ForkRes
 		}
 	}
 	paused, err := e.capture(ctx, captureSpec{spec: pspec, env: parent, urls: dataURLs(pwc), entries: copied,
-		dstRoot: child.DataRoot, dstIsRoot: true, pause: true, caller: opts.Caller, log: opts.Log})
+		dstRoot: child.DataRoot, dstIsRoot: true, pause: true, caller: opts.Caller, log: opts.Log, stall: "fork-paused"})
 	if err != nil {
 		return nil, nil, &StepError{Step: "fork data", Err: err}
 	}

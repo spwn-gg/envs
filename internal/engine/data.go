@@ -317,6 +317,8 @@ type captureSpec struct {
 	pause  bool
 	caller Caller
 	log    io.Writer
+	// stall names the failpoint hit while the owners are frozen (crash tests only).
+	stall string
 }
 
 // testHookFrozen, when set by tests, runs after every owner is frozen and before anything is copied.
@@ -432,6 +434,9 @@ func (e *Engine) capture(ctx context.Context, c captureSpec) (paused time.Durati
 				}
 			}
 			testHookFrozen(pgids)
+		}
+		if c.stall != "" {
+			failpoint(ctx, c.caller, c.stall)
 		}
 	}
 	for _, n := range c.entries {

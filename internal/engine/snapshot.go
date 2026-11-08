@@ -351,7 +351,7 @@ func (e *Engine) Save(ctx context.Context, opts SaveOptions) (data.Meta, error) 
 		return data.Meta{}, err
 	}
 	paused, err := e.capture(ctx, captureSpec{spec: spec, env: env, urls: dataURLs(wc), entries: entries,
-		dstRoot: staging, pause: true, caller: opts.Caller, log: opts.Log})
+		dstRoot: staging, pause: true, caller: opts.Caller, log: opts.Log, stall: "save-paused"})
 	if err != nil {
 		_ = fs.NewCopy().Destroy(context.Background(), staging)
 		st.Abandon(staging)
