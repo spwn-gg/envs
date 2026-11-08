@@ -509,3 +509,15 @@ Recorded while writing `design/001-architecture.md`. Each amends the draft above
 - **macOS and containers.** `spwn init` and `spwn doctor` warn when a `dir` entry backs a container on macOS: Docker Desktop bind mounts are slow for databases and named volumes inside the VM cannot be forked. The benchmark world runs Postgres as a `process` service there.
 - **Template syntax.** `{{ }}` confirmed for v1.
 - **Platforms.** macOS (APFS) and Linux (ext4 with copy fallback, XFS, btrfs, ZFS) for v1; Windows only through WSL.
+- **Data location (PRD 003).** A `kind = "dir"` entry without an explicit `path` lives in the env's data root under
+  `data_root` (user config), not under `{{ state.dir }}/data/`; `.spwn/data/<name>` is a symlink to it, so the
+  documented location still works. Snapshots need every entry of an env on one filesystem.
+- **Provision hashes travel with the data (PRD 003).** `inputs` hashes of `provision` hooks are stored in the data
+  root, so they are cloned by forks, captured by snapshots and restored by resets. Every hook's hash covers its
+  command as written in `spwn.toml`, not as rendered.
+- **`pre_snapshot` timing (PRD 004).** In a golden build, `pre_snapshot` hooks run after `steps` and before the
+  build's services stop, so a `VACUUM` can reach the database.
+- **Reset takes over (PRD 004).** Until the daemon exists, `spwn reset` stops a running `spwn up` that owns the
+  env and becomes the owner itself.
+- **`quiesce = "stop"` waits for the daemon (PRD 005)**; `pause` is the default on per-file backends.
+- **`--env`.** Env verbs accept `--env <id|slug>`; that is how a `shared`-worktree fork is addressed.

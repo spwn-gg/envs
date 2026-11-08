@@ -1,0 +1,69 @@
+# The reference world for the fork benchmark (R15) and the Postgres integration test (PRD 005).
+# Postgres and Redis run as process services, so the world needs no Docker: on macOS that keeps the
+# data on APFS, where it can be cloned. Needs postgres (16+, with initdb, pg_isready, pgbench, psql)
+# and redis-server on PATH.
+#
+# Seeding is a golden snapshot: the first `spwn up` builds it (pgbench at BENCH_SCALE, default 140,
+# about 2 GB, plus 1,000 uploads of 100 KB); every later env, and every fork, clones it.
+
+version = 1
+name = "bench-world"
+
+[ports.api]
+
+[ports.pg]
+protocol = "tcp"
+
+[ports.redis]
+protocol = "tcp"
+
+[services.postgres]
+stage = "infra"
+run = "[ -f {{ data.pgdata.path }}/PG_VERSION ] || initdb -D {{ data.pgdata.path }} -U postgres --auth=trust >/dev/null; exec postgres -D {{ data.pgdata.path }} -p {{ ports.pg }} -k /tmp -c listen_addresses=127.0.0.1"
+data = "pgdata"
+ready = { cmd = "pg_isready -q -h 127.0.0.1 -p {{ ports.pg }}", timeout = "120s" }
+
+[services.redis]
+stage = "infra"
+run = "exec redis-server --port {{ ports.redis }} --bind 127.0.0.1 --dir {{ data.redisdata.path }} --appendonly yes"
+data = "redisdata"
+ready = { tcp = "redis" }
+
+# Serves the uploads directory, standing in for the API; it owns the uploads entry.
+[services.api]
+run = "exec python3 -m http.server {{ ports.api }} --bind 127.0.0.1 --directory {{ data.uploads.path }}"
+data = "uploads"
+ready = { http = "/" }
+
+# Keeps writing while the benchmark forks, so every fork is taken mid-run.
+[services.load]
+run = "exec pgbench -n -c 2 -T 86400 -h 127.0.0.1 -p {{ ports.pg }} -U postgres bench"
+depends_on = ["api"]
+
+[data.pgdata]
+kind = "dir"
+service = "postgres"
+source = "snapshot:seeded"
+url = "postgres://postgres@127.0.0.1:{{ ports.pg }}/bench?sslmode=disable"
+
+[data.redisdata]
+kind = "dir"
+service = "redis"
+
+[data.uploads]
+kind = "dir"
+service = "api"
+source = "snapshot:seeded"
+
+[snapshots.seeded]
+data = ["pgdata", "uploads"]
+services = ["postgres"]
+steps = [
+  "createdb -h 127.0.0.1 -p {{ ports.pg }} -U postgres bench",
+  "pgbench -q -i -s ${BENCH_SCALE:-140} -h 127.0.0.1 -p {{ ports.pg }} -U postgres bench",
+  "for i in $(seq 1 1000); do head -c 100000 /dev/urandom > {{ data.uploads.path }}/upload-$i.bin; done",
+]
+inputs = ["spwn.toml"]
+
+[fork]
+worktree = "shared"

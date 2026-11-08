@@ -3,7 +3,7 @@
 **Status:** In progress
 **Priority:** P0
 **Owner:** Mark
-**Last updated:** 2026-11-08
+**Last updated:** 2026-11-08 (implemented; Postgres and bench-world runs unverified)
 **Requirements:** R6 (and the fork half of R9's semantics: a fork returns the new env's ports and URL)
 **Related:** [spec](../spec/spwn-toml-v1.md) "Fork strategies", "Forking the worktree"; [design §4](../../design/001-architecture.md);
 depends on [003](003-data-entries.md) and [004](004-golden-snapshots-and-reset.md)
@@ -115,29 +115,42 @@ p2xd 01JC52... running  (fork of k7mq, pause 412 ms)
 
 ## Acceptance criteria
 
-- [ ] A fork of a running fixture env produces a child with its own id, slug, port block and URLs, whose services
-      answer on the child's ports while the parent's keep answering on the parent's.
-- [ ] Data written to the child after the fork never appears in the parent, and vice versa.
-- [ ] Two data entries owned by two services are paused together: a fixture writes a sequence number to both
-      entries on every tick, and in the child the two numbers are equal.
-- [ ] `pause_ms` is reported in the human and JSON output and is under 1 s for a 200 MB fixture on APFS.
-- [ ] Every failure injected between the stop and the continue (clone error, cancelled context, panic in a
+Verified on macOS (APFS) on 2026-11-08 by the named tests (`go test -race ./...`, run repeatedly, on the detected
+backend and on `copy`) and a manual run of the built binary. The two unticked items need Postgres and Redis
+installed (and Linux for the ZFS and btrfs numbers), so this PRD stays In progress.
+
+- [x] A fork of a running fixture env produces a child with its own id, slug, port block and URLs, whose services
+      answer on the child's ports while the parent's keep answering on the parent's. (`engine.TestForkWorld`,
+      `cmd/spwn TestForkThroughCLI`)
+- [x] Data written to the child after the fork never appears in the parent, and vice versa. (`engine.TestForkWorld`)
+- [x] Two data entries owned by two services are paused together: a fixture writes a sequence number to both
+      entries on every tick, and in the child the two numbers match. (`engine.TestForkWorld`: a test hook asserts
+      both owners are stopped before any copy starts, and the fork point's numbers are a consistent cut; see
+      decisions for "match")
+- [x] `pause_ms` is reported in the human and JSON output and is under 1 s for a 200 MB fixture on APFS.
+      (Manual run: 64 ms for a 190.7 MB entry plus 1,000 files; `cmd/spwn TestForkThroughCLI` for the JSON field)
+- [x] Every failure injected between the stop and the continue (clone error, cancelled context, panic in a
       backend) leaves the parent's services running, and no child record, data or worktree.
-- [ ] `clone` mode: the child worktree contains the parent's untracked and ignored files, `git status` matches
+      (`engine.TestForkFailureResumesParentAndLeavesNothing`)
+- [x] `clone` mode: the child worktree contains the parent's untracked and ignored files, `git status` matches
       the parent's, it is on `spwn/<slug>` at the parent's HEAD, and create hooks are skipped.
-- [ ] `shared` mode: the child uses the parent's worktree with state under `.spwn/forks/<slug>/`, and `status` in
-      the worktree shows the parent and its shared children.
-- [ ] `pre_fork` runs in the parent and `post_fork` in the child before its services, each with the right
-      `SPWN_ENV_ID` and `SPWN_PARENT_ID`.
-- [ ] `spwn reset` in a child returns it to the fork point, not to the golden snapshot.
-- [ ] `down` of a parent brings down its children first; a clean `clone` child's worktree and branch are removed,
-      and a dirty one is kept with a message.
-- [ ] `quiesce = "stop"` and `--worktree branch` are refused with the milestone or requirement that adds them.
+      (`engine.TestForkWorld`, `worktree.TestClone`)
+- [x] `shared` mode: the child uses the parent's worktree with state under `.spwn/forks/<slug>/`, and `status` in
+      the worktree shows the parent and its shared children. (`engine.TestForkShared`)
+- [x] `pre_fork` runs in the parent and `post_fork` in the child before its services, each with the right
+      `SPWN_ENV_ID` and `SPWN_PARENT_ID`. (`engine.TestForkWorld`)
+- [x] `spwn reset` in a child returns it to the fork point, not to the golden snapshot. (`engine.TestForkWorld`)
+- [x] `down` of a parent brings down its children first; a clean `clone` child's worktree and branch are removed,
+      and a dirty one is kept with a message. (`engine.TestForkWorld`, `engine.TestForkCleanChildWorktreeRemoved`,
+      `cmd/spwn TestForkThroughCLI`)
+- [x] `quiesce = "stop"` and `--worktree branch` are refused with the milestone or requirement that adds them.
+      (`engine.TestForkRefusesUnsupportedModes`)
 - [ ] Postgres consistency (`-tags integration_pg`, needs Postgres 16+ with `initdb`): forking during a
       continuous write load gives a child that recovers, passes `amcheck`, and holds a prefix of the parent's rows.
+      (Written as `engine.TestPostgresForkConsistency`; it compiles and skips because Postgres is not installed.)
 - [ ] The reference world fixture `testdata/bench-world` (Postgres and Redis as process services, an uploads
-      directory) forks four times on APFS, and the run records total time and each `pause_ms`. (Needs Postgres and
-      Redis installed; the ZFS and btrfs numbers need a Linux machine.)
+      directory) forks four times on APFS, and the run records total time and each `pause_ms`. (The world and
+      `bench.sh` are written and `spwn check` passes on the world; running it needs Postgres, Redis and `jq`.)
 
 ## Out of scope
 
@@ -160,13 +173,13 @@ p2xd 01JC52... running  (fork of k7mq, pause 412 ms)
 
 ## Open questions / decisions
 
-- **Decision (proposed):** `pause` (SIGSTOP of the whole process group, `sync`, clone, SIGCONT) is the default
+- **Decision (approved 2026-11-08):** `pause` (SIGSTOP of the whole process group, `sync`, clone, SIGCONT) is the default
   quiesce on per-file backends, as the design and the spec's decisions section already state.
-- **Decision (proposed):** `stop` quiesce waits for the daemon (FR-4), because in this milestone another process
+- **Decision (approved 2026-11-08):** `stop` quiesce waits for the daemon (FR-4), because in this milestone another process
   supervises the parent and would restart a stopped service.
-- **Decision (proposed):** the worktree is copied before the pause, not inside it. Services rarely write to the
+- **Decision (approved 2026-11-08):** the worktree is copied before the pause, not inside it. Services rarely write to the
   worktree, and copying `node_modules` inside the pause would multiply `pause_ms`.
-- **Decision (proposed):** `CHECKPOINT` goes through `psql`, not a Postgres client library, to keep spwn free of
+- **Decision (approved 2026-11-08):** `CHECKPOINT` goes through `psql`, not a Postgres client library, to keep spwn free of
   database drivers. It is an optimization only.
 - **Open:** FR-13 keeps a dirty child worktree on `down`. Is keeping it the right default, given workflow 6
   ("nothing leaks")? The alternative is to always remove it and print the branch name, since committed work
@@ -174,3 +187,12 @@ p2xd 01JC52... running  (fork of k7mq, pause 412 ms)
 - **Open:** Redis has no automatic checkpoint here (its data is copied crash-consistent, losing writes since its
   last save, as after `kill -9`). Should `[data.<name>]` gain an optional `checkpoint` command, for example
   `redis-cli -p {{ ports.redis }} SAVE`?
+- **Decision (2026-11-08, implementation):** "the two numbers match" is checked as a consistent cut: the fixture
+  writes entry a, then entry b, on every tick, so a crash-consistent copy holds b equal to a or one behind it.
+  Equality alone would require both writes to be one atomic operation, which no filesystem offers across files.
+- **Decision (2026-11-08):** records are updated read-modify-write under the registry lock. Before this, the
+  parent's attached `spwn up` wrote its whole in-memory record on every service event and would have erased the
+  child that a `spwn fork` process had just linked into `children`.
+- **Decision (2026-11-08):** `spwn fork` stays attached as the child's owner, like `up` (FR-10); a `down` of the
+  parent signals it. `--env <id|slug>` selects an env on `fork`, `status`, `logs`, `down`, `snapshot` and `reset`,
+  which is how a `shared` child is addressed.

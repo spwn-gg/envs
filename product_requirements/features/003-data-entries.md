@@ -3,7 +3,7 @@
 **Status:** In progress
 **Priority:** P0
 **Owner:** Mark
-**Last updated:** 2026-11-08
+**Last updated:** 2026-11-08 (implemented on macOS; Linux backends unverified)
 **Requirements:** R5 (directory entries; `pg-database` arrives with milestone 4)
 **Related:** [spec](../spec/spwn-toml-v1.md) "Data, snapshots and forking"; [design §2, §4, §6](../../design/001-architecture.md);
 builds on [002](002-foreground-env-lifecycle.md); needed by [004](004-golden-snapshots-and-reset.md) and
@@ -98,24 +98,35 @@ k7mq 01JC4Z... running
 
 ## Acceptance criteria
 
-- [ ] `up` with a `dir` entry creates it under the env's data root, symlinks `.spwn/data/<name>` to it, and
-      renders `{{ data.<name>.path }}` to the real path in a service's command.
-- [ ] Re-`up` leaves existing data untouched; `down` removes the data root and the symlink.
-- [ ] Backend detection picks `apfs` on an APFS temp dir and `copy` on a filesystem without clones, with a
-      table-driven test using a fake prober for the other cases.
-- [ ] The `apfs` backend clones a directory tree of 1,000 files and the copy has identical contents and modes;
-      a write to the copy does not change the original. Runs untagged on macOS.
-- [ ] The `copy` backend passes the same contract test everywhere.
+Verified on macOS (APFS) on 2026-11-08 by the named tests (`go test -race ./...`, run repeatedly) and a manual run of
+the built binary. Unticked items need a Linux machine and stay open, so this PRD stays In progress.
+
+- [x] `up` with a `dir` entry creates it under the env's data root, symlinks `.spwn/data/<name>` to it, and
+      renders `{{ data.<name>.path }}` to the real path in a service's command. (`engine.TestDataEntryLifecycle`,
+      on the detected backend and on `copy`)
+- [x] Re-`up` leaves existing data untouched; `down` removes the data root and the symlink.
+      (`engine.TestDataEntryLifecycle`)
+- [x] Backend detection picks `apfs` on an APFS temp dir and `copy` on a filesystem without clones, with a
+      table-driven test using a fake prober for the other cases. (`fs.TestDetectOnThisMachine`, `fs.TestDetectBranches`)
+- [x] The `apfs` backend clones a directory tree of 1,000 files and the copy has identical contents and modes;
+      a write to the copy does not change the original. Runs untagged on macOS. (`fs.TestAPFSContract`)
+- [x] The `copy` backend passes the same contract test everywhere. (`fs.TestCopyContract`)
 - [ ] The `zfs` backend passes the same contract test under `-tags integration_zfs` on a file-backed pool, and
-      `btrfs` under `-tags integration_btrfs` on a loop device. (Requires a Linux machine; not verifiable on the
-      current Mac.)
+      `btrfs` under `-tags integration_btrfs` on a loop device. (Written as `fs.TestZFSContract` and
+      `fs.TestBtrfsContract`; they compile and vet for Linux but need a Linux machine to run.)
 - [ ] The `reflink` backend passes the contract test under `-tags integration_btrfs` (and XFS when available).
+      (Written as `fs.TestReflinkContract`; needs Linux.)
 - [ ] An explicit `path` on another filesystem warns at `up`; a clone across filesystems on a CoW backend is
-      refused with both paths named.
-- [ ] A ZFS permission failure prints the `zfs allow` command (tested with a fake `zfs` on `PATH`).
-- [ ] `status --json` reports each entry's path, backend and size.
-- [ ] The failure-injection teardown table from 002 is extended with data materialization, and `down` leaves no
-      data root behind in every case.
+      refused with both paths named. (The refusal is verified by `fs.TestCrossFilesystemRefused`; the warning at
+      `up` is implemented but needs a second mounted filesystem to test, which was not set up on this machine.)
+- [x] A ZFS permission failure prints the `zfs allow` command (tested with a fake `zfs` on `PATH`).
+      (`fs.TestZFSPermissionHint`)
+- [x] `status --json` reports each entry's path, backend and size. (`engine.TestDataEntryLifecycle`; manual run)
+- [x] The failure-injection teardown table from 002 is extended with data materialization, and `down` leaves no
+      data root behind in every case. (`engine.TestFailureAtEachStepThenDown`, now with a "data" step)
+
+NFR-1 measured by `BenchmarkCloneTree` (200 MB, 1,000 files, Apple M3 Pro): APFS 5.7 ms, copy 144 ms. ZFS and btrfs
+need Linux.
 
 ## Out of scope
 
@@ -136,11 +147,20 @@ k7mq 01JC4Z... running
 
 ## Open questions / decisions
 
-- **Decision (proposed):** data lives under `data_root`, not under the worktree as the spec's default `path`
+- **Decision (approved 2026-11-08):** data lives under `data_root`, not under the worktree as the spec's default `path`
   (`{{ state.dir }}/data/<name>`) suggests, because snapshots need every entry of an env on one filesystem and,
   on ZFS, in one dataset. `.spwn/data/<name>` symlinks keep the documented location. This amends the spec's
   default; the spec copy gets the change when this PRD is approved.
-- **Decision (proposed):** provision-hook `inputs` hashes move from the worktree's `.spwn/hooks/` into the env's
+- **Decision (approved 2026-11-08):** provision-hook `inputs` hashes move from the worktree's `.spwn/hooks/` into the env's
   data root (`<root>/.hooks/`). A provision hook such as a migration describes the state of the data, not of the
   code, so its "already done" marker must travel with the data: cloned with a fork, captured in a snapshot,
   restored by a reset. `create` hook hashes stay in the worktree.
+- **Decision (2026-11-08, implementation):** a hook's skip-hash covers its command as written in `spwn.toml`, not
+  the rendered command. The rendered command names env-specific paths (`{{ data.db.path }}`), so a hash recorded
+  in one env would never match in a clone of its data and migrations would always re-run.
+- **Decision (2026-11-08):** when every entry of a new env comes from the same golden snapshot, the snapshot's
+  whole root is cloned in one operation (one `clonefile` on APFS, one `zfs clone` on ZFS), bringing the provision
+  hashes along. Otherwise entries are cloned one by one and provision hashes come along only if all entries share
+  one source.
+- **Decision (2026-11-08):** an entry with an explicit `path` is destroyed on `down` only when that path is under
+  spwn's own directories (the data root or the env's state directory); anything else is kept and reported.

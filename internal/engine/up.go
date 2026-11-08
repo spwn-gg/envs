@@ -436,11 +436,11 @@ func (e *Engine) execHooks(ctx context.Context, spec *config.Spec, wc *worldCont
 		Report: func(r hooks.Result) {
 			switch {
 			case r.Skipped:
-				logf(logw, "%-9s%s skipped (inputs unchanged)", point, r.Name)
+				logf(logw, "%-8s %s skipped (inputs unchanged)", point, r.Name)
 			case r.Warned:
-				logf(logw, "%-9s%s failed with exit %d (on_fail = warn, continuing)", point, r.Name, r.ExitCode)
+				logf(logw, "%-8s %s failed with exit %d (on_fail = warn, continuing)", point, r.Name, r.ExitCode)
 			case r.ExitCode == 0:
-				logf(logw, "%-9s%s done in %s", point, r.Name, r.Duration.Round(time.Millisecond))
+				logf(logw, "%-8s %s done in %s", point, r.Name, r.Duration.Round(time.Millisecond))
 			}
 		},
 	})

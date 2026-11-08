@@ -1,23 +1,21 @@
 # bench-world
 
-The reference world that the public benchmark harness and the integration tests share. It is the
-example from the spwn.toml v1 spec: a Go API, a worker, Postgres, Redis and an uploads directory.
+The reference world that the public benchmark harness and the integration tests share: Postgres, Redis and
+an uploads directory, with a load generator writing to Postgres so every fork is taken mid-run (spec NFR:
+"4 forks of a world (2 GB Postgres, Redis and an uploads directory), mid-run").
 
-| Service   | Driver                | Data entry                               |
-| --------- | --------------------- | ---------------------------------------- |
-| `api`     | process (`go run`)    | none                                     |
-| `worker`  | process (`go run`)    | none                                     |
-| `pg`      | process or container  | `[data.pg]` kind `dir` (about 2 GB seeded) |
-| `redis`   | process or container  | `[data.redis]` kind `dir`                |
-| uploads   | none                  | `[data.uploads]` kind `dir`              |
+| Service    | Driver  | Data entry                                              |
+| ---------- | ------- | ------------------------------------------------------- |
+| `postgres` | process | `[data.pgdata]`, cloned from the `seeded` golden snapshot (about 2 GB) |
+| `redis`    | process | `[data.redisdata]`, starts empty                        |
+| `api`      | process | `[data.uploads]`, 1,000 files from the `seeded` snapshot |
+| `load`     | process | none; runs pgbench against Postgres so forks are taken mid-run |
 
-Planned contents, added as the milestones that need them land:
-
-- `spwn.toml`: the reference spec, used as the fixture for `config` and `check` tests.
-- `api/`, `worker/`: minimal Go programs that serve a health endpoint, write to Postgres and Redis
-  continuously, and append to `uploads/`, so a fork mid-run has something to prove consistent.
-- `seed/`: scripts that grow Postgres to the 2 GB target for the benchmark; unit tests use a tiny seed.
-- `compose.yml`: the Compose variant of the same world for the compose driver and `spwn init` tests.
+- `spwn.toml` is the world. `spwn check testdata/bench-world/spwn.toml` must pass.
+- `bench.sh [forks]` brings the world up in a scratch git repository, forks it `forks` times (default 4) while the
+  load runs, and prints each fork's `pause_ms` and the total time. Set `BENCH_SCALE` for a smaller database.
+- Needs Postgres 16+ (`initdb`, `postgres`, `pg_isready`, `pgbench`, `psql`), `redis-server`, `python3` and `jq`.
+- Still to come: `compose.yml`, the Compose variant for the compose driver and `spwn init` tests (milestone 4).
 
 The benchmark harness lives in its own repository and consumes `spwn ... --json`; this directory is the
 only fixture both sides agree on. On macOS the world runs Postgres as a process service (Docker Desktop

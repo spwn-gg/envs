@@ -547,6 +547,10 @@ func TestForkWorld(t *testing.T) {
 		if exists(filepath.Join(penv.Data["b"].Path, "child-only")) {
 			t.Errorf("a child write reached the parent")
 		}
+		_ = os.WriteFile(filepath.Join(penv.Data["b"].Path, "parent-only"), []byte("x"), 0o644)
+		if exists(filepath.Join(cenv.Data["b"].Path, "parent-only")) {
+			t.Errorf("a parent write reached the child")
+		}
 
 		// The worktree: untracked and ignored files, same status, own branch, create hooks skipped.
 		cw := cenv.Worktree
@@ -804,4 +808,69 @@ func stripOwn(status string) string {
 		keep = append(keep, l)
 	}
 	return strings.Join(keep, "\n")
+}
+
+// TestGoldenBuildServiceUsesUncapturedEntry is a regression test: a build service may reference a data entry the
+// snapshot does not capture; the entry exists in the build env but is not kept.
+func TestGoldenBuildServiceUsesUncapturedEntry(t *testing.T) {
+	e := newTestEngine(t, t.TempDir())
+	root := t.TempDir()
+	spec := testSpec(root)
+	spec.Name = "uncaptured"
+	w := addService(spec, "writer", "writer", map[string]string{"HELPER_FILES": "{{ data.a.path }}/n,{{ data.b.path }}/n"})
+	w.Stage = config.StageInfra
+	w.Ready = ready(config.Ready{Log: "writing"})
+	addData(spec, "a", "writer", "snapshot:seeded")
+	addData(spec, "b", "", "empty")
+	snap := addSnapshot(spec, "seeded", []string{"echo seeded > {{ data.a.path }}/seed"}, nil)
+	snap.Data = []string{"a"}
+	s := mustUp(t, e, spec)
+	defer cleanupEnv(t, e, s, spec)
+	id := s.Env().Bases["a"]
+	meta, err := e.store("uncaptured").Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(meta.Entries, ",") != "a" || exists(filepath.Join(e.store("uncaptured").Path(id), "b")) {
+		t.Errorf("snapshot entries = %v; b must not be captured", meta.Entries)
+	}
+	if !exists(filepath.Join(s.Env().Data["a"].Path, "seed")) {
+		t.Errorf("a was not restored from the snapshot")
+	}
+}
+
+// TestSaveWhileWriting: a save taken while a service writes is a consistent cut of every entry (PRD 004 FR-9).
+func TestSaveWhileWriting(t *testing.T) {
+	backends(t, func(t *testing.T, newEngine func(*testing.T) *Engine) {
+		e := newEngine(t)
+		root := t.TempDir()
+		spec := testSpec(root)
+		spec.Name = "saves"
+		w := addService(spec, "writer", "writer", map[string]string{"HELPER_FILES": "{{ data.a.path }}/n,{{ data.b.path }}/n"})
+		w.Ready = ready(config.Ready{Log: "writing"})
+		idle := addService(spec, "idle", "sleep", nil)
+		idle.Ready = ready(config.Ready{Log: "sleeping"})
+		addData(spec, "a", "writer", "empty")
+		addData(spec, "b", "idle", "empty")
+		s := mustUp(t, e, spec)
+		defer cleanupEnv(t, e, s, spec)
+		time.Sleep(50 * time.Millisecond)
+		for i := 1; i <= 3; i++ {
+			meta, err := e.Save(context.Background(), SaveOptions{Caller: caller(root), Spec: spec, Target: Target{Worktree: root}, Name: "cut"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if meta.ID != "cut@"+strconv.Itoa(i) {
+				t.Errorf("save %d id = %s", i, meta.ID)
+			}
+			p := e.store("saves").Path(meta.ID)
+			na, nb := readInt(t, filepath.Join(p, "a", "n")), readInt(t, filepath.Join(p, "b", "n"))
+			if na < 1 || (nb != na && nb != na-1) {
+				t.Errorf("save %s: a=%d b=%d, want b in {a-1, a}", meta.ID, na, nb)
+			}
+		}
+		if rec := s.Env().Services["writer"]; osproc.Stopped(rec.PID) {
+			t.Errorf("writer left frozen after save")
+		}
+	})
 }

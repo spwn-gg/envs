@@ -562,7 +562,7 @@ func TestUnsupportedRefusedBeforeAllocation(t *testing.T) {
 
 // TestFailureAtEachStepThenDown fails up at every step in turn and checks down leaves nothing behind.
 func TestFailureAtEachStepThenDown(t *testing.T) {
-	steps := []string{"create", "infra", "provision", "app", "ready"}
+	steps := []string{"create", "data", "infra", "provision", "app", "ready"}
 	for _, failAt := range steps {
 		t.Run(failAt, func(t *testing.T) {
 			root := t.TempDir()
@@ -586,6 +586,13 @@ func TestFailureAtEachStepThenDown(t *testing.T) {
 			}
 			web := addService(spec, "web", "serve", map[string]string{"HELPER_PORTVAR": "WEB_PORT"})
 			web.Ready = ready(config.Ready{HTTP: "/"})
+			// A data entry, so teardown is checked to remove the data root too (PRD 003).
+			src := "empty"
+			if failAt == "data" {
+				src = "snapshot:missing" // no such [snapshots] table: materialization fails
+			}
+			spec.Data["store"] = &config.Data{Name: "store", Kind: config.DataDir, Service: "db",
+				Path: "{{ state.dir }}/data/store", Source: src, Fork: "auto", Quiesce: "auto"}
 			if failAt == "app" {
 				web.Ready = ready(config.Ready{HTTP: "/", Log: "never printed", Timeout: 300 * time.Millisecond})
 			}
@@ -606,6 +613,12 @@ func TestFailureAtEachStepThenDown(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertGone(t, e, env)
+			if env.DataRoot == "" || exists(env.DataRoot) {
+				t.Errorf("data root %q left after down", env.DataRoot)
+			}
+			if exists(filepath.Join(root, ".spwn", "data")) {
+				t.Errorf("data symlinks left after down")
+			}
 		})
 	}
 }

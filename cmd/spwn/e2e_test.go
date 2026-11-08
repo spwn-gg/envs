@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -36,6 +37,21 @@ func TestMain(m *testing.M) {
 	if os.Getenv("E2E_HELPER") == "sleep" {
 		time.Sleep(time.Hour)
 		os.Exit(0)
+	}
+	if os.Getenv("E2E_HELPER") == "write" {
+		// Counts up in $E2E_FILE every 5ms, starting from what is there.
+		f := os.Getenv("E2E_FILE")
+		n := 0
+		if b, err := os.ReadFile(f); err == nil {
+			n, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+		}
+		fmt.Println("writing")
+		for {
+			n++
+			_ = os.WriteFile(f+".tmp", []byte(strconv.Itoa(n)), 0o644)
+			_ = os.Rename(f+".tmp", f)
+			time.Sleep(5 * time.Millisecond)
+		}
 	}
 	os.Exit(m.Run())
 }
@@ -76,8 +92,14 @@ func newE2E(t *testing.T) *e2e {
 	if err := os.WriteFile(filepath.Join(cfg, "config.toml"), []byte("port_range = \"47000-47999\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("git", "-C", repo, "init", "-q").CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v\n%s", err, out)
+	gitEnv := append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t",
+		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"commit", "-q", "--allow-empty", "-m", "init"}} {
+		c := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		c.Env = gitEnv
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
 	}
 	toml := fmt.Sprintf(`version = 1
 name = "e2e"
@@ -97,7 +119,70 @@ ready = { http = "/" }
 		"XDG_STATE_HOME="+filepath.Join(dir, "state"),
 		"XDG_RUNTIME_DIR="+filepath.Join(dir, "run"),
 	)
-	return &e2e{t: t, bin: bin, repo: repo, env: env}
+	return &e2e{t: t, bin: bin, repo: repo, env: append(env, gitEnv[len(os.Environ()):]...)}
+}
+
+// dataSpec replaces spwn.toml with one whose service counts up in a data entry.
+func (x *e2e) dataSpec() {
+	x.t.Helper()
+	toml := fmt.Sprintf(`version = 1
+name = "e2edata"
+
+[ports.web]
+
+[services.web]
+run = %q
+env = { E2E_HELPER = "serve" }
+ready = { http = "/" }
+
+[services.counter]
+stage = "infra"
+run = %q
+env = { E2E_HELPER = "write", E2E_FILE = "{{ data.store.path }}/n" }
+data = "store"
+ready = { log = "writing" }
+
+[data.store]
+kind = "dir"
+service = "counter"
+`, os.Args[0], os.Args[0])
+	if err := os.WriteFile(filepath.Join(x.repo, "spwn.toml"), []byte(toml), 0o644); err != nil {
+		x.t.Fatal(err)
+	}
+}
+
+// syncBuffer is a bytes.Buffer safe to read while a running command writes to it.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// start runs a long-lived spwn verb; the caller reads its stdout through the returned scanner.
+func (x *e2e) start(ctx context.Context, args ...string) (*exec.Cmd, *bufio.Scanner, *syncBuffer) {
+	x.t.Helper()
+	c := x.cmd(ctx, args...)
+	stdout, err := c.StdoutPipe()
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	stderr := &syncBuffer{}
+	c.Stderr = stderr
+	if err := c.Start(); err != nil {
+		x.t.Fatal(err)
+	}
+	return c, bufio.NewScanner(stdout), stderr
 }
 
 func (x *e2e) cmd(ctx context.Context, args ...string) *exec.Cmd {
@@ -252,5 +337,236 @@ func TestCtrlCStopsThenDown(t *testing.T) {
 	}
 	if out, _ := x.run("status"); !strings.Contains(out, "no env") {
 		t.Errorf("status after down = %s", out)
+	}
+}
+
+// TestResetTakesOverRunningUp is PRD 004 FR-11: reset from a second process takes the env over from spwn up.
+func TestResetTakesOverRunningUp(t *testing.T) {
+	x := newE2E(t)
+	x.dataSpec()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	up, sc, upErr := x.start(ctx, "up")
+	if !sc.Scan() || !strings.HasSuffix(sc.Text(), " running") {
+		_ = up.Wait()
+		t.Fatalf("up: %q\n%s", sc.Text(), upErr.String())
+	}
+	go func() {
+		for sc.Scan() {
+		}
+	}()
+	var st struct {
+		ID   string `json:"id"`
+		Data []struct {
+			Path string `json:"path"`
+		} `json:"data"`
+		OwnerPID int `json:"owner_pid"`
+	}
+	out, _ := x.run("status", "--json")
+	if err := json.Unmarshal([]byte(out), &st); err != nil || len(st.Data) != 1 {
+		t.Fatalf("status: %v\n%s", err, out)
+	}
+	counter := filepath.Join(st.Data[0].Path, "n")
+	time.Sleep(200 * time.Millisecond)
+	before, _ := os.ReadFile(counter)
+
+	reset, rsc, resetErr := x.start(ctx, "reset")
+	if !rsc.Scan() || !strings.HasSuffix(rsc.Text(), " running") {
+		_ = reset.Wait()
+		t.Fatalf("reset: %q\n%s", rsc.Text(), resetErr.String())
+	}
+	go func() {
+		for rsc.Scan() {
+		}
+	}()
+	if err := up.Wait(); err != nil {
+		t.Errorf("old owner exit: %v", err)
+	}
+	if !strings.Contains(upErr.String(), "taken over by reset") {
+		t.Errorf("old owner did not say it was taken over:\n%s", upErr.String())
+	}
+	out, _ = x.run("status", "--json")
+	_ = json.Unmarshal([]byte(out), &st)
+	if st.OwnerPID != reset.Process.Pid {
+		t.Errorf("owner = %d, want the reset process %d", st.OwnerPID, reset.Process.Pid)
+	}
+	after, _ := os.ReadFile(counter)
+	a, _ := strconv.Atoi(strings.TrimSpace(string(after)))
+	b, _ := strconv.Atoi(strings.TrimSpace(string(before)))
+	if a >= b {
+		t.Errorf("counter %d after reset, want it restarted below %d (data reset to empty)", a, b)
+	}
+	_ = reset.Process.Signal(syscall.SIGINT)
+	_ = reset.Wait()
+	if out, code := x.run("down"); code != 0 {
+		t.Fatalf("down: %d\n%s", code, out)
+	}
+}
+
+// TestForkThroughCLI covers the fork verb's JSON contract, --env targeting and down cascading to the child.
+func TestForkThroughCLI(t *testing.T) {
+	x := newE2E(t)
+	x.dataSpec()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	up, sc, upErr := x.start(ctx, "up")
+	if !sc.Scan() {
+		t.Fatalf("up printed nothing\n%s", upErr.String())
+	}
+	go func() {
+		for sc.Scan() {
+		}
+	}()
+
+	fork := x.cmd(ctx, "fork", "--json", "--name", "try")
+	stdout, _ := fork.StdoutPipe()
+	var forkErr bytes.Buffer
+	fork.Stderr = &forkErr
+	if err := fork.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var res struct {
+		ID       string            `json:"id"`
+		Slug     string            `json:"slug"`
+		Label    string            `json:"label"`
+		Worktree string            `json:"worktree"`
+		Ports    map[string]int    `json:"ports"`
+		URLs     map[string]string `json:"urls"`
+		PauseMS  *int64            `json:"pause_ms"`
+	}
+	if err := json.NewDecoder(stdout).Decode(&res); err != nil {
+		_ = fork.Wait()
+		t.Fatalf("fork --json: %v\n%s", err, forkErr.String())
+	}
+	if res.Slug == "" || res.Label != "try" || res.PauseMS == nil || res.Ports["web"] == 0 || res.URLs["web"] == "" {
+		t.Errorf("fork result = %+v", res)
+	}
+	resp, err := http.Get("http://127.0.0.1:" + strconv.Itoa(res.Ports["web"]))
+	if err != nil {
+		t.Fatalf("child web: %v", err)
+	}
+	resp.Body.Close()
+
+	out, code := x.run("status", "--env", res.Slug, "--json")
+	if code != 0 || !strings.Contains(out, `"label": "try"`) {
+		t.Errorf("status --env %s: %d\n%s", res.Slug, code, out)
+	}
+	out, _ = x.run("status")
+	if !strings.Contains(out, "forks "+res.Slug) {
+		t.Errorf("parent status does not list the fork:\n%s", out)
+	}
+
+	// down of the parent stops the child's owner (the fork process) and the parent's.
+	if out, code := x.run("down", "--remove-worktree"); code != 0 {
+		t.Fatalf("down: %d\n%s", code, out)
+	}
+	_ = fork.Wait()
+	_ = up.Wait()
+	if out, _ := x.run("list", "--json"); strings.TrimSpace(out) != "[]" {
+		t.Errorf("list after down = %s", out)
+	}
+	if _, err := os.Stat(res.Worktree); err == nil {
+		t.Errorf("child worktree %s survived down --remove-worktree", res.Worktree)
+	}
+}
+
+// TestKilledSnapshotBuild is PRD 004's interrupted-build criterion: SIGKILL of spwn up mid-build leaves no usable
+// snapshot, and the next up removes the dead build env and rebuilds.
+func TestKilledSnapshotBuild(t *testing.T) {
+	x := newE2E(t)
+	marker := filepath.Join(t.TempDir(), "step-started")
+	toml := fmt.Sprintf(`version = 1
+name = "killbuild"
+
+[services.db]
+stage = "infra"
+run = %q
+env = { E2E_HELPER = "sleep" }
+data = "store"
+
+[data.store]
+kind = "dir"
+service = "db"
+source = "snapshot:seeded"
+
+[snapshots.seeded]
+steps = ["touch %s; [ -n \"$FAST\" ] || sleep 60", "echo seeded > {{ data.store.path }}/seed"]
+inputs = ["spwn.toml"]
+`, os.Args[0], marker)
+	if err := os.WriteFile(filepath.Join(x.repo, "spwn.toml"), []byte(toml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	up := x.cmd(ctx, "up")
+	if err := up.Start(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if _, err := os.Stat(marker); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = up.Process.Kill()
+			t.Fatal("the build step never started")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	_ = up.Process.Signal(syscall.SIGKILL)
+	_ = up.Wait()
+
+	if out, _ := x.run("snapshot", "--list", "--json"); strings.TrimSpace(out) != "[]" {
+		t.Fatalf("a killed build left a snapshot: %s", out)
+	}
+	var envs []struct {
+		Slug     string `json:"slug"`
+		Label    string `json:"label"`
+		Services []struct {
+			PID int `json:"pid"`
+		} `json:"services"`
+	}
+	out, _ := x.run("list", "--json")
+	_ = json.Unmarshal([]byte(out), &envs)
+	var orphanPIDs []int
+	for _, e := range envs {
+		if e.Label == "build seeded" {
+			for _, s := range e.Services {
+				orphanPIDs = append(orphanPIDs, s.PID)
+			}
+		}
+	}
+	if len(orphanPIDs) == 0 {
+		t.Fatalf("expected the killed build's env to be registered with its services: %s", out)
+	}
+
+	// The next up removes the dead build and rebuilds.
+	x.env = append(x.env, "FAST=1")
+	up2, sc, upErr := x.start(ctx, "up")
+	if !sc.Scan() || !strings.HasSuffix(sc.Text(), " running") {
+		_ = up2.Wait()
+		t.Fatalf("second up: %q\n%s", sc.Text(), upErr.String())
+	}
+	go func() {
+		for sc.Scan() {
+		}
+	}()
+	if !strings.Contains(upErr.String(), "removing an interrupted build") {
+		t.Errorf("second up did not reap the dead build:\n%s", upErr.String())
+	}
+	for _, pid := range orphanPIDs {
+		if syscall.Kill(pid, 0) == nil {
+			t.Errorf("orphaned build service pid %d still alive", pid)
+		}
+	}
+	if out, _ := x.run("snapshot", "--list"); !strings.Contains(out, "seeded@") {
+		t.Errorf("no snapshot after the rebuild:\n%s", out)
+	}
+	if out, code := x.run("down"); code != 0 {
+		t.Fatalf("down: %d\n%s", code, out)
+	}
+	_ = up2.Wait()
+	if out, _ := x.run("list", "--json"); strings.TrimSpace(out) != "[]" {
+		t.Errorf("list after down = %s", out)
 	}
 }

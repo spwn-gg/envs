@@ -29,6 +29,10 @@ var envHandlers = map[string]func(ctx context.Context, args []string, asJSON boo
 	"status": runStatus,
 	"list":   runList,
 	"logs":   runLogs,
+	// Feature 004 and 005.
+	"fork":     runFork,
+	"snapshot": runSnapshot,
+	"reset":    runReset,
 }
 
 // envCtx carries what every env verb needs: output streams, --json, the caller and an engine.
@@ -54,6 +58,7 @@ func newEnvCtx(stdout, stderr io.Writer, asJSON bool) (*envCtx, error) {
 	if err != nil {
 		return nil, err
 	}
+	dirs = dirs.WithUserConfig(ucfg)
 	self := registry.Process{PID: os.Getpid()}
 	if st, err := osproc.StartTimeOf(self.PID); err == nil {
 		self.StartTime = st
@@ -63,6 +68,7 @@ func newEnvCtx(stdout, stderr io.Writer, asJSON bool) (*envCtx, error) {
 		PortRange:   ports.Range{Low: ucfg.PortLow, High: ucfg.PortHigh},
 		Self:        self,
 		ProxyListen: ucfg.ProxyListen,
+		DataRoot:    dirs.DataRoot,
 	})
 	return &envCtx{
 		stdout: stdout, stderr: stderr, json: asJSON,
@@ -161,6 +167,54 @@ func parseFlags(fs *flag.FlagSet, args []string, asJSON *bool, stdout, stderr io
 	return ExitOK, true
 }
 
+// target selects the env a verb acts on: --env <id|slug>, else the worktree's env.
+func (c *envCtx) target(ctx context.Context, env string) engine.Target {
+	if env != "" {
+		return engine.Target{ID: env}
+	}
+	return engine.Target{Worktree: c.worktree(ctx)}
+}
+
+// optionalSpec loads the worktree's spec when it loads cleanly, else returns nil.
+func (c *envCtx) optionalSpec(ctx context.Context) *config.Spec {
+	path, err := config.Find(ctx, c.caller.Cwd)
+	if err != nil {
+		return nil
+	}
+	s, diags, err := config.Load(ctx, path, config.LoadOptions{})
+	if err != nil || config.HasErrors(diags) {
+		return nil
+	}
+	return s
+}
+
+// attach prints the env's ready summary and supervises it until the process is signalled (PRD 002 FR-17). It
+// reports when another spwn process took the env over (PRD 004 FR-11).
+func (c *envCtx) attach(ctx context.Context, sess *engine.Session, spec *config.Spec, header any) int {
+	st, err := c.engine.Status(ctx, sess.Env().ID, "", spec)
+	if err != nil {
+		return c.fail(err)
+	}
+	if c.json {
+		if header != nil {
+			c.writeJSON(header)
+		} else {
+			c.writeJSON(st)
+		}
+	} else {
+		printReady(c.stdout, spec, st)
+	}
+	err = sess.Supervise(ctx)
+	if pid, ok := engine.TakenOverBy(sess.Env()); ok {
+		fmt.Fprintf(c.stderr, "spwn: env %s was taken over by reset (pid %d)\n", sess.Env().Slug, pid)
+	}
+	if err != nil {
+		fmt.Fprintf(c.stderr, "spwn: %v\n", err)
+		return ExitError
+	}
+	return ExitOK
+}
+
 func runUp(ctx context.Context, args []string, asJSON bool, stdout, stderr io.Writer) int {
 	fs := newFlags("up")
 	profile := fs.String("profile", os.Getenv("SPWN_PROFILE"), "profile to apply (R22)")
@@ -183,24 +237,19 @@ func runUp(ctx context.Context, args []string, asJSON bool, stdout, stderr io.Wr
 		}
 		return c.fail(err)
 	}
-	st, err := c.engine.Status(ctx, sess.Env().ID, "", spec)
-	if err != nil {
-		return c.fail(err)
-	}
-	if c.json {
-		c.writeJSON(st)
-	} else {
-		printReady(stdout, spec, st)
-	}
-	if err := sess.Supervise(ctx); err != nil {
-		fmt.Fprintf(stderr, "spwn: %v\n", err)
-		return ExitError
-	}
-	return ExitOK
+	return c.attach(ctx, sess, spec, nil)
 }
 
 func printReady(w io.Writer, spec *config.Spec, st *engine.StatusView) {
-	fmt.Fprintf(w, "%s %s %s\n", st.Slug, st.ID, st.State)
+	line := fmt.Sprintf("%s %s %s", st.Slug, st.ID, st.State)
+	if st.Parent != "" {
+		line += "  (fork"
+		if st.Label != "" {
+			line += " " + st.Label
+		}
+		line += ")"
+	}
+	fmt.Fprintln(w, line)
 	tw := tabwriter.NewWriter(w, 0, 8, 2, ' ', 0)
 	for _, p := range spec.Ports {
 		scheme := "tcp"
@@ -213,14 +262,22 @@ func printReady(w io.Writer, spec *config.Spec, st *engine.StatusView) {
 		}
 		fmt.Fprintln(tw, line)
 	}
+	for _, d := range st.Data {
+		fmt.Fprintf(tw, "  data %s\t%s\t%s\n", d.Name, d.Backend, d.Path)
+	}
 	tw.Flush()
+	if st.Worktree != "" && st.Parent != "" {
+		fmt.Fprintf(w, "  worktree %s\n", st.Worktree)
+	}
 	fmt.Fprintln(w, "  (Ctrl-C stops the env; `spwn down` destroys it)")
 }
 
 func runDown(ctx context.Context, args []string, asJSON bool, stdout, stderr io.Writer) int {
 	fs := newFlags("down")
 	force := fs.Bool("force", false, "skip teardown hooks")
-	if code, ok := parseFlags(fs, args, &asJSON, stdout, stderr, "Usage: spwn down [--json] [--force]"); !ok {
+	removeWT := fs.Bool("remove-worktree", false, "remove forked worktrees even when they hold work")
+	envSel := fs.String("env", "", "env id or slug (default: this worktree's)")
+	if code, ok := parseFlags(fs, args, &asJSON, stdout, stderr, "Usage: spwn down [--json] [--force] [--remove-worktree] [--env id]"); !ok {
 		return code
 	}
 	c, err := newEnvCtx(stdout, stderr, asJSON)
@@ -228,28 +285,41 @@ func runDown(ctx context.Context, args []string, asJSON bool, stdout, stderr io.
 		fmt.Fprintf(stderr, "spwn: %v\n", err)
 		return ExitError
 	}
-	wt := c.worktree(ctx)
-	var spec *config.Spec
-	if path, err := config.Find(ctx, c.caller.Cwd); err == nil {
-		if s, diags, err := config.Load(ctx, path, config.LoadOptions{}); err == nil && !config.HasErrors(diags) {
-			spec = s
-		} else {
+	spec := c.optionalSpec(ctx)
+	if spec == nil {
+		if _, err := config.Find(ctx, c.caller.Cwd); err == nil {
 			fmt.Fprintln(stderr, "spwn: spwn.toml does not load; skipping teardown hooks")
 		}
 	}
-	err = c.engine.Down(ctx, engine.DownOptions{Caller: c.caller, Worktree: wt, Spec: spec, Force: *force, Log: stderr})
+	t := c.target(ctx, *envSel)
+	err = c.engine.Down(ctx, engine.DownOptions{Caller: c.caller, Worktree: t.Worktree, ID: t.ID, Spec: spec,
+		Force: *force, RemoveWorktree: *removeWT, Log: stderr})
 	if err != nil {
 		return c.fail(err)
 	}
 	if c.json {
-		return c.writeJSON(map[string]any{"ok": true, "worktree": wt})
+		return c.writeJSON(map[string]any{"ok": true, "env": firstOf(t.ID, t.Worktree)})
 	}
 	return ExitOK
 }
 
+func firstOf(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// statusJSON is `spwn status --json`: the env plus, in a worktree, its shared-worktree children.
+type statusJSON struct {
+	*engine.StatusView
+	SharedChildren []*engine.StatusView `json:"shared_children,omitempty"`
+}
+
 func runStatus(ctx context.Context, args []string, asJSON bool, stdout, stderr io.Writer) int {
 	fs := newFlags("status")
-	if code, ok := parseFlags(fs, args, &asJSON, stdout, stderr, "Usage: spwn status [--json]"); !ok {
+	envSel := fs.String("env", "", "env id or slug (default: this worktree's)")
+	if code, ok := parseFlags(fs, args, &asJSON, stdout, stderr, "Usage: spwn status [--json] [--env id]"); !ok {
 		return code
 	}
 	c, err := newEnvCtx(stdout, stderr, asJSON)
@@ -257,13 +327,9 @@ func runStatus(ctx context.Context, args []string, asJSON bool, stdout, stderr i
 		fmt.Fprintf(stderr, "spwn: %v\n", err)
 		return ExitError
 	}
-	var spec *config.Spec
-	if path, err := config.Find(ctx, c.caller.Cwd); err == nil {
-		if s, diags, err := config.Load(ctx, path, config.LoadOptions{}); err == nil && !config.HasErrors(diags) {
-			spec = s
-		}
-	}
-	st, err := c.engine.Status(ctx, "", c.worktree(ctx), spec)
+	spec := c.optionalSpec(ctx)
+	t := c.target(ctx, *envSel)
+	st, err := c.engine.Status(ctx, t.ID, t.Worktree, spec)
 	if errors.Is(err, engine.ErrNoEnv) {
 		if c.json {
 			c.writeJSON(map[string]any{"env": nil})
@@ -275,10 +341,17 @@ func runStatus(ctx context.Context, args []string, asJSON bool, stdout, stderr i
 	if err != nil {
 		return c.fail(err)
 	}
+	var shared []*engine.StatusView
+	if t.ID == "" {
+		shared, _ = c.engine.SharedChildren(ctx, t.Worktree)
+	}
 	if c.json {
-		return c.writeJSON(st)
+		return c.writeJSON(statusJSON{StatusView: st, SharedChildren: shared})
 	}
 	printStatus(stdout, st)
+	for _, sc := range shared {
+		fmt.Fprintf(stdout, "shared fork %s %s %s (spwn status --env %s)\n", sc.Slug, sc.Label, sc.State, sc.Slug)
+	}
 	return ExitOK
 }
 
@@ -290,9 +363,22 @@ func printStatus(w io.Writer, st *engine.StatusView) {
 			owner += " (gone)"
 		}
 	}
-	fmt.Fprintf(w, "%s %s %s  owner %s\n", st.Slug, st.ID, st.State, owner)
+	head := fmt.Sprintf("%s %s %s  owner %s", st.Slug, st.ID, st.State, owner)
+	if st.Label != "" {
+		head += "  label " + st.Label
+	}
+	fmt.Fprintln(w, head)
 	if st.Failure != "" {
 		fmt.Fprintf(w, "  failure: %s\n", st.Failure)
+	}
+	if st.Parent != "" {
+		fmt.Fprintf(w, "  fork of %s (%s worktree)\n", st.Parent, st.ForkMode)
+	}
+	if st.Branch != "" {
+		fmt.Fprintf(w, "  worktree %s  branch %s\n", st.Worktree, st.Branch)
+	}
+	if len(st.Children) > 0 {
+		fmt.Fprintf(w, "  forks %s\n", strings.Join(st.Children, ", "))
 	}
 	tw := tabwriter.NewWriter(w, 0, 8, 2, ' ', 0)
 	names := make([]string, 0, len(st.Ports))
@@ -318,7 +404,26 @@ func printStatus(w io.Writer, st *engine.StatusView) {
 		}
 		fmt.Fprintf(tw, "  service\t%s\t%s\t%s\tpid %d\trestarts %d\n", s.Name, state, ready, s.PID, s.Restarts)
 	}
+	for _, d := range st.Data {
+		base := d.Base
+		if d.Shared {
+			base = "shared with parent"
+		}
+		fmt.Fprintf(tw, "  data\t%s\t%s\t%s\t%s\t%s\n", d.Name, d.Backend, humanSize(d.Size), base, d.Path)
+	}
 	tw.Flush()
+}
+
+func humanSize(n int64) string {
+	switch {
+	case n >= 1<<30:
+		return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
+	}
+	return fmt.Sprintf("%d B", n)
 }
 
 func runList(ctx context.Context, args []string, asJSON bool, stdout, stderr io.Writer) int {
@@ -369,6 +474,7 @@ func runLogs(ctx context.Context, args []string, asJSON bool, stdout, stderr io.
 	lines := fs.Int("n", 200, "lines to show")
 	follow := fs.Bool("f", false, "follow")
 	grep := fs.String("grep", "", "only lines matching this regexp")
+	envSel := fs.String("env", "", "env id or slug (default: this worktree's)")
 	if code, ok := parseFlags(fs, reorderFlags(args), &asJSON, stdout, stderr, "Usage: spwn logs [service...] [-n 200] [-f] [--grep re]"); !ok {
 		return code
 	}
@@ -378,7 +484,7 @@ func runLogs(ctx context.Context, args []string, asJSON bool, stdout, stderr io.
 		return ExitError
 	}
 	err = c.engine.Logs(ctx, engine.LogsOptions{
-		Worktree: c.worktree(ctx), Services: fs.Args(), Lines: *lines, Follow: *follow, Grep: *grep,
+		ID: *envSel, Worktree: c.worktree(ctx), Services: fs.Args(), Lines: *lines, Follow: *follow, Grep: *grep,
 	}, stdout)
 	if err != nil && ctx.Err() == nil {
 		return c.fail(err)
@@ -393,7 +499,7 @@ func reorderFlags(args []string) []string {
 		a := args[i]
 		if strings.HasPrefix(a, "-") {
 			flags = append(flags, a)
-			if (a == "-n" || a == "--n" || a == "-grep" || a == "--grep") && i+1 < len(args) {
+			if (a == "-n" || a == "--n" || a == "-grep" || a == "--grep" || a == "-env" || a == "--env") && i+1 < len(args) {
 				flags = append(flags, args[i+1])
 				i++
 			}
@@ -402,4 +508,123 @@ func reorderFlags(args []string) []string {
 		pos = append(pos, a)
 	}
 	return append(flags, pos...)
+}
+
+func runFork(ctx context.Context, args []string, asJSON bool, stdout, stderr io.Writer) int {
+	fs := newFlags("fork")
+	name := fs.String("name", "", "label for the fork")
+	mode := fs.String("worktree", "", "clone or shared (default: [fork].worktree)")
+	envSel := fs.String("env", "", "env to fork, id or slug (default: this worktree's)")
+	if code, ok := parseFlags(fs, args, &asJSON, stdout, stderr, "Usage: spwn fork [--json] [--name label] [--worktree clone|shared] [--env id]"); !ok {
+		return code
+	}
+	c, err := newEnvCtx(stdout, stderr, asJSON)
+	if err != nil {
+		fmt.Fprintf(stderr, "spwn: %v\n", err)
+		return ExitError
+	}
+	spec, code, ok := c.loadSpec(ctx)
+	if !ok {
+		return code
+	}
+	sess, res, err := c.engine.Fork(ctx, engine.ForkOptions{Caller: c.caller, Spec: spec, Parent: c.target(ctx, *envSel),
+		Label: *name, Worktree: *mode, Log: stderr})
+	if err != nil {
+		if ctx.Err() != nil {
+			return c.errorOut(api.CodeInternal, ExitError, "interrupted", nil)
+		}
+		return c.fail(err)
+	}
+	if !c.json {
+		fmt.Fprintf(stdout, "forked %s -> %s, pause %d ms\n", shortParent(ctx, c, res.Parent), res.Slug, res.PauseMS)
+	}
+	var header any
+	if c.json {
+		header = res
+	}
+	return c.attach(ctx, sess, spec, header)
+}
+
+func shortParent(ctx context.Context, c *envCtx, id string) string {
+	if st, err := c.engine.Status(ctx, id, "", nil); err == nil {
+		return st.Slug
+	}
+	return id
+}
+
+func runSnapshot(ctx context.Context, args []string, asJSON bool, stdout, stderr io.Writer) int {
+	fs := newFlags("snapshot")
+	list := fs.Bool("list", false, "list this project's snapshots")
+	envSel := fs.String("env", "", "env id or slug (default: this worktree's)")
+	if code, ok := parseFlags(fs, reorderFlags(args), &asJSON, stdout, stderr, "Usage: spwn snapshot [name] [--json] [--env id] | spwn snapshot --list"); !ok {
+		return code
+	}
+	c, err := newEnvCtx(stdout, stderr, asJSON)
+	if err != nil {
+		fmt.Fprintf(stderr, "spwn: %v\n", err)
+		return ExitError
+	}
+	spec, code, ok := c.loadSpec(ctx)
+	if !ok {
+		return code
+	}
+	if *list {
+		views, err := c.engine.Snapshots(ctx, spec.Name)
+		if err != nil {
+			return c.fail(err)
+		}
+		if c.json {
+			if views == nil {
+				views = []engine.SnapshotView{}
+			}
+			return c.writeJSON(views)
+		}
+		tw := tabwriter.NewWriter(stdout, 0, 8, 2, ' ', 0)
+		fmt.Fprintln(tw, "ID\tKIND\tSIZE\tCREATED\tUSED BY")
+		for _, v := range views {
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", v.ID, v.Kind, humanSize(v.Size), v.Created.Local().Format("2006-01-02 15:04"), strings.Join(v.UsedBy, ","))
+		}
+		tw.Flush()
+		return ExitOK
+	}
+	if fs.NArg() > 1 {
+		return c.errorOut(api.CodeUsage, ExitUsage, "expected at most one snapshot name", nil)
+	}
+	meta, err := c.engine.Save(ctx, engine.SaveOptions{Caller: c.caller, Spec: spec, Target: c.target(ctx, *envSel),
+		Name: fs.Arg(0), Log: stderr})
+	if err != nil {
+		return c.fail(err)
+	}
+	if c.json {
+		return c.writeJSON(meta)
+	}
+	fmt.Fprintln(stdout, meta.ID)
+	return ExitOK
+}
+
+func runReset(ctx context.Context, args []string, asJSON bool, stdout, stderr io.Writer) int {
+	fs := newFlags("reset")
+	to := fs.String("to", "", "snapshot id to restore instead of each entry's base")
+	envSel := fs.String("env", "", "env id or slug (default: this worktree's)")
+	if code, ok := parseFlags(fs, args, &asJSON, stdout, stderr, "Usage: spwn reset [--json] [--to id] [--env id]"); !ok {
+		return code
+	}
+	c, err := newEnvCtx(stdout, stderr, asJSON)
+	if err != nil {
+		fmt.Fprintf(stderr, "spwn: %v\n", err)
+		return ExitError
+	}
+	spec, code, ok := c.loadSpec(ctx)
+	if !ok {
+		return code
+	}
+	sess, err := c.engine.Reset(ctx, engine.ResetOptions{Caller: c.caller, Spec: spec, Target: c.target(ctx, *envSel),
+		To: *to, Log: stderr})
+	if err != nil {
+		if ctx.Err() != nil {
+			return c.errorOut(api.CodeInternal, ExitError, "interrupted; env left stopped", nil)
+		}
+		return c.fail(err)
+	}
+	return c.attach(ctx, sess, spec, nil)
 }

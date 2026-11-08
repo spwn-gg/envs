@@ -3,7 +3,7 @@
 **Status:** In progress
 **Priority:** P0
 **Owner:** Mark
-**Last updated:** 2026-11-08
+**Last updated:** 2026-11-08 (implemented; Postgres consistency unverified)
 **Requirements:** R7
 **Related:** [spec](../spec/spwn-toml-v1.md) "Golden snapshots", "Hook points"; [design §6](../../design/001-architecture.md);
 depends on [003](003-data-entries.md); used by [005](005-world-fork.md)
@@ -41,10 +41,11 @@ and the launch demo ("one breaks its database and resets it itself") depend on i
   each captured entry, the provision hook hashes (003 decision), and `snapshot.json` (id, created time, entries,
   backend, `from`, input hash, size). On ZFS and btrfs it is a native snapshot of a build root; elsewhere a clone.
 - **FR-3: Build.** When `up` needs `snapshot:<name>` and no snapshot exists for the current hash, spwn builds it
-  in a throwaway build env: allocate a port block and a data root, materialize from `from` (or empty), start the
-  snapshot's `services` (default: the infra services that own its data), run `provision` hooks and then each of
-  `steps`, stop the services gracefully, run `pre_snapshot` hooks, snapshot the data, then destroy the build env.
-  Build output goes to `.spwn/logs/snapshot-<name>.log` and progress to stderr.
+  in a throwaway build env: allocate a port block and a data root, materialize every data entry (seeded from
+  `from` if set, else empty), start the snapshot's `services` (default: the infra services), run `provision` hooks
+  and then each of `steps`, run `pre_snapshot` hooks while the services are still up, stop the services
+  gracefully, keep only the captured entries, and publish the snapshot. Build logs go to
+  `.spwn/snapshot-<name>/logs/` and progress to stderr.
 - **FR-4: Layers.** `from = "<other>"` builds the other snapshot first if needed, so `base` → `fixtures` stacks.
   A cycle is rejected by `spwn check` (001).
 - **FR-5: Concurrency.** Two `up`s that need the same missing snapshot build it once: the second waits on a
@@ -94,25 +95,40 @@ spwn reset [--to <id>] [--json] # restore the base (or <id>), then post_reset ho
 
 ## Acceptance criteria
 
-- [ ] The first `up` of a fixture with `source = "snapshot:seeded"` builds `seeded@<hash>` (its `steps` run once);
+Verified on macOS on 2026-11-08 by the named tests (`go test -race ./...`, run repeatedly) and a manual run of the
+built binary. The Postgres item needs Postgres installed and stays open, so this PRD stays In progress.
+
+- [x] The first `up` of a fixture with `source = "snapshot:seeded"` builds `seeded@<hash>` (its `steps` run once);
       a second `up` in another worktree clones it without running `steps`.
-- [ ] Changing a file matched by `inputs`, the snapshot definition, or a provision hook's `run` produces a new id
-      and a rebuild; changing an unrelated file does not.
-- [ ] `stale = "use"` starts from the old version with a warning.
-- [ ] `from` layers build in order and the child snapshot contains the parent's data plus its own steps' changes.
-- [ ] Two concurrent `up`s needing the same missing snapshot run its `steps` exactly once.
-- [ ] An interrupted build (SIGKILL mid-`steps`) leaves no usable snapshot, and the next `up` rebuilds.
-- [ ] Retention keeps `keep` versions and never deletes one a live env uses as its base.
-- [ ] `spwn snapshot` while services run produces a snapshot whose data matches the env at that moment (a fixture
-      service appends a counter to a file; the snapshot's counter is the value at pause time).
-- [ ] `spwn reset` after writing to the data restores the base contents and runs `post_reset` hooks; ports and
-      id are unchanged.
-- [ ] `spwn reset` while another `spwn up` owns the env takes it over: the old owner exits with the takeover
-      message, and the services come back with the restored data.
-- [ ] `spwn reset --to save@1` restores that save point.
-- [ ] Reset of an entry with `source = "empty"` re-runs provision hooks on the next start.
+      (`engine.TestGoldenSnapshotBuiltOnceAndCloned`; manual run: 190.7 MB built in 700 ms, cloned by the second
+      worktree with no build)
+- [x] Changing a file matched by `inputs`, the snapshot definition, or a provision hook's `run` produces a new id
+      and a rebuild; changing an unrelated file does not. (`engine.TestGoldenHashInputs`,
+      `engine.TestGoldenRebuildStaleAndRetention`)
+- [x] `stale = "use"` starts from the old version with a warning. (`engine.TestGoldenRebuildStaleAndRetention`)
+- [x] `from` layers build in order and the child snapshot contains the parent's data plus its own steps' changes.
+      (`engine.TestGoldenLayers`)
+- [x] Two concurrent `up`s needing the same missing snapshot run its `steps` exactly once.
+      (`engine.TestGoldenConcurrentBuildRunsOnce`)
+- [x] An interrupted build (SIGKILL mid-`steps`) leaves no usable snapshot, and the next `up` rebuilds.
+      (`cmd/spwn TestKilledSnapshotBuild`, which also checks that the next `up` removes the dead build's env and
+      processes; `engine.TestGoldenInterruptedBuildLeavesNothing` for a cancelled build)
+- [x] Retention keeps `keep` versions and never deletes one a live env uses as its base.
+      (`engine.TestGoldenRebuildStaleAndRetention`, `data.TestPrune`)
+- [x] `spwn snapshot` while services run produces a snapshot whose data matches the env at that moment.
+      (`engine.TestSaveWhileWriting`: a writer updates two entries every 2 ms, and each save holds a consistent cut)
+- [x] `spwn reset` after writing to the data restores the base contents and runs `post_reset` hooks; ports and
+      id are unchanged. (`engine.TestSaveAndReset`)
+- [x] `spwn reset` while another `spwn up` owns the env takes it over: the old owner exits with the takeover
+      message, and the services come back with the restored data. (`cmd/spwn TestResetTakesOverRunningUp`; manual)
+- [x] `spwn reset --to save@1` restores that save point. (`engine.TestSaveAndReset`)
+- [x] Reset of an entry with `source = "empty"` re-runs provision hooks on the next start.
+      (`engine.TestResetEmptyEntryRerunsProvision`)
 - [ ] Postgres consistency (`-tags integration_pg`, needs `initdb`): a snapshot taken while a writer runs starts,
-      recovers, and passes `amcheck`.
+      recovers, and passes `amcheck`. (Written as `engine.TestPostgresForkConsistency`, which covers the fork path
+      that saves share; it compiles and skips here because Postgres is not installed.)
+
+Manual run on APFS: `spwn snapshot` of a 190.7 MB entry paused its owners for 66 ms.
 
 ## Out of scope
 
@@ -130,10 +146,21 @@ spwn reset [--to <id>] [--json] # restore the base (or <id>), then post_reset ho
 
 ## Open questions / decisions
 
-- **Decision (proposed):** reset takes over ownership from the attached `spwn up` (FR-11) until the daemon exists.
+- **Decision (approved 2026-11-08):** reset takes over ownership from the attached `spwn up` (FR-11) until the daemon exists.
   The alternative, refusing `reset` while an owner is live, would make reset unusable from a second terminal or
   from an agent's shell, which is exactly where it is needed.
-- **Decision (proposed):** golden snapshots are built with services stopped gracefully (clean shutdown), not
+- **Decision (approved 2026-11-08):** golden snapshots are built with services stopped gracefully (clean shutdown), not
   paused, because the build env is spwn's own and no one is waiting on it.
 - **Open:** should `spwn snapshot` without a name overwrite a single rolling save point instead of numbering
   saves? Numbering is proposed, since agents may want several.
+- **Decision (2026-11-08, implementation):** `pre_snapshot` hooks run before the build's services stop, not after
+  as FR-3 first said, because their typical use (`VACUUM`, truncating logs) needs the database running.
+- **Decision (2026-11-08):** every data entry exists in a build env, not only the captured ones, because build
+  services may reference any of them; only the captured entries are kept. A manual run found this: a service
+  writing to two entries failed to start in a build that captured one.
+- **Decision (2026-11-08):** a build env whose owner died (for example, `kill -9` of `spwn up`) is removed by the
+  next build of the same snapshot, under that snapshot's build lock. `spwn doctor` (milestone 3) will also find it.
+- **Decision (2026-11-08):** retention only considers versions older than the newest `keep`; a first
+  implementation could delete the version it had just built when older ones were in use.
+- **Decision (2026-11-08):** an entry with no recorded base (its env failed before the data existed) resets to its
+  `source`: the golden snapshot, built if needed, or empty.

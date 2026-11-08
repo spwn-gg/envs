@@ -61,6 +61,7 @@ func (e *Engine) ensureGolden(ctx context.Context, spec *config.Spec, name strin
 	if _, err := st.Get(id); err == nil {
 		return id, nil // another process built it while we waited
 	}
+	e.reapBuilds(ctx, spec, name, log)
 	if err := e.buildGolden(ctx, spec, name, id, fromID, caller, log); err != nil {
 		return "", err
 	}
@@ -85,6 +86,7 @@ func (e *Engine) buildGolden(ctx context.Context, spec *config.Spec, name, id, f
 	s := e.newSession(bspec, env, log)
 	cleanup := func() {
 		bg := context.Background()
+		s.log = nil // the throwaway env's slug means nothing to the user
 		_ = s.Stop(bg)
 		_ = e.destroyData(bg, env, nil)
 		_ = e.deps.Store.Delete(bg, env.ID)
@@ -168,14 +170,38 @@ func (e *Engine) buildGolden(ctx context.Context, spec *config.Spec, name, id, f
 	return nil
 }
 
+// reapBuilds tears down build envs of this snapshot left by a process that died mid-build (kill -9). The caller
+// holds the snapshot's build lock, so no live build of it can be running.
+func (e *Engine) reapBuilds(ctx context.Context, spec *config.Spec, name string, log io.Writer) {
+	all, err := e.deps.Store.List(ctx)
+	if err != nil {
+		return
+	}
+	for _, env := range all {
+		if env.Project != spec.Name || env.Label != "build "+name {
+			continue
+		}
+		if env.Owner != nil {
+			if alive, _ := osproc.Alive(ctx, osproc.Identity{PID: env.Owner.PID, StartTime: env.Owner.StartTime}); alive {
+				continue
+			}
+		}
+		logf(log, "snapshot removing an interrupted build of %s (%s)", name, env.Slug)
+		_ = e.stopRecorded(ctx, buildSpec(spec, name, data.Captured(spec, name)), env, nil)
+		_ = e.destroyData(ctx, env, nil)
+		_ = e.deps.Store.Delete(ctx, env.ID)
+	}
+}
+
 // buildSpec is the spec a golden build runs: only the captured data entries (seeded from the base, never from the
 // snapshot being built), the snapshot's services, and provision and pre_snapshot hooks.
 func buildSpec(spec *config.Spec, name string, captured []string) *config.Spec {
 	b := *spec
 	snap := spec.Snapshots[name]
+	// Every entry exists in the build env (services may use any of them); only the captured ones are kept.
 	b.Data = map[string]*config.Data{}
-	for _, n := range captured {
-		d := *spec.Data[n]
+	for n, orig := range spec.Data {
+		d := *orig
 		d.Source = "empty" // the build root is pre-seeded from the base snapshot when there is one
 		b.Data[n] = &d
 	}
@@ -288,6 +314,11 @@ func (e *Engine) Save(ctx context.Context, opts SaveOptions) (data.Meta, error) 
 	entries := ownedEntries(env)
 	if len(entries) == 0 {
 		return data.Meta{}, errors.New("this env has no data entries to snapshot")
+	}
+	for _, n := range entries {
+		if !exists(env.Data[n].Path) {
+			return data.Meta{}, fmt.Errorf("env %s is %s and data.%s does not exist yet; bring it up first", env.Slug, env.State, n)
+		}
 	}
 	name := opts.Name
 	if name == "" {
@@ -425,7 +456,15 @@ func (e *Engine) Reset(ctx context.Context, opts ResetOptions) (*Session, error)
 		for _, n := range ownedEntries(env) {
 			b := env.Bases[n]
 			if b == "" {
+				// Never materialized (an up that failed early): its base is its source.
 				b = "empty"
+				if d := spec.Data[n]; d != nil && d.SourceSnapshot() != "" {
+					id, err := e.ensureGolden(ctx, spec, d.SourceSnapshot(), opts.Caller, opts.Log)
+					if err != nil {
+						return nil, err
+					}
+					b = id
+				}
 			}
 			targets[n] = b
 		}
@@ -494,6 +533,14 @@ func (e *Engine) Reset(ctx context.Context, opts ResetOptions) (*Session, error)
 		r.Owner = &self
 		r.State = registry.StateAllocating
 		r.Failure = ""
+		if opts.To == "" {
+			if r.Bases == nil {
+				r.Bases = map[string]string{}
+			}
+			for n, id := range targets {
+				r.Bases[n] = id
+			}
+		}
 	})
 	if err != nil {
 		return nil, err

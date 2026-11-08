@@ -383,6 +383,12 @@ Recorded here and in the spec's "Decisions" section.
 10. **Container driver in P0** (user decision, 2026-11-08).
 11. **`docker` CLI, not the Engine API** (§5). **go-toml/v2** for positions. **Hand-rolled ULIDs.**
 12. **Herdr plugin and benchmark harness are separate repos** consuming the JSON contract.
+13. **Records are updated read-modify-write under the registry lock** (milestone 2). Several processes write one
+    record (an attached owner, a fork linking a child, a reset taking over), so none may write a stale whole copy.
+14. **Provision hashes live in the data root and hash the command as written** (PRD 003), so they stay valid in
+    forks, snapshots and resets.
+15. **`reset` takes over from an attached owner** until the daemon exists (PRD 004); `quiesce = "stop"` waits for
+    the daemon (PRD 005).
 
 ## 11. Build order (P0)
 
