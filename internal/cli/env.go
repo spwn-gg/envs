@@ -33,6 +33,13 @@ var envHandlers = map[string]func(ctx context.Context, args []string, asJSON boo
 	"fork":     runFork,
 	"snapshot": runSnapshot,
 	"reset":    runReset,
+	// Feature 007, 008, 009.
+	"job list":   runJobList,
+	"job attach": runJobAttach,
+	"job cancel": runJobCancel,
+	"daemon":     runDaemon,
+	"proxy":      runProxy,
+	"doctor":     runDoctor,
 }
 
 // envCtx carries what every env verb needs: output streams, --json, the caller and an engine.
@@ -41,6 +48,8 @@ type envCtx struct {
 	json           bool
 	caller         engine.Caller
 	engine         *engine.Engine
+	dirs           paths.Dirs
+	user           paths.UserConfig
 }
 
 // newEnvCtx wires the engine for the foreground CLI: registry under the XDG state dir, the user's port range, and
@@ -73,7 +82,7 @@ func newEnvCtx(stdout, stderr io.Writer, asJSON bool) (*envCtx, error) {
 	return &envCtx{
 		stdout: stdout, stderr: stderr, json: asJSON,
 		caller: engine.Caller{Environ: os.Environ(), Cwd: cwd},
-		engine: eng,
+		engine: eng, dirs: dirs, user: ucfg,
 	}, nil
 }
 
@@ -215,7 +224,7 @@ func (c *envCtx) attach(ctx context.Context, sess *engine.Session, spec *config.
 	return ExitOK
 }
 
-func runUp(ctx context.Context, args []string, asJSON bool, stdout, stderr io.Writer) int {
+func upForeground(ctx context.Context, args []string, asJSON bool, stdout, stderr io.Writer) int {
 	fs := newFlags("up")
 	profile := fs.String("profile", os.Getenv("SPWN_PROFILE"), "profile to apply (R22)")
 	if code, ok := parseFlags(fs, args, &asJSON, stdout, stderr, "Usage: spwn up [--json] [--profile name]"); !ok {
@@ -241,6 +250,11 @@ func runUp(ctx context.Context, args []string, asJSON bool, stdout, stderr io.Wr
 }
 
 func printReady(w io.Writer, spec *config.Spec, st *engine.StatusView) {
+	printSummary(w, spec, st, "  (Ctrl-C stops the env; `spwn down` destroys it)")
+}
+
+// printSummary prints an env's ports, URLs and data, then hint.
+func printSummary(w io.Writer, spec *config.Spec, st *engine.StatusView, hint string) {
 	line := fmt.Sprintf("%s %s %s", st.Slug, st.ID, st.State)
 	if st.Parent != "" {
 		line += "  (fork"
@@ -269,10 +283,12 @@ func printReady(w io.Writer, spec *config.Spec, st *engine.StatusView) {
 	if st.Worktree != "" && st.Parent != "" {
 		fmt.Fprintf(w, "  worktree %s\n", st.Worktree)
 	}
-	fmt.Fprintln(w, "  (Ctrl-C stops the env; `spwn down` destroys it)")
+	if hint != "" {
+		fmt.Fprintln(w, hint)
+	}
 }
 
-func runDown(ctx context.Context, args []string, asJSON bool, stdout, stderr io.Writer) int {
+func downForeground(ctx context.Context, args []string, asJSON bool, stdout, stderr io.Writer) int {
 	fs := newFlags("down")
 	force := fs.Bool("force", false, "skip teardown hooks")
 	removeWT := fs.Bool("remove-worktree", false, "remove forked worktrees even when they hold work")
@@ -510,7 +526,7 @@ func reorderFlags(args []string) []string {
 	return append(flags, pos...)
 }
 
-func runFork(ctx context.Context, args []string, asJSON bool, stdout, stderr io.Writer) int {
+func forkForeground(ctx context.Context, args []string, asJSON bool, stdout, stderr io.Writer) int {
 	fs := newFlags("fork")
 	name := fs.String("name", "", "label for the fork")
 	mode := fs.String("worktree", "", "clone or shared (default: [fork].worktree)")
@@ -552,7 +568,7 @@ func shortParent(ctx context.Context, c *envCtx, id string) string {
 	return id
 }
 
-func runSnapshot(ctx context.Context, args []string, asJSON bool, stdout, stderr io.Writer) int {
+func snapshotLocal(ctx context.Context, args []string, asJSON bool, stdout, stderr io.Writer) int {
 	fs := newFlags("snapshot")
 	list := fs.Bool("list", false, "list this project's snapshots")
 	envSel := fs.String("env", "", "env id or slug (default: this worktree's)")
@@ -602,7 +618,7 @@ func runSnapshot(ctx context.Context, args []string, asJSON bool, stdout, stderr
 	return ExitOK
 }
 
-func runReset(ctx context.Context, args []string, asJSON bool, stdout, stderr io.Writer) int {
+func resetForeground(ctx context.Context, args []string, asJSON bool, stdout, stderr io.Writer) int {
 	fs := newFlags("reset")
 	to := fs.String("to", "", "snapshot id to restore instead of each entry's base")
 	envSel := fs.String("env", "", "env id or slug (default: this worktree's)")

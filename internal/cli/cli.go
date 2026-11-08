@@ -58,7 +58,12 @@ func commands() []command {
 		{name: "doctor", summary: "Check and repair spwn's state on this machine"},
 		{name: "install", summary: "Wire spwn into Claude Code, Herdr or Cursor"},
 		{name: "mcp", summary: "Serve the env-scoped MCP server on stdio"},
-		{name: "daemon", summary: "Run the per-user daemon (started lazily)"},
+		{name: "daemon", summary: "Run, stop or inspect the per-user daemon (started on demand)"},
+		{name: "job", summary: "Follow or cancel the daemon's jobs", subs: []subcommand{
+			{name: "list", summary: "List recent jobs"},
+			{name: "attach", summary: "Follow a job's progress"},
+			{name: "cancel", summary: "Cancel a job"},
+		}},
 		{name: "worktree", summary: "Claude Code worktree hook entry points", subs: []subcommand{
 			{name: "create", summary: "Create a worktree and bring its env up"},
 			{name: "remove", summary: "Bring an env down and remove its worktree"},
