@@ -1,0 +1,43 @@
+# Product Requirements
+
+This folder defines **what** spwn should do. `CLAUDE.md` at the repo root covers **how** to build it.
+
+## Files
+
+| File | Purpose | Read when |
+|------|---------|-----------|
+| [`overview.md`](overview.md) | Summary, problem, goals and non-goals, users, key workflows, success metrics, roadmap, open decisions | Always, first |
+| [`requirements.md`](requirements.md) | Requirements backlog (R1–R27 with priorities), non-functional targets, architecture, implementation recommendations | Before any feature work |
+| [`strategy.md`](strategy.md) | Positioning, competitive analysis, packaging and pricing, risks, sources | Product and business decisions; not needed to implement features |
+| [`features/`](features/) | One PRD per feature (`NNN-short-name.md`), each covering one or more R-IDs | When building that feature |
+| [`features/_template.md`](features/_template.md) | Template for a new feature PRD. Copy it, don't edit it. | When drafting a feature |
+
+Source: spwn PRD v0.1 (Nov 8, 2026), split into the files above. The architecture and roadmap diagrams weren't in the export; placeholders mark where they go.
+
+## How requirements become features
+
+`requirements.md` is the backlog: one line per requirement. Before building, a requirement (or a small group that ships together) gets a feature PRD in `features/` with user stories, interface, testable acceptance criteria and edge cases.
+
+1. Copy `features/_template.md` to the next free number, e.g. `features/001-spwn-toml-parser.md`.
+2. List the R-IDs it covers in its `Requirements:` line.
+3. Leave it as `Draft` until reviewed, then set it to `Approved` and add it to the index below.
+
+P0 requirements are the 4-week validation release, so they come first.
+
+## Status lifecycle
+
+`Draft` → `Approved` → `In progress` → `Done`
+
+`Deferred` means parked on purpose; the reason goes in the PRD.
+
+Claude only implements feature PRDs marked `Approved` or `In progress`.
+
+## Feature index
+
+| # | Feature | Requirements | Status | Priority |
+|---|---------|--------------|--------|----------|
+| — | *No feature PRDs yet* | | | |
+
+<!-- Example row:
+| [001](features/001-spwn-toml-parser.md) | spwn.toml parser and `spwn check` | R1 | Approved | P0 |
+-->
