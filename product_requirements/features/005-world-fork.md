@@ -196,3 +196,7 @@ installed (and Linux for the ZFS and btrfs numbers), so this PRD stays In progre
 - **Decision (2026-11-08):** `spwn fork` stays attached as the child's owner, like `up` (FR-10); a `down` of the
   parent signals it. `--env <id|slug>` selects an env on `fork`, `status`, `logs`, `down`, `snapshot` and `reset`,
   which is how a `shared` child is addressed.
+- **Decision (2026-11-08, after the "nothing on the host" principle, design §0):** the host `psql` checkpoint stays
+  only for process-owned Postgres (which ships its own `psql`); container-owned entries are checkpointed inside the
+  container (PRD 006 FR-12). The bench-world criterion above will be met images-only, with PRD 006, instead of with
+  host Postgres and Redis installs.

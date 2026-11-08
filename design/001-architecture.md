@@ -13,6 +13,31 @@ sections here instead of restating them.
 
 Decisions taken while writing this document are listed in §10 and copied into the spec's "Decisions" section.
 
+## 0. Principle: nothing on the host that doesn't need to be
+
+Set by the user on 2026-11-08, for customers and for the spwn team alike. Everything that can come from a container
+image does: databases, caches, their client tools, and the tooling our own integration tests and benchmarks need.
+
+What legitimately lives on the host:
+
+- the `spwn` binary (it supervises processes and clones the host's filesystem);
+- `git` (worktrees are git's);
+- one container runtime (Docker Desktop, OrbStack, Podman), which replaces every database and cache install;
+- `zfs` or `btrfs` tools, only where those filesystems are in use;
+- the user's own toolchain for the app code they run as `run` services (`go run`, `npm run dev`);
+- for the spwn team only: Go, because darwin behaviour (APFS `clonefile`, process groups) must be tested natively.
+
+Consequences:
+
+- Stateful services (Postgres, Redis, search) default to container services in examples, `spwn init` output and the
+  bench world. The `process` driver is for the user's app code.
+- spwn never shells out to a host tool to talk to a containerized service: checkpoints, readiness `cmd` checks and
+  `in = "<service>"` hooks run inside the service's container (PRD 006).
+- On macOS a containerized database's data still lives on the host's APFS (bind mount), so forks keep their clone
+  speed; Docker Desktop's file sharing costs some database speed, which the benchmark measures and publishes
+  instead of avoiding.
+- Integration tests that need real databases run in a test container (`testdata/ci/`).
+
 ## 1. Shape
 
 spwn is a single static Go binary (`cmd/spwn`, module `github.com/spwn-gg/envs`) that runs in three roles:
@@ -378,8 +403,10 @@ Recorded here and in the spec's "Decisions" section.
 7. **No `sudo`, ever.** `doctor` prints the one-time ZFS/btrfs setup.
 8. **Postgres per env (`kind = "dir"`) is primary; `pg-database` + PG18 clone is secondary** and the comparison
    line in the benchmark.
-9. **macOS and containers:** `init` and `doctor` steer the benchmark world to a process-driven Postgres on
-   macOS; Docker Desktop bind mounts are slow for databases and in-VM named volumes cannot be forked.
+9. **Containers by default for stateful services** (§0, 2026-11-08). This reverses an earlier decision that
+   steered macOS users to a host-process Postgres for speed. Data entries of container services are bind mounts of
+   the env's data root, so they stay on the host filesystem and fork by clone; the cost of Docker Desktop's file
+   sharing is measured, not avoided. Named volumes inside the runtime's VM still cannot be forked.
 10. **Container driver in P0** (user decision, 2026-11-08).
 11. **`docker` CLI, not the Engine API** (§5). **go-toml/v2** for positions. **Hand-rolled ULIDs.**
 12. **Herdr plugin and benchmark harness are separate repos** consuming the JSON contract.
@@ -389,19 +416,22 @@ Recorded here and in the spec's "Decisions" section.
     forks, snapshots and resets.
 15. **`reset` takes over from an attached owner** until the daemon exists (PRD 004); `quiesce = "stop"` waits for
     the daemon (PRD 005).
+16. **Milestones reordered** (2026-11-08): the container driver moves ahead of the daemon, because the images-only
+    benchmark and the Postgres consistency test need it (§0).
 
 ## 11. Build order (P0)
 
-Six milestones. The benchmark runs at the end of milestone 2, before containers or the daemon exist.
+Seven milestones. Milestones 1 and 2 are done on macOS; the order after them changed on 2026-11-08 (§10, 16).
 
 | # | Milestone | Packages | Requirements |
 | --- | --- | --- | --- |
-| 1 | **Foundation.** Parse and validate, allocate ports, run processes and hooks, `up`/`down`/`status`/`logs`. With no daemon yet, `up` runs attached and supervises its services; it becomes `--foreground` in milestone 3. Feature PRDs [001](../product_requirements/features/001-spwn-toml-parser.md), [002](../product_requirements/features/002-foreground-env-lifecycle.md) | `paths`, `config` (no profiles or `extends` yet), `template`, `registry`, `ports`, `osproc`, `drivers/process`, `probe`, `hooks`, `engine`, `cli` | R1, R2, R3, R8 |
-| 2 | **Fork and data.** `copy` and `apfs` backends first, `zfs`/`btrfs` behind tags; `dir` entries; `pause` quiesce; fork with `shared` and `clone` worktrees; golden snapshots; reset. Benchmark with Postgres as a `process` service. Feature PRDs [003](../product_requirements/features/003-data-entries.md), [004](../product_requirements/features/004-golden-snapshots-and-reset.md), [005](../product_requirements/features/005-world-fork.md) | `data`, `data/fs`, `data/pg`, `worktree`, `engine` (fork) | R5 (dir), R6, R7 |
-| 3 | **Daemon.** Socket API, jobs, supervisor with adoption, proxy, reaper; CLI switches to daemon mode; `doctor` | `api`, `job`, `daemon`, `proxy`, `client`, `doctor` | R14, NFR reliability |
-| 4 | **Containers.** Container and Compose drivers, `spwn init`, `pg-database` | `drivers/container`, `compose`, `drivers/compose`, `scaffold`, `data/pg` | R4, R13, R16 |
-| 5 | **Agent surface.** MCP server, context files, `env_fork` over jobs | `mcp`, `agentctx`, `logtail` | R9, R10 |
-| 6 | **Distribution and proof.** Claude Code install, Herdr contract, telemetry, ZFS/btrfs on a Linux box, benchmark publish | `install`, `telemetry` | R11, R12, R15 |
+| 1 | **Foundation** (done). Parse and validate, allocate ports, run processes and hooks, `up`/`down`/`status`/`logs`. With no daemon yet, `up` runs attached and supervises its services. Feature PRDs [001](../product_requirements/features/001-spwn-toml-parser.md), [002](../product_requirements/features/002-foreground-env-lifecycle.md) | `paths`, `config`, `template`, `registry`, `ports`, `osproc`, `drivers/process`, `probe`, `hooks`, `engine`, `cli` | R1, R2, R3, R8 |
+| 2 | **Fork and data** (done on macOS; Linux backends and Postgres runs open). `dir` entries, copy-on-write backends, golden snapshots, save, reset, world fork. Feature PRDs [003](../product_requirements/features/003-data-entries.md), [004](../product_requirements/features/004-golden-snapshots-and-reset.md), [005](../product_requirements/features/005-world-fork.md) | `data`, `data/fs`, `data/pg`, `worktree`, `engine` | R5 (dir), R6, R7 |
+| 3 | **Container driver.** `image` services, data entries as bind mounts, fork pause through `docker pause`, readiness, checkpoints and `in` hooks inside containers; the bench world and the Postgres test move to images; the containerized test runner. Feature PRD [006](../product_requirements/features/006-container-driver.md) | `drivers/container`, `drivers` (`Runtime`), `engine`, `data/pg`, `testdata/ci` | R16 |
+| 4 | **Daemon.** Socket API, jobs, supervisor with adoption, proxy, reaper; `up` detaches, `--foreground` keeps today's behaviour; `doctor` | `api`, `job`, `daemon`, `proxy`, `client`, `doctor` | R14, NFR reliability |
+| 5 | **Compose and adoption.** Compose override driver, `spwn init`, `pg-database` entries | `compose`, `drivers/compose`, `scaffold`, `data/pg` | R4, R13, R5 (pg-database) |
+| 6 | **Agent surface.** MCP server, context files, `env_fork` over jobs | `mcp`, `agentctx`, `logtail` | R9, R10 |
+| 7 | **Distribution and proof.** Claude Code install, Herdr contract, telemetry, ZFS/btrfs on a Linux box, benchmark publish | `install`, `telemetry` | R11, R12, R15 |
 
 ## 12. Testing
 
@@ -418,6 +448,9 @@ Six milestones. The benchmark runs at the end of milestone 2, before containers 
   listen, log, ignore `SIGTERM` (exercises `stop_timeout` → `SIGKILL`) and spawn a grandchild (exercises pgid
   kill, the `go run` case). The daemon crash test runs the daemon as a subprocess, `kill -9`s it, restarts it and
   asserts adoption and intact logs.
+- **Test runner image** (`testdata/ci/`): integration tests that need Postgres, Redis or btrfs run inside one
+  container built from official images (`postgres:18` with Go copied from `golang`), with the repo mounted. Nothing
+  is installed on the developer's host (§0). Darwin-only behaviour (APFS) is still tested natively.
 - **Build tags** for real infrastructure, per CLAUDE.md: `integration_docker`, `integration_zfs` (file-backed pool
   in a privileged Linux CI job), `integration_btrfs` (loop device), `integration_pg` (needs `initdb`). APFS tests
   run untagged on darwin and skip when `statfs` reports a non-APFS temp dir. Docker tests label everything

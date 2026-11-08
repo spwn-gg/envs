@@ -20,6 +20,11 @@ The technical design (processes, state on disk, the fork algorithm, package resp
 strategy) is [`design/001-architecture.md`](design/001-architecture.md); feature PRDs reference it instead of
 restating it. This file covers conventions.
 
+**Principle (design §0): nothing on the host that doesn't need to be**, for customers and for us. Databases, caches,
+their client tools and our integration-test tooling come from container images. Only spwn, git, a container
+runtime, filesystem tools where needed, the user's own app toolchain, and (for us) Go belong on the host. Don't add
+a host dependency, in product code, tests or scripts, that an image could provide.
+
 ## Spec-first workflow
 
 Every non-trivial change traces back to a PRD in `product_requirements/`.
@@ -81,6 +86,8 @@ go build ./...                 # build everything
 go test ./...                  # run all unit tests (no Docker, ZFS or Postgres needed)
 go test -race ./...            # run tests with the race detector
 go test -tags integration_docker ./...   # real Docker; also integration_zfs, integration_btrfs, integration_pg
+testdata/ci/run.sh             # Postgres, Redis and btrfs suites inside the test runner image (ask before running:
+                               # it builds an image and starts a container)
 go run ./cmd/spwn --help       # list verbs
 go test ./internal/foo -run TestName   # run a single test
 go vet ./...                   # static checks
