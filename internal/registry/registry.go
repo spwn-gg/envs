@@ -203,13 +203,47 @@ func (s *FileStore) List(ctx context.Context) ([]*Env, error) {
 		}
 		envs = append(envs, e)
 	}
+	sortEnvs(envs)
+	return envs, nil
+}
+
+// Scan reads every record file like List, but instead of failing on a record file that cannot be read or decoded
+// it returns that file's path in broken, so doctor can report it (PRD 009). envs are oldest first; broken is sorted.
+func (s *FileStore) Scan(ctx context.Context) (envs []*Env, broken []string, err error) {
+	entries, err := os.ReadDir(s.envsDir())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("listing envs: %w", err)
+	}
+	for _, de := range entries {
+		name := de.Name()
+		if de.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		e, err := s.Get(ctx, strings.TrimSuffix(name, ".json"))
+		if errors.Is(err, ErrNotFound) {
+			continue // deleted between ReadDir and Get
+		}
+		if err != nil || e.ID != strings.TrimSuffix(name, ".json") {
+			broken = append(broken, filepath.Join(s.envsDir(), name))
+			continue
+		}
+		envs = append(envs, e)
+	}
+	sortEnvs(envs)
+	sort.Strings(broken)
+	return envs, broken, nil
+}
+
+func sortEnvs(envs []*Env) {
 	sort.Slice(envs, func(i, j int) bool {
 		if !envs[i].CreatedAt.Equal(envs[j].CreatedAt) {
 			return envs[i].CreatedAt.Before(envs[j].CreatedAt)
 		}
 		return envs[i].ID < envs[j].ID
 	})
-	return envs, nil
 }
 
 // Put implements Store.
@@ -290,6 +324,68 @@ func (s *FileStore) Unindex(ctx context.Context, path string) error {
 		return fmt.Errorf("unindexing worktree %s: %w", path, err)
 	}
 	return nil
+}
+
+// IndexEntry is one worktree index entry as stored: its key (the hex sha256 of the canonical worktree path, which
+// cannot be turned back into the path) and the env id it names.
+type IndexEntry struct {
+	Key string
+	ID  string
+	// File is the entry's file on disk.
+	File string
+}
+
+// IndexEntries lists every worktree index entry, sorted by key, including entries whose record is gone, for doctor
+// (PRD 009 FR-8). Files in the index directory that are not entries (such as worktrees placed there) are skipped.
+func (s *FileStore) IndexEntries(ctx context.Context) ([]IndexEntry, error) {
+	des, err := os.ReadDir(s.worktreesDir())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("listing worktree index: %w", err)
+	}
+	var out []IndexEntry
+	for _, de := range des {
+		if !isIndexKey(de.Name()) || !de.Type().IsRegular() {
+			continue
+		}
+		file := filepath.Join(s.worktreesDir(), de.Name())
+		b, err := os.ReadFile(file)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("reading worktree index entry %s: %w", de.Name(), err)
+		}
+		out = append(out, IndexEntry{Key: de.Name(), ID: strings.TrimSpace(string(b)), File: file})
+	}
+	return out, nil
+}
+
+// UnindexKey removes the worktree index entry with the given key (from IndexEntries). A missing entry is not an
+// error.
+func (s *FileStore) UnindexKey(ctx context.Context, key string) error {
+	if !isIndexKey(key) {
+		return fmt.Errorf("invalid worktree index key %q", key)
+	}
+	if err := os.Remove(filepath.Join(s.worktreesDir(), key)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("removing worktree index entry %s: %w", key, err)
+	}
+	return nil
+}
+
+// isIndexKey reports whether name has the form of an index key: 64 lowercase hex characters.
+func isIndexKey(name string) bool {
+	if len(name) != sha256.Size*2 {
+		return false
+	}
+	for _, c := range name {
+		if ('0' > c || c > '9') && ('a' > c || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *FileStore) readIndex(path string) (string, error) {
