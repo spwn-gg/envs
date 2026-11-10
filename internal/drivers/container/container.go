@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
+	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,12 +25,22 @@ const (
 
 // Driver runs container services through the container CLI (PRD 006).
 type Driver struct {
-	rt drivers.Runtime
+	rt   drivers.Runtime
+	pool netip.Prefix // env networks take /24 subnets from here
 }
 
 // New returns a driver that runs the container CLI through rt.
 func New(rt drivers.Runtime) *Driver {
 	return &Driver{rt: rt}
+}
+
+// WithSubnetPool sets the IPv4 range env networks get their /24 subnets from; an invalid prefix keeps Docker's own
+// allocation.
+func (d *Driver) WithSubnetPool(p netip.Prefix) *Driver {
+	if p.IsValid() && p.Addr().Is4() && p.Bits() <= 24 {
+		d.pool = p.Masked()
+	}
+	return d
 }
 
 func (d *Driver) run(ctx context.Context, cliEnv []string, stdin io.Reader, args ...string) ([]byte, error) {
@@ -93,22 +105,106 @@ func (d *Driver) EnsureImage(ctx context.Context, cliEnv []string, image string,
 	return nil
 }
 
-// EnsureNetwork creates the env's network if it does not exist.
+// EnsureNetwork creates the env's network if it does not exist. With a subnet pool, the network gets a /24 from it:
+// Docker's default pools give each network a /16 or /20 and run out after about 30 networks, which would cap the
+// number of envs on a machine. The first candidate is picked by hashing name, subnets Docker already uses are
+// skipped, and an overlap reported by Docker (a race) moves on to the next.
 func (d *Driver) EnsureNetwork(ctx context.Context, cliEnv []string, name string, labels map[string]string) error {
 	if _, err := d.run(ctx, cliEnv, nil, "network", "inspect", "--format", "{{.Id}}", name); err == nil {
 		return nil
 	}
-	args := []string{"network", "create"}
-	args = append(args, labelArgs(labels)...)
-	args = append(args, name)
-	if _, err := d.run(ctx, cliEnv, nil, args...); err != nil {
-		// Two services of one env may race to create it.
-		if _, ierr := d.run(ctx, cliEnv, nil, "network", "inspect", "--format", "{{.Id}}", name); ierr == nil {
+	create := func(subnet string) error {
+		args := []string{"network", "create"}
+		if subnet != "" {
+			args = append(args, "--subnet", subnet)
+		}
+		args = append(args, labelArgs(labels)...)
+		args = append(args, name)
+		_, err := d.run(ctx, cliEnv, nil, args...)
+		return err
+	}
+	exists := func() bool {
+		_, err := d.run(ctx, cliEnv, nil, "network", "inspect", "--format", "{{.Id}}", name)
+		return err == nil
+	}
+	if !d.pool.IsValid() {
+		if err := create(""); err != nil && !exists() { // two services of one env may race to create it
+			return fmt.Errorf("creating network %s: %w", name, err)
+		}
+		return nil
+	}
+	used := d.usedSubnets(ctx, cliEnv)
+	for _, cand := range subnetCandidates(d.pool, name) {
+		if overlapsAny(cand, used) {
+			continue
+		}
+		err := create(cand.String())
+		if err == nil || exists() {
 			return nil
 		}
-		return fmt.Errorf("creating network %s: %w", name, err)
+		if !isOverlap(err) {
+			return fmt.Errorf("creating network %s: %w", name, err)
+		}
+		used = append(used, cand)
 	}
-	return nil
+	return fmt.Errorf("creating network %s: no free /24 left in the network pool %s; `spwn doctor` finds leftover "+
+		"spwn networks, or set network_pool in spwn's config.toml to a larger range", name, d.pool)
+}
+
+// usedSubnets lists the IPv4 subnets of every network Docker has. Errors yield what is known; Docker's overlap
+// check is the backstop.
+func (d *Driver) usedSubnets(ctx context.Context, cliEnv []string) []netip.Prefix {
+	out, err := d.run(ctx, cliEnv, nil, "network", "ls", "--quiet")
+	if err != nil {
+		return nil
+	}
+	ids := strings.Fields(string(out))
+	if len(ids) == 0 {
+		return nil
+	}
+	out, err = d.run(ctx, cliEnv, nil, append([]string{"network", "inspect", "--format",
+		"{{range .IPAM.Config}}{{.Subnet}} {{end}}"}, ids...)...)
+	if err != nil {
+		return nil
+	}
+	var used []netip.Prefix
+	for _, f := range strings.Fields(string(out)) {
+		if p, err := netip.ParsePrefix(f); err == nil && p.Addr().Is4() {
+			used = append(used, p.Masked())
+		}
+	}
+	return used
+}
+
+// subnetCandidates lists every /24 in pool, starting at one picked by hashing name so envs spread over the pool.
+func subnetCandidates(pool netip.Prefix, name string) []netip.Prefix {
+	n := 1 << (24 - pool.Bits())
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(name))
+	start := int(h.Sum32() % uint32(n))
+	base := pool.Addr().As4()
+	b := uint32(base[0])<<24 | uint32(base[1])<<16 | uint32(base[2])<<8
+	out := make([]netip.Prefix, 0, n)
+	for i := range n {
+		a := b + uint32((start+i)%n)<<8
+		out = append(out, netip.PrefixFrom(netip.AddrFrom4([4]byte{byte(a >> 24), byte(a >> 16), byte(a >> 8), 0}), 24))
+	}
+	return out
+}
+
+func overlapsAny(p netip.Prefix, used []netip.Prefix) bool {
+	for _, u := range used {
+		if p.Overlaps(u) {
+			return true
+		}
+	}
+	return false
+}
+
+// isOverlap reports Docker's "Pool overlaps with other one on this address space".
+func isOverlap(err error) bool {
+	var re *drivers.RuntimeError
+	return errors.As(err, &re) && strings.Contains(strings.ToLower(re.Stderr), "overlap")
 }
 
 func labelArgs(labels map[string]string) []string {
@@ -140,7 +236,10 @@ func (d *Driver) Start(ctx context.Context, svc drivers.Service) (drivers.Status
 	}
 	_, _ = d.run(ctx, svc.Env, nil, "rm", "--force", c.Name)
 
-	args := []string{"run", "--detach", "--name", c.Name}
+	// Docker keeps container output itself, unbounded by default; the local driver rotates it (3 x 10 MB) and still
+	// serves `docker logs`, which spwn logs reads.
+	args := []string{"run", "--detach", "--name", c.Name,
+		"--log-driver", "local", "--log-opt", "max-size=10m", "--log-opt", "max-file=3"}
 	args = append(args, labelArgs(c.Labels)...)
 	if c.Network != "" {
 		args = append(args, "--network", c.Network)

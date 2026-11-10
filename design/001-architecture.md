@@ -105,7 +105,7 @@ killing only the leader would orphan the server.
 | `$XDG_STATE_HOME/spwn/worktrees/<sha256(path)>` | Worktree path → primary env id plus shared-worktree children. Makes `up` idempotent (one env per worktree). | daemon |
 | `$XDG_STATE_HOME/spwn/lock` | `flock` held by the running daemon. `doctor --fix` takes the same lock, so it either runs against a stopped daemon or routes through the running one. | daemon, doctor |
 | `$XDG_RUNTIME_DIR/spwn/daemon.sock` (fallback: state dir) | The socket. | daemon |
-| `$XDG_CONFIG_HOME/spwn/config.toml` | User config: `port_range` (default `41000-49999`), `data_root`, `worktree_root`, proxy `listen`, telemetry opt-in. Never in the repo. | user |
+| `$XDG_CONFIG_HOME/spwn/config.toml` | User config: `port_range` (default `41000-49999`), `data_root`, `worktree_root`, `proxy_listen`, `network_pool` (default `172.28.0.0/14`, /24 per env network), telemetry opt-in. Never in the repo. | user |
 | `data_root` (default `$XDG_STATE_HOME/spwn/data`) | `envs/<id>/<data-name>/` and `snapshots/<project>/<name>@<hash>/`. ZFS datasets or btrfs subvolumes where available, plain directories elsewhere. | engine |
 | `<worktree>/.spwn/` | `env` (dotenv), `AGENT.md`, `logs/<service>.log`, `compose.override.yml`, `context.json`, `hooks/<name>.hash`. A `shared`-worktree child keeps the same set under `.spwn/forks/<child-slug>/`. | engine |
 
@@ -422,6 +422,11 @@ Recorded here and in the spec's "Decisions" section.
     even that they run Postgres. The config lists images or a Compose file, and spwn provisions those services for
     each worktree; their data is forked as directories. `kind = "pg-database"`, the `template` fork strategy and
     PRD 012 are dropped.
+19. **Resource bounds** (2026-11-10, after a resource review; user): every env and fork is a full set of its
+    services, so the bounds are what keep many agent sessions affordable. `max_envs` and `max_forks` are enforced in
+    P0 (R21's reaper stays P1); full copies on filesystems without copy-on-write are announced with their size; env
+    networks take /24s from spwn's `network_pool` instead of Docker's ~30 default networks; service, hook, daemon and
+    container logs are capped; and the daemon's route refresh reads the registry only when it changed.
 
 ## 11. Build order (P0)
 

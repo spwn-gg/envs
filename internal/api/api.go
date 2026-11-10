@@ -42,6 +42,7 @@ const (
 	CodeUsage          = "usage"
 	CodeNotFound       = "not_found"
 	CodeInternal       = "internal"
+	CodeLimit          = "limit" // [limits].max_envs or [agent].max_forks
 )
 
 // JobEventKind classifies a JobEvent.

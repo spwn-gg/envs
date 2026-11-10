@@ -58,7 +58,7 @@ func TestStartRunsWithoutValuesInArgv(t *testing.T) {
 		"network inspect --format {{.Id}} spwn-abcd",
 		"network create --label spwn.env=E1 spwn-abcd",
 		"rm --force spwn-p-abcd-pg",
-		"run --detach --name spwn-p-abcd-pg --label spwn.env=E1 --label spwn.service=pg --network spwn-abcd --network-alias pg " +
+		"run --detach --name spwn-p-abcd-pg --log-driver local --log-opt max-size=10m --log-opt max-file=3 --label spwn.env=E1 --label spwn.service=pg --network spwn-abcd --network-alias pg " +
 			"--publish 127.0.0.1:41001:5432 --mount type=bind,source=/data/envs/E1/pgdata,target=/var/lib/postgresql/data " +
 			"--env-file /dev/stdin postgres:17 postgres -c fsync=on",
 	}

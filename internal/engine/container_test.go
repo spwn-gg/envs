@@ -80,7 +80,7 @@ func TestContainerUp(t *testing.T) {
 		"version --format {{.Server.Version}}",
 		"pull --quiet postgres:17",
 		"network create --label spwn.env=" + env.ID + " " + net,
-		"run --detach --name " + pgName + " --label spwn.env=" + env.ID + " --label spwn.project=orders --label spwn.service=postgres" +
+		"run --detach --name " + pgName + " --log-driver local --log-opt max-size=10m --log-opt max-file=3 --label spwn.env=" + env.ID + " --label spwn.project=orders --label spwn.service=postgres" +
 			" --network " + net + " --network-alias postgres --publish 127.0.0.1:" + pgPort + ":5432" +
 			" --mount type=bind,source=" + env.Data["pgdata"].Path + ",target=/var/lib/postgresql/data --env-file /dev/stdin postgres:17",
 		"--publish 127.0.0.1:" + redisPort + ":6379 --env-file /dev/stdin redis:7 redis-server --save  --appendonly yes",

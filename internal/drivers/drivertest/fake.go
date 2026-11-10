@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/netip"
 	"sort"
 	"strings"
 	"sync"
@@ -26,7 +27,8 @@ type Fake struct {
 	images     map[string]bool
 	networks   map[string]bool
 	netLabels  map[string]map[string]string
-	containers map[string]*container // by name
+	subnets    map[string]netip.Prefix // by network name
+	containers map[string]*container   // by name
 	nextID     int
 
 	// Down makes `version` fail, as with no engine running.
@@ -53,7 +55,8 @@ type container struct {
 
 // New returns a fake with no images, networks or containers.
 func New() *Fake {
-	return &Fake{images: map[string]bool{}, networks: map[string]bool{}, netLabels: map[string]map[string]string{}, containers: map[string]*container{},
+	return &Fake{images: map[string]bool{}, networks: map[string]bool{}, netLabels: map[string]map[string]string{},
+		subnets: map[string]netip.Prefix{}, containers: map[string]*container{},
 		Logs: map[string]string{}, ExitCodes: map[string]int{}}
 }
 
@@ -151,22 +154,54 @@ func (f *Fake) handle(args []string) (string, *container, error) {
 	case "network":
 		switch args[1] {
 		case "inspect":
+			if len(args) > 3 && strings.Contains(args[3], "IPAM") {
+				var lines []string
+				for _, name := range args[4:] {
+					if p, ok := f.subnets[name]; ok {
+						lines = append(lines, p.String()+" ")
+					} else {
+						lines = append(lines, "")
+					}
+				}
+				return strings.Join(lines, "\n"), nil, nil
+			}
 			if f.networks[last] {
 				return "net-" + last + "\n", nil, nil
 			}
 			return "", nil, noSuch(args, "network: "+last)
 		case "create":
-			f.networks[last] = true
 			labels := map[string]string{}
+			var subnet netip.Prefix
 			for i := 2; i < len(args)-1; i++ {
-				if args[i] == "--label" {
+				switch args[i] {
+				case "--label":
 					k, v, _ := strings.Cut(args[i+1], "=")
 					labels[k] = v
+				case "--subnet":
+					subnet = netip.MustParsePrefix(args[i+1])
 				}
 			}
+			if subnet.IsValid() {
+				for _, other := range f.subnets {
+					if other.Overlaps(subnet) {
+						return "", nil, &drivers.RuntimeError{Args: args, ExitCode: 1,
+							Stderr: "Error response from daemon: Pool overlaps with other one on this address space"}
+					}
+				}
+				f.subnets[last] = subnet
+			}
+			f.networks[last] = true
 			f.netLabels[last] = labels
 			return "net-" + last + "\n", nil, nil
 		case "ls":
+			if len(args) > 2 && args[2] == "--quiet" {
+				names := make([]string, 0, len(f.networks))
+				for name := range f.networks {
+					names = append(names, name)
+				}
+				sort.Strings(names)
+				return strings.Join(names, "\n"), nil, nil
+			}
 			var lines []string
 			for name := range f.networks {
 				if env, ok := f.netLabels[name]["spwn.env"]; ok {
@@ -180,6 +215,7 @@ func (f *Fake) handle(args []string) (string, *container, error) {
 				return "", nil, noSuch(args, "network: "+last)
 			}
 			delete(f.networks, last)
+			delete(f.subnets, last)
 			return "", nil, nil
 		}
 	case "rm":
@@ -310,4 +346,23 @@ func (f *Fake) handle(args []string) (string, *container, error) {
 		return strings.Join(lines, "\n"), nil, nil
 	}
 	return "", nil, fmt.Errorf("fake runtime: unhandled %v", args)
+}
+
+// AddNetwork registers a network that spwn did not create, such as one of the user's own, with its subnet.
+func (f *Fake) AddNetwork(name, subnet string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.networks[name] = true
+	f.netLabels[name] = map[string]string{}
+	if subnet != "" {
+		f.subnets[name] = netip.MustParsePrefix(subnet)
+	}
+}
+
+// Subnet returns the subnet a network was created with.
+func (f *Fake) Subnet(name string) (netip.Prefix, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p, ok := f.subnets[name]
+	return p, ok
 }

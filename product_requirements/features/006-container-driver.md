@@ -226,3 +226,11 @@ its engine was restarted.
   `PidAlive` now ask the kernel for member states (`/proc` on Linux, `kern.proc.pgrp` on macOS); a plain signal
   check cannot tell a zombie from a live process. The runner deliberately runs without `--init`, so it keeps
   proving spwn works in such containers.
+- **Decision (2026-11-10, resource review):** each env network gets a /24 from a pool spwn owns (user config
+  `network_pool`, default `172.28.0.0/14`, room for 1,024 envs) instead of Docker's default allocation, which hands
+  out /16 and /20 networks and runs out after about 30. Subnets Docker already uses are skipped and an overlap
+  reported by Docker moves on to the next; an exhausted pool fails with a message pointing at `spwn doctor` and the
+  setting. Tested against the fake runtime (`TestEnsureNetworkSubnetFromPool`); not yet against real Docker.
+- **Decision (2026-11-10, resource review):** containers run with `--log-driver local` (3 files of 10 MB), because
+  Docker's default json-file log grows without bound. `docker logs`, which `spwn logs` reads, works the same.
+  Podman's docker-compatible CLI has no `local` driver; Podman is not tested in P0.

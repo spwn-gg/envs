@@ -148,6 +148,9 @@ func (s *Session) materialize(ctx context.Context, caller Caller) error {
 		if err := os.MkdirAll(filepath.Dir(s.env.DataRoot), 0o755); err != nil {
 			return step(err)
 		}
+		if be.Kind() == fs.KindCopy {
+			warnFullCopy(s.log, s.e.deps.DataRoot, "starting from snapshot "+whole, st.Path(whole))
+		}
 		if err := be.Clone(ctx, st.Path(whole), s.env.DataRoot); err != nil {
 			return step(fmt.Errorf("cloning snapshot %s: %w", whole, err))
 		}
@@ -185,6 +188,9 @@ func (s *Session) materialize(ctx context.Context, caller Caller) error {
 			ebe, err := entryBackend(be, rec)
 			if err != nil {
 				return step(err)
+			}
+			if ebe.Kind() == fs.KindCopy {
+				warnFullCopy(s.log, s.e.deps.DataRoot, "data."+name+" from "+src, filepath.Join(st.Path(src), name))
 			}
 			if err := ebe.Clone(ctx, filepath.Join(st.Path(src), name), rec.Path); err != nil {
 				return step(fmt.Errorf("cloning %s from %s: %w", name, src, err))
@@ -321,6 +327,17 @@ type captureSpec struct {
 	stall string
 }
 
+// what names the operation for messages.
+func (c captureSpec) what() string {
+	switch {
+	case strings.HasPrefix(c.stall, "fork"):
+		return "fork"
+	case strings.HasPrefix(c.stall, "save"):
+		return "save"
+	}
+	return "copy"
+}
+
 // testHookFrozen, when set by tests, runs after every owner is frozen and before anything is copied.
 var testHookFrozen func(pgids []int)
 
@@ -333,6 +350,13 @@ func (e *Engine) capture(ctx context.Context, c captureSpec) (paused time.Durati
 	be, err := e.backend(ctx, e.deps.DataRoot)
 	if err != nil {
 		return 0, err
+	}
+	recs := map[string]string{}
+	for _, n := range c.entries {
+		recs[c.env.Data[n].Path] = c.env.Data[n].Backend
+	}
+	if full := entriesNeedingCopy(be, recs); len(full) > 0 {
+		warnFullCopy(c.log, e.deps.DataRoot, "this "+c.what(), full...)
 	}
 	if c.pause {
 		e.checkpoint(ctx, c)

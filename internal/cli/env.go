@@ -80,6 +80,7 @@ func newEnvCtx(stdout, stderr io.Writer, asJSON bool) (*envCtx, error) {
 		Self:        self,
 		ProxyListen: ucfg.ProxyListen,
 		DataRoot:    dirs.DataRoot,
+		NetworkPool: ucfg.NetworkPool,
 	})
 	return &envCtx{
 		stdout: stdout, stderr: stderr, json: asJSON,
@@ -136,8 +137,11 @@ func (c *envCtx) fail(err error) int {
 		tail = se.Tail
 	}
 	code := api.CodeInternal
-	if errors.Is(err, engine.ErrUnsupported) {
+	switch {
+	case errors.Is(err, engine.ErrUnsupported):
 		code = api.CodeNotImplemented
+	case errors.Is(err, engine.ErrLimit):
+		code = api.CodeLimit
 	}
 	return c.errorOut(code, ExitError, err.Error(), tail)
 }

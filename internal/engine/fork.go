@@ -90,6 +90,9 @@ func (e *Engine) Fork(ctx context.Context, opts ForkOptions) (*Session, *ForkRes
 		if err != nil {
 			return nil, nil, &StepError{Step: "fork worktree", Err: err}
 		}
+		if be.Kind() == fs.KindCopy {
+			warnFullCopy(opts.Log, filepath.Dir(parent.Worktree), "the worktree clone", parent.Worktree)
+		}
 		branch, err := template.Render(pspec.Fork.Branch, map[string]string{
 			"env.slug": child.Slug, "env.id": child.ID, "env.parent": parent.ID, "name": pspec.Name,
 		})
@@ -198,6 +201,13 @@ func (e *Engine) allocateChild(ctx context.Context, spec *config.Spec, parent *r
 	defer release()
 	all, err := e.deps.Store.List(ctx)
 	if err != nil {
+		return nil, err
+	}
+	// The registry lock is held, so concurrent forks cannot both take the last slot.
+	if err := checkMaxForks(spec, all, parent); err != nil {
+		return nil, err
+	}
+	if err := checkMaxEnvs(spec, all, ""); err != nil {
 		return nil, err
 	}
 	child := e.newEnv(spec, all, e.deps.Clock.Now())

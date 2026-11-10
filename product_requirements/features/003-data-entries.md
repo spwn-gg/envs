@@ -169,3 +169,7 @@ need Linux.
   guards it.
 - **Decision (2026-11-08):** an entry with an explicit `path` is destroyed on `down` only when that path is under
   spwn's own directories (the data root or the env's state directory); anything else is kept and reported.
+- **Decision (2026-11-10, resource review):** when the data root (or a worktree's parent directory) has no
+  copy-on-write, `up` from a snapshot, `fork`, `snapshot` and the worktree clone print a warning naming the
+  directory and the size about to be copied in full, measured before any service is frozen so the pause does not
+  grow. On ext4 every env and fork is a full copy. Test: `TestFullCopyWarnings`.

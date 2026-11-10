@@ -30,7 +30,7 @@ P0 ships in the 4-week validation release; P1 completes v1.0; P2 is the team ser
 | R18 | Data driver interface: Layerbase and PGX as optional drivers; Redis and SQLite entries | P1 | New |
 | R19 | Worktree fork modes `clone`, `branch`, `shared`; `pre_fork`/`post_fork` hooks | P1 | — |
 | R20 | App runtime secrets: one provider plus env vars; never returned over MCP | P1 | Trimmed from four providers |
-| R21 | `idle` and `ttl` reaper; `max_envs` and `max_forks` limits | P1 | — |
+| R21 | `idle` and `ttl` reaper; `max_envs` and `max_forks` limits | P1 (limits: P0) | The limits moved to P0 on 2026-11-10 (user, after the resource review): without them an agent that keeps forking adds full stacks until the machine runs out. The reaper stays P1 |
 | R22 | Profiles, `spwn.local.toml`, Cursor integration, `env_exec` and `env_snapshot` | P1 | — |
 | R23 | Team server: remote placement, warm pools, shared snapshot registry, audit log | P2 | SSO and quotas split out |
 | R24 | SSO, quotas and authenticated preview URLs, only when a pilot requires them | P2 | Coder already covers SSO |

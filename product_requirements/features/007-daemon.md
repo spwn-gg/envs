@@ -133,7 +133,7 @@ spwn daemon [stop | status]           # status: pid, version, uptime, envs, jobs
 
 ## Out of scope
 
-- The idle and TTL reaper and `max_envs` / `max_forks` limits (R21, P1); the daemon only needs the hooks for them.
+- The idle and TTL reaper (R21, P1). (`max_envs` and `max_forks` are enforced since 2026-11-10, in the engine.)
 - MCP (milestone 6), Claude Code install (milestone 7).
 - Running the daemon as a system service (launchd, systemd); it is started on demand.
 - Remote placement and the team server (R23).

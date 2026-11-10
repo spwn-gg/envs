@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -64,6 +65,9 @@ type Deps struct {
 	Runtime drivers.Runtime
 	// LoadSpec loads an env's spec for adoption; nil reads its worktree's spwn.toml.
 	LoadSpec func(ctx context.Context, env *registry.Env) (*config.Spec, error)
+	// NetworkPool is the IPv4 range env networks take /24 subnets from (user config network_pool); the zero value
+	// leaves subnets to Docker.
+	NetworkPool netip.Prefix
 }
 
 // Caller is the environment and working directory of the client that asked for an operation. Hooks and services
@@ -204,7 +208,7 @@ func New(deps Deps) *Engine {
 	if deps.LoadSpec == nil {
 		deps.LoadSpec = LoadSpec
 	}
-	return &Engine{deps: deps, containers: container.New(deps.Runtime),
+	return &Engine{deps: deps, containers: container.New(deps.Runtime).WithSubnetPool(deps.NetworkPool),
 		sup: supervisor{m: map[string]*supervision{}}, specs: specCache{m: map[string]cachedSpec{}}}
 }
 

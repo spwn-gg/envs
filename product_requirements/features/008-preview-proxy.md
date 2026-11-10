@@ -117,3 +117,7 @@ api.p2xd.localhost      -> 127.0.0.1:41240   p2xd  api
   returned) showed each env's own page, with the original Host and X-Forwarded-Host. A server-sent-events stream
   ticked through the proxy, and an unknown host got the 404 route list. No DNS or hosts-file change was needed.
   `lsof` showed the daemon listening on 127.0.0.1:8642 only.
+- **Decision (2026-11-10, resource review):** the route table is rebuilt after every job and, on the 500 ms ticker,
+  only when the registry's `envs` directory changed (every record write renames a file into it). An idle daemon
+  does one `stat` per tick instead of reading every record. The ticker stays because envs started with
+  `--foreground` write the registry without the daemon. Test: `TestRoutesRebuildOnlyOnChange`.

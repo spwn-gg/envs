@@ -16,6 +16,7 @@ import (
 	"github.com/spwn-gg/envs/internal/config"
 	"github.com/spwn-gg/envs/internal/drivers"
 	"github.com/spwn-gg/envs/internal/hooks"
+	"github.com/spwn-gg/envs/internal/logrotate"
 	"github.com/spwn-gg/envs/internal/osproc"
 	"github.com/spwn-gg/envs/internal/ports"
 	"github.com/spwn-gg/envs/internal/probe"
@@ -196,6 +197,9 @@ func (e *Engine) allocate(ctx context.Context, spec *config.Spec) (*registry.Env
 	}
 	if env == nil {
 		env = e.newEnv(spec, all, now)
+	}
+	if err := checkMaxEnvs(spec, all, env.ID); err != nil {
+		return nil, err
 	}
 	if err := e.assignPorts(ctx, spec, env, all); err != nil {
 		return nil, err
@@ -749,7 +753,17 @@ func (s *Session) Watch(ctx context.Context) {
 	var wg sync.WaitGroup
 	s.mu.Lock()
 	names := append([]string(nil), s.started...)
+	logDir := filepath.Join(stateDirOf(s.env), "logs")
 	s.mu.Unlock()
+	// Service and hook logs are bounded (logrotate); container output is bounded by Docker's local log driver.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		logrotate.Loop(ctx, logrotate.DefaultInterval, logrotate.DefaultMax, func() []string {
+			paths, _ := filepath.Glob(filepath.Join(logDir, "*.log"))
+			return paths
+		})
+	}()
 	for _, name := range names {
 		wg.Add(1)
 		go func() {

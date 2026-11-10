@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -17,8 +18,10 @@ import (
 	"github.com/spwn-gg/envs/internal/doctor"
 	"github.com/spwn-gg/envs/internal/drivers/container"
 	"github.com/spwn-gg/envs/internal/drivers/drivertest"
+	"github.com/spwn-gg/envs/internal/engine"
 	"github.com/spwn-gg/envs/internal/osproc"
 	"github.com/spwn-gg/envs/internal/paths"
+	"github.com/spwn-gg/envs/internal/proxy"
 	"github.com/spwn-gg/envs/internal/registry"
 )
 
@@ -351,5 +354,58 @@ service = "db"
 				}
 			}
 		})
+	}
+}
+
+// TestRoutesRebuildOnlyOnChange checks the route table is rebuilt when the registry changes (including a record
+// written without the daemon, as --foreground does) and not on idle ticks.
+func TestRoutesRebuildOnlyOnChange(t *testing.T) {
+	state := t.TempDir()
+	store := registry.Open(state)
+	eng := engine.New(engine.Deps{Store: store, DataRoot: filepath.Join(state, "data"), Runtime: drivertest.New(),
+		ProxyListen: 8642})
+	d := &daemon{opts: Options{Dirs: paths.Dirs{State: state}, Log: io.Discard}, eng: eng, store: store,
+		prx: proxy.New(proxy.Options{Addr: "127.0.0.1:0"})}
+	ctx := context.Background()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "spwn.toml"), []byte("version = 1\nname = \"r\"\n[ports.web]\n[services.web]\nrun = \"true\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d.refreshRoutes(ctx, false)
+	if n := len(d.prx.Routes()); n != 0 {
+		t.Fatalf("%d routes with an empty registry", n)
+	}
+	env := &registry.Env{ID: registry.NewID(time.Now()), Slug: "rt01", State: registry.StateRunning, Worktree: root,
+		Ports: map[string]int{"web": 41000}}
+	if err := store.Put(ctx, env); err != nil {
+		t.Fatal(err)
+	}
+	d.refreshRoutes(ctx, false)
+	if n := len(d.prx.Routes()); n == 0 {
+		t.Fatal("a record written outside the daemon got no route")
+	}
+	// Once the directory's timestamp is old enough to trust, idle ticks rebuild nothing.
+	old := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(filepath.Join(state, "envs"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	d.refreshRoutes(ctx, false)
+	before := d.rebuilds
+	for range 5 {
+		d.refreshRoutes(ctx, false)
+	}
+	if d.rebuilds != before {
+		t.Errorf("idle ticks rebuilt the routes %d times", d.rebuilds-before)
+	}
+	d.refreshRoutes(ctx, true)
+	if d.rebuilds != before+1 {
+		t.Errorf("a forced refresh (after a job) did not rebuild")
+	}
+	if err := store.Delete(ctx, env.ID); err != nil {
+		t.Fatal(err)
+	}
+	d.refreshRoutes(ctx, false)
+	if n := len(d.prx.Routes()); n != 0 {
+		t.Errorf("%d routes after the record was removed", n)
 	}
 }

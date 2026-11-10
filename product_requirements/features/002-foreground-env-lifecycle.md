@@ -250,3 +250,8 @@ Non-functional targets measured manually on macOS (Apple silicon), 2026-11-08:
   does not outlive it. Long-running processes belong in `[services]`.
 - **Decision (2026-11-08):** the worktree index canonicalises paths (absolute, cleaned, symlinks resolved), so
   `/var/...` and `/private/var/...` on macOS are the same worktree.
+- **Decision (2026-11-10, resource review):** `.spwn/logs/*.log` (services and hooks) and the daemon's `daemon.log`
+  are rotated at 10 MB: copied to `<file>.1` and truncated in place, checked every 30 s by the env's supervision and
+  by the daemon. spwn is not in the write path (services write to files opened in append mode), so a few lines
+  written during the copy can be lost; each log takes at most about 20 MB. `spwn logs --follow` already handles the
+  truncation. Package `internal/logrotate`.

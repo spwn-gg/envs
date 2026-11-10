@@ -23,6 +23,7 @@ import (
 	"github.com/spwn-gg/envs/internal/drivers/container"
 	"github.com/spwn-gg/envs/internal/engine"
 	"github.com/spwn-gg/envs/internal/job"
+	"github.com/spwn-gg/envs/internal/logrotate"
 	"github.com/spwn-gg/envs/internal/osproc"
 	"github.com/spwn-gg/envs/internal/paths"
 	"github.com/spwn-gg/envs/internal/ports"
@@ -63,8 +64,11 @@ type daemon struct {
 	proxyUp     bool
 	prx         *proxy.Server
 
-	routesMu  sync.Mutex
-	conflicts map[string]bool // host conflicts already logged
+	routesMu    sync.Mutex
+	conflicts   map[string]bool // host conflicts already logged
+	routesStamp time.Time       // envs directory modification time at the last rebuild
+	routesBuilt bool
+	rebuilds    int // route table rebuilds, for tests
 
 	stop     chan string // "" for shutdown, a binary path for re-exec
 	stopOnce sync.Once
@@ -98,6 +102,7 @@ func Serve(ctx context.Context, opts Options) error {
 	eng := engine.New(engine.Deps{
 		Store: store, PortRange: ports.Range{Low: opts.User.PortLow, High: opts.User.PortHigh}, Self: self,
 		ProxyListen: opts.User.ProxyListen, DataRoot: opts.Dirs.DataRoot, Runtime: opts.Runtime,
+		NetworkPool: opts.User.NetworkPool,
 	})
 	d := &daemon{opts: opts, eng: eng, store: store, jobs: job.NewTable(), started: time.Now(), self: self,
 		stop: make(chan string, 1)}
@@ -111,6 +116,10 @@ func Serve(ctx context.Context, opts Options) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	d.startProxy(runCtx)
+	// daemon.log is this process's stderr, opened in append mode by the client that started it.
+	go logrotate.Loop(runCtx, logrotate.DefaultInterval, logrotate.DefaultMax, func() []string {
+		return []string{filepath.Join(opts.Dirs.State, "daemon.log")}
+	})
 
 	logf(opts.Log, "daemon %d started (version %s), socket %s", self.PID, opts.Version, opts.Dirs.Socket)
 	if err := eng.AdoptOrphans(runCtx, engine.Caller{Environ: os.Environ()}, opts.Log); err != nil {
@@ -190,7 +199,7 @@ func (d *daemon) startProxy(ctx context.Context) {
 		t := time.NewTicker(500 * time.Millisecond)
 		defer t.Stop()
 		for {
-			d.refreshRoutes(ctx)
+			d.refreshRoutes(ctx, false)
 			select {
 			case <-ctx.Done():
 				return
@@ -200,11 +209,27 @@ func (d *daemon) startProxy(ctx context.Context) {
 	}()
 }
 
-// refreshRoutes rebuilds the proxy's route table from the registry. It runs on a ticker and after every job, so
-// a URL printed by up or fork answers at once. A host conflict is logged once, when it appears.
-func (d *daemon) refreshRoutes(ctx context.Context) {
+// refreshRoutes rebuilds the proxy's route table from the registry: always after a job (force), and on the ticker
+// only when the registry's envs directory changed. Every record write renames a file into that directory, so its
+// modification time moves; that one stat replaces reading every record twice a second. Envs brought up with
+// --foreground write the registry without the daemon, which is why the ticker stays. A host conflict is logged once,
+// when it appears.
+func (d *daemon) refreshRoutes(ctx context.Context, force bool) {
 	d.routesMu.Lock()
 	defer d.routesMu.Unlock()
+	fi, err := os.Stat(filepath.Join(d.opts.Dirs.State, "envs"))
+	var stamp time.Time
+	if err == nil {
+		stamp = fi.ModTime()
+	}
+	// On a filesystem with coarse timestamps, a write in the same tick as the last rebuild keeps the same time, so a
+	// recent stamp is never trusted.
+	recent := time.Since(stamp) < 2*time.Second
+	if !force && !recent && d.routesBuilt && stamp.Equal(d.routesStamp) {
+		return
+	}
+	d.routesStamp, d.routesBuilt = stamp, true
+	d.rebuilds++
 	seen := map[string]bool{}
 	for _, c := range d.prx.SetRoutes(d.eng.Routes(ctx)) {
 		key := c.Host + " " + c.Env
@@ -314,7 +339,7 @@ func (d *daemon) handleStart(w http.ResponseWriter, r *http.Request) {
 	}
 	run := func(ctx context.Context, log func(string)) (any, error) {
 		res, err := fn(ctx, log)
-		d.refreshRoutes(context.WithoutCancel(ctx))
+		d.refreshRoutes(context.WithoutCancel(ctx), true)
 		return res, err
 	}
 	// Jobs outlive the request that started them; only the daemon's own lifetime bounds them.

@@ -107,6 +107,8 @@ func testSpec(root string) *config.Spec {
 		EnvFile:   config.EnvFile{Path: ".spwn/env", Format: "dotenv"},
 		Data:      map[string]*config.Data{},
 		Snapshots: map[string]*config.Snapshot{},
+		Limits:    config.Limits{MaxEnvs: 8},
+		Agent:     config.Agent{MaxForks: 4},
 	}
 }
 

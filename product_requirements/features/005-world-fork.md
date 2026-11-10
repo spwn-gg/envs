@@ -155,7 +155,7 @@ installed (and Linux for the ZFS and btrfs numbers), so this PRD stays In progre
 
 ## Out of scope
 
-- `max_forks` and `max_envs` limits (R21, P1).
+- (`max_forks` and `max_envs` were moved into P0 and are enforced since 2026-11-10; see Open questions / decisions.)
 - `env_fork` over MCP (milestone 5); this PRD supplies the engine verb it calls.
 - `branch` worktree mode and the full `pre_fork`/`post_fork` story for it (R19, P1).
 - Forking container-owned data (done in PRD 006). (`pg-database` `template` forks were dropped on 2026-11-10.)
@@ -214,3 +214,9 @@ pgbench scale 140 (3.1 GB on disk), Redis, 1,000 uploads (98 MB), pgbench load o
 | `up` from the golden snapshot | 1.1 s to running |
 | Parent pause per fork, 4 forks | 225, 229, 235, 236 ms |
 | 4 forks, including each child's start | 23.0 s in total (about 2 s of it is each child's Postgres crash recovery) |
+- **Decision (2026-11-10, user, after the resource review):** `[agent].max_forks` and `[limits].max_envs` are
+  enforced under the registry lock, so concurrent forks cannot both take the last slot. `max_forks` counts live
+  descendants (not stopped, failed or being destroyed) of the parent *and of each ancestor*, so a fork of a fork
+  cannot get around a limit set on the root; `0` disables forks. `max_envs` counts live envs of the project, forks
+  included and golden build envs excluded. A refused verb exits 1 with error code `limit`, names the live envs and
+  says how to free one. Tests: `TestMaxEnvs`, `TestMaxForks`, `TestMaxForksCountsDescendants`.
