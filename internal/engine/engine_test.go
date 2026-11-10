@@ -551,9 +551,6 @@ func TestUnsupportedRefusedBeforeAllocation(t *testing.T) {
 		"compose": {"R4", func(s *config.Spec) {
 			s.Services["pg"] = &config.Service{Name: "pg", Driver: config.DriverCompose}
 		}},
-		"pg-database": {"milestone 5", func(s *config.Spec) {
-			s.Data["appdb"] = &config.Data{Name: "appdb", Kind: config.DataPGDatabase, Service: "pg"}
-		}},
 		"sqlite": {"R18", func(s *config.Spec) {
 			s.Data["cache"] = &config.Data{Name: "cache", Kind: config.DataSQLite}
 		}},

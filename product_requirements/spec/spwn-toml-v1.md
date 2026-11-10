@@ -208,11 +208,10 @@ Every stateful thing is a `[data.*]` entry that says where it comes from and how
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `kind` | `"dir"` \| `"pg-database"` \| `"sqlite"` | required | A data directory owned by a service, one database on a Postgres server, or a single SQLite file. |
-| `service` | string | required for `dir`, `pg-database` | The owning service (`dir`) or the Postgres server (`pg-database`). |
+| `kind` | `"dir"` \| `"sqlite"` | required | A data directory owned by a service, or a single SQLite file. |
+| `service` | string | required for `dir` | The owning service. |
 | `path` | template | `{{ state.dir }}/data/<name>` | Host path (`dir`, `sqlite`). |
 | `mount` | string | none | Container path the dir is mounted at (container and compose drivers). |
-| `database` | template | `"<name>_{{ env.slug }}"` | Database name (`pg-database`). |
 | `source` | string | `"empty"` | Where a fresh env's data comes from: `"empty"` or `"snapshot:<name>"`. |
 | `fork` | strategy | `"auto"` | How a fork copies it; see below. |
 | `quiesce` | `"auto"` \| `"stop"` \| `"checkpoint"` \| `"none"` | `"auto"` | How the parent is made consistent before the copy. |
@@ -224,7 +223,6 @@ Every stateful thing is a `[data.*]` entry that says where it comes from and how
 | --- | --- | --- | --- |
 | `snapshot` | ZFS snapshot + clone, btrfs subvolume snapshot | Atomic across the whole dir, so `checkpoint` is enough | Constant time |
 | `clone` | APFS `clonefile`, btrfs/XFS reflink | Per file, not atomic: the owning service must be stopped | Proportional to file count, sub-second for a typical dev DB |
-| `template` | Postgres `CREATE DATABASE … TEMPLATE` | Needs no open connections to the source DB | Proportional to size unless the server can clone files |
 | `copy` | Recursive copy, or dump and restore | Same as `clone` | Slow; fallback only, with a warning |
 | `empty` | Fresh, then `provision` hooks seed it | n/a | Seed time |
 | `shared` | Child points at the parent's data | None: both see the same rows | Free |
@@ -485,7 +483,7 @@ On `spwn up`, spwn downloads Go modules unless `go.sum` changed, forks `pgdata` 
 
 - [x] **One env per worktree?** The spec assumes it, which keeps `up` idempotent. Do we need several envs per worktree, for example two test matrices?
 - [ ] **Clone pause.** `fork = "clone"` stops the parent's Postgres for the length of the clone. Measure the pause on a 2 GB data dir on APFS before deciding whether team servers should require ZFS or btrfs.
-- [ ] **Postgres `template` speed.** Check which Postgres versions can clone files for `CREATE DATABASE … TEMPLATE` on APFS, btrfs and XFS. If none can, demote `pg-database` forking to a fallback.
+- [x] **Postgres `template` speed.** Moot: `pg-database` entries were dropped on 2026-11-10 (see Decisions).
 - [ ] **devcontainer.json in v1?** Compose interop is in. Reading `devcontainer.json` broadens adoption but doubles the driver surface.
 - [ ] **Secrets and agents.** Is "values never reach the agent" right when e2e tests need sandbox keys? `include_secrets` is the only escape hatch today.
 - [ ] **`env_create` for agents.** Agents can only fork or reset today. Should they also be able to start an unrelated sibling env?
@@ -505,7 +503,7 @@ Recorded while writing `design/001-architecture.md`. Each amends the draft above
 - **Worktree fork modes.** `clone` and `shared` ship in P0; `branch` is P1 (R19). Cloned worktrees are created as siblings of the parent worktree so copy-on-write stays on one filesystem.
 - **Container driver in P0.** `image = ...` services ship in the validation release (user decision, 2026-11-08), so the full example runs as written.
 - **No `sudo`.** spwn never escalates. On ZFS and btrfs, `spwn doctor` prints the one-time `zfs allow` / subvolume ownership setup for the user to run.
-- **Postgres paths.** `kind = "dir"` with a per-env Postgres data directory is the primary fork path. `kind = "pg-database"` (`template` strategy, Postgres 18 `file_copy_method = clone`) is the secondary path and the benchmark's comparison line.
+- **No database-specific entries (2026-11-10, user).** spwn does not assume the user runs Postgres or any other database. Services come from images or a Compose file and are provisioned per worktree; their data is a `kind = "dir"` entry, forked copy-on-write like any directory. `kind = "pg-database"` and the `template` fork strategy are removed.
 - **macOS and containers.** `spwn init` and `spwn doctor` warn when a `dir` entry backs a container on macOS: Docker Desktop bind mounts are slow for databases and named volumes inside the VM cannot be forked. The benchmark world runs Postgres as a `process` service there.
 - **Template syntax.** `{{ }}` confirmed for v1.
 - **Platforms.** macOS (APFS) and Linux (ext4 with copy fallback, XFS, btrfs, ZFS) for v1; Windows only through WSL.

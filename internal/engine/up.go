@@ -65,14 +65,8 @@ func CheckSupported(spec *config.Spec, profile string) error {
 	}
 	for _, name := range sortedKeys(spec.Data) {
 		d := spec.Data[name]
-		switch d.Kind {
-		case config.DataPGDatabase:
-			return fmt.Errorf("data.%s: pg-database entries %w (arrive with milestone 5, R5)", name, ErrUnsupported)
-		case config.DataSQLite:
+		if d.Kind == config.DataSQLite {
 			return fmt.Errorf("data.%s: sqlite entries %w (arrive with R18)", name, ErrUnsupported)
-		}
-		if d.Fork == "template" {
-			return fmt.Errorf("data.%s: fork = \"template\" %w (arrives with milestone 5)", name, ErrUnsupported)
 		}
 	}
 	if (len(spec.Secrets.Refs) > 0 || len(spec.Secrets.Generate) > 0) && spec.Secrets.Provider != "env" {

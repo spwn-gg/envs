@@ -158,7 +158,7 @@ installed (and Linux for the ZFS and btrfs numbers), so this PRD stays In progre
 - `max_forks` and `max_envs` limits (R21, P1).
 - `env_fork` over MCP (milestone 5); this PRD supplies the engine verb it calls.
 - `branch` worktree mode and the full `pre_fork`/`post_fork` story for it (R19, P1).
-- Forking container-owned data (milestone 4) and `pg-database` `template` forks (milestone 4).
+- Forking container-owned data (done in PRD 006). (`pg-database` `template` forks were dropped on 2026-11-10.)
 - Publishing the benchmark (R15, milestone 6).
 
 ## Edge cases and failure modes

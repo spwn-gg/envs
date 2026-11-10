@@ -10,8 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-
-	"github.com/spwn-gg/envs/internal/spwnerr"
 )
 
 // Conn names a Postgres database to reach through psql.
@@ -52,9 +50,4 @@ func CleanCopy(dir string) error {
 		return err
 	}
 	return nil
-}
-
-// Template creates database dst from template src (pg-database entries, milestone 4).
-func Template(ctx context.Context, c Conn, src, dst string) error {
-	return spwnerr.NotImplemented("pg.Template")
 }

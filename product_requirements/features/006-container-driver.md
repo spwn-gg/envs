@@ -167,7 +167,7 @@ its engine was restarted.
 ## Out of scope
 
 - Compose services (R4) and `spwn init` (R13): milestone 5.
-- `pg-database` entries and the PG18 `template` strategy: milestone 5.
+- `pg-database` entries and the PG18 `template` strategy: dropped on 2026-11-10.
 - Container image builds (`build =`): not in the spec.
 - Kubernetes (open research decision in the overview).
 

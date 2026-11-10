@@ -259,8 +259,10 @@ func TestDiagnostics(t *testing.T) {
 		{name: "route not a hostname", src: "version = 1\n[ports.my_port]\n", key: "ports.my_port", msg: `route "my_port" is not a valid hostname label`, line: 2, col: 8},
 		{name: "proxy route on tcp", src: "version = 1\n[ports.pg]\nprotocol = \"tcp\"\nproxy = \"db\"\n", key: "ports.pg.proxy",
 			msg: "only http ports get a proxy route", line: 4, col: 1},
-		{name: "template fork on dir", src: "version = 1\n[services.pg]\nrun = \"x\"\n[data.d]\nkind = \"dir\"\nservice = \"pg\"\nfork = \"template\"\n",
-			key: "data.d.fork", msg: `"template" only applies to pg-database entries`, line: 7, col: 1},
+		{name: "template fork removed", src: "version = 1\n[services.pg]\nrun = \"x\"\n[data.d]\nkind = \"dir\"\nservice = \"pg\"\nfork = \"template\"\n",
+			key: "data.d.fork", msg: `must be one of "auto", "snapshot", "clone", "copy", "empty", "shared"; got "template"`, line: 7, col: 1},
+		{name: "pg-database removed", src: "version = 1\n[services.pg]\nimage = \"postgres:18\"\n[data.d]\nkind = \"pg-database\"\nservice = \"pg\"\n",
+			key: "data.d.kind", msg: `"pg-database" was removed; run the database as an image or Compose service and give its data a kind = "dir" entry`, line: 5, col: 1},
 		{name: "generated secret also in refs", src: "version = 1\n[secrets]\nrefs = { A = \"x\" }\ngenerate = [\"A\"]\n", key: "secrets.generate",
 			msg: `"A" is also in refs`, line: 4, col: 13},
 

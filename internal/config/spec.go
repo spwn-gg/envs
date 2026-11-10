@@ -241,22 +241,20 @@ type DataKind string
 
 // Data kinds.
 const (
-	DataDir        DataKind = "dir"
-	DataPGDatabase DataKind = "pg-database"
-	DataSQLite     DataKind = "sqlite"
+	DataDir    DataKind = "dir"
+	DataSQLite DataKind = "sqlite"
 )
 
 // Data is a [data.<name>] entry.
 type Data struct {
-	Name     string
-	Kind     DataKind
-	Service  string
-	Path     string // template; default "{{ state.dir }}/data/<name>"
-	Mount    string
-	Database string // template; default "<name>_{{ env.slug }}"
+	Name    string
+	Kind    DataKind
+	Service string
+	Path    string // template; default "{{ state.dir }}/data/<name>"
+	Mount   string
 	// Source is "empty" (default) or "snapshot:<name>".
 	Source  string
-	Fork    string // auto (default), snapshot, clone, template, copy, empty, shared
+	Fork    string // auto (default), snapshot, clone, copy, empty, shared
 	Quiesce string // auto (default), pause, stop, checkpoint, none
 	URL     string // template; empty when unset
 }

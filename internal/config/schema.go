@@ -489,33 +489,24 @@ func (d *decoder) decodeData(dt *tbl, s *Spec) []string {
 		}
 		e := &Data{Name: name}
 		if t.require("kind") {
-			e.Kind = DataKind(t.enum("kind", "", string(DataDir), string(DataPGDatabase), string(DataSQLite)))
+			if v, _ := t.declare("kind"); v == "pg-database" {
+				// Dropped on 2026-11-10: spwn assumes no particular database (design §10, decision 18).
+				d.errorf(t.key("kind"), `"pg-database" was removed; run the database as an image or Compose service and give its data a kind = "dir" entry`)
+			} else {
+				e.Kind = DataKind(t.enum("kind", "", string(DataDir), string(DataSQLite)))
+			}
 		}
-		needsService := e.Kind == DataDir || e.Kind == DataPGDatabase
-		if needsService {
+		if e.Kind == DataDir {
 			t.require("service")
 		}
 		e.Service = t.str("service", "")
-		if e.Kind == DataPGDatabase {
-			if t.has("path") {
-				d.errorf(t.key("path"), "does not apply to pg-database entries")
-			}
-			e.Database = t.str("database", name+"_{{ env.slug }}")
-		} else {
-			e.Path = t.str("path", "{{ state.dir }}/data/"+name)
-			if t.has("database") {
-				d.errorf(t.key("database"), "only applies to pg-database entries")
-			}
-		}
+		e.Path = t.str("path", "{{ state.dir }}/data/"+name)
 		e.Mount = t.str("mount", "")
 		e.Source = t.str("source", "empty")
 		if e.Source != "empty" && e.SourceSnapshot() == "" {
 			d.errorf(t.key("source"), `must be "empty" or "snapshot:<name>", got %q`, e.Source)
 		}
-		e.Fork = t.enum("fork", "auto", "auto", "snapshot", "clone", "template", "copy", "empty", "shared")
-		if e.Fork == "template" && e.Kind != "" && e.Kind != DataPGDatabase {
-			d.errorf(t.key("fork"), `"template" only applies to pg-database entries`)
-		}
+		e.Fork = t.enum("fork", "auto", "auto", "snapshot", "clone", "copy", "empty", "shared")
 		e.Quiesce = t.enum("quiesce", "auto", "auto", "pause", "stop", "checkpoint", "none")
 		e.URL = t.str("url", "")
 		t.finish()

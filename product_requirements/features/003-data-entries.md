@@ -4,7 +4,7 @@
 **Priority:** P0
 **Owner:** Mark
 **Last updated:** 2026-11-08 (implemented on macOS; Linux backends unverified)
-**Requirements:** R5 (directory entries; `pg-database` arrives with milestone 4)
+**Requirements:** R5 (directory entries; the `pg-database` kind was dropped on 2026-11-10)
 **Related:** [spec](../spec/spwn-toml-v1.md) "Data, snapshots and forking"; [design §2, §4, §6](../../design/001-architecture.md);
 builds on [002](002-foreground-env-lifecycle.md); needed by [004](004-golden-snapshots-and-reset.md) and
 [005](005-world-fork.md)
@@ -132,7 +132,7 @@ need Linux.
 
 ## Out of scope
 
-- `kind = "pg-database"` and the `template` strategy (milestone 4, with containers), `kind = "sqlite"` (R18, P1).
+- `kind = "sqlite"` (R18, P1). (`kind = "pg-database"` and the `template` strategy were dropped on 2026-11-10.)
 - Mounting data into containers (`mount`, milestone 4).
 - Golden snapshots and reset (004), forks and quiesce (005).
 - `doctor` reconciliation of orphaned data roots (milestone 3).

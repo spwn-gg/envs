@@ -1,15 +1,9 @@
-// Package pg implements the Postgres-specific data operations (R5).
+// Package pg holds what spwn knows about a Postgres data directory found inside a kind = "dir" entry. Nothing in
+// spwn.toml says an entry is Postgres; IsCluster recognises one, so a fork can CHECKPOINT it first and remove the
+// clone's postmaster.pid (PRD 005).
 //
-// Responsibility: CHECKPOINT a running cluster before a per-file clone, and
-// the pg-database template strategy: CREATE DATABASE ... TEMPLATE ...
-// STRATEGY=FILE_COPY on Postgres 18 with file_copy_method = clone, after
-// terminating connections to the source database.
-//
-// Invariants:
-//   - Connection strings are built from the env's ports and the caller's
-//     environment and are used only for the duration of the call.
-//   - The dir-per-env clone is the primary fork path; the template strategy is
-//     the secondary one and the benchmark's comparison line.
+// spwn assumes no particular database (design §10, decision 18): there is no Postgres-specific entry kind, and
+// everything here is an optimization or a fix-up for a directory spwn copies anyway.
 //
 // It must never log a connection string or store one anywhere.
 package pg

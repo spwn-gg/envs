@@ -44,8 +44,8 @@ corner of the file and errors surface late, far from the line that caused them.
   Durations parse with Go duration syntax plus `d` for days (`"7d"`).
 - **FR-4: Type and enum checks.** Wrong types, values outside an enum, and invalid durations are errors naming the
   key and the allowed values.
-- **FR-5: Required keys.** `version` (must equal `1`), hook `run`, data `kind`, data `service` for `dir` and
-  `pg-database`, external `url`, container `image`, and snapshot `inputs`.
+- **FR-5: Required keys.** `version` (must equal `1`), hook `run`, data `kind`, data `service` for `dir`
+  (`pg-database` was dropped on 2026-11-10), external `url`, container `image`, and snapshot `inputs`.
 - **FR-6: Driver inference.** Each service has exactly one of `run`, `image`, `compose`, `url`. None or more than
   one is an error. Driver-specific keys on the wrong driver are errors (e.g. `stop_signal` on an `image` service).
 - **FR-7: Unknown keys are errors**, with a "did you mean" suggestion when a known key is within edit distance 2.

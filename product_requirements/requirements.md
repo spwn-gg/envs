@@ -14,7 +14,7 @@ P0 ships in the 4-week validation release; P1 completes v1.0; P2 is the team ser
 | R2 | Port block per env; named ports exported as env vars; registry | P0 | — |
 | R3 | Process driver with stages, `depends_on` and readiness checks | P0 | Container driver split out to P1 |
 | R4 | Compose override driver via compose-go: per-env project, port remap, volume swap | P0 | — |
-| R5 | Data entries for directories and Postgres; Postgres forks use Postgres 18 `file_copy_method = clone` | P0 | Reuse PG18 instead of custom template code |
+| R5 | Data entries for directories: a service's data, forked copy-on-write with the rest of the env | P0 | Database-agnostic. The Postgres-specific `pg-database` entry was dropped on 2026-11-10 (user decision): spwn assumes no particular database; services come from images or a Compose file and are provisioned per worktree |
 | R6 | **Atomic world fork:** all data entries plus the worktree in one operation. On ZFS or btrfs it runs without stopping services; on APFS all services pause together briefly | P0 | New; the wedge |
 | R7 | Golden snapshots keyed by input hash; reset to base | P0 | — |
 | R8 | Hooks: `create`, `provision`, `ready`, `teardown`, with `inputs` skipping | P0 | — |
@@ -66,7 +66,7 @@ The dashed parts ship after v1. Everything inside the binary runs on 127.0.0.1 w
 
 Build the world fork and reuse everything else. The competitive analysis says DB forking, ports, Compose isolation and MCP are already solved; spwn's engineering time should go into forking several services and files together, consistently, while they run.
 
-1. **Reuse the database fork.** Use Postgres 18 `file_copy_method = clone` for Postgres entries, and offer Layerbase and PGX as optional data drivers. Don't write a branching engine.
+1. **Fork data, not databases.** spwn forks the directories services keep their data in, whatever the service is, so it needs no database-specific engine. (Revised 2026-11-10: the earlier plan to fork Postgres databases with Postgres 18 `file_copy_method = clone` was dropped, because spwn assumes no particular database.)
 2. **One data root per env.** Put every data entry and the worktree for an env under a single ZFS dataset or btrfs subvolume, so one atomic snapshot captures the whole world mid-run. On APFS, pause all services together, clone, then resume, and publish how long the pause takes.
 3. **Stay host-side and VM-free.** Agents run on the host and services run as processes or Compose containers. Make spwn itself runnable inside a Coder workspace, a devcontainer or a Docker Sandbox, so platforms become places spwn runs, not rivals.
 4. **Make fork semantics env-scoped.** `env_fork` returns a complete new world: env id, worktree path, ports and URL. AGENT.md tells the agent when to fork or reset, and opt-in telemetry measures whether agents do it unprompted.

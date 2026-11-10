@@ -190,10 +190,6 @@ Per strategy:
   `postmaster.pid` is removed before it starts. `stop` (graceful stop, clone, start) remains an explicit option
   for engines that are not crash-safe. The pause is measured and returned as `pause_ms`; the benchmark publishes
   it (NFR: "on APFS, measure and publish the pause").
-- **`template`** (`kind = "pg-database"`): `CREATE DATABASE child TEMPLATE parent STRATEGY = FILE_COPY` on a
-  Postgres 18 server with `file_copy_method = clone`. Postgres requires no connections to the template, so the
-  parent's app services are paused for the statement. This is the secondary path and the benchmark's comparison
-  line against PGX and worktree-pg.
 - **`empty`**, **`shared`** as the spec describes.
 
 The worktree forks per `[fork].worktree`:
@@ -270,8 +266,9 @@ the current hash; when inputs changed it rebuilds first (`stale = "rebuild"`) or
 warning. `keep` old versions are retained. **Reset** stops the owning services, destroys the env's data, clones the
 base snapshot (or `--to <id>`) again, restarts and runs `post_reset` hooks; ports, id and worktree are kept.
 
-`data/pg` holds the Postgres specifics: `CHECKPOINT` over the entry's `url`, connection termination for the
-`template` strategy, `postmaster.pid` cleanup, and the PG18 `file_copy_method` check that `doctor` reports.
+`data/pg` recognises a Postgres data directory inside a `dir` entry (it never needs to be told), so a fork can
+`CHECKPOINT` first and remove `postmaster.pid` from the clone. There is no database-specific entry kind (§10,
+decision 18).
 
 ## 7. Agent surface
 
@@ -371,7 +368,7 @@ the `docker` CLI rather than an SDK (§5).
 | R2 port blocks, env vars, registry | `ports`, `registry`, `agentctx` |
 | R3 process driver, stages, `depends_on`, readiness | `drivers/process`, `osproc`, `probe`, `engine` |
 | R4 Compose override driver | `compose`, `drivers/compose` |
-| R5 data entries: directories and Postgres | `data`, `data/fs`, `data/pg` |
+| R5 data entries: directories | `data`, `data/fs`, `data/pg` |
 | R6 atomic world fork | `engine` (fork), `data`, `worktree`, `osproc` |
 | R7 golden snapshots, reset | `data` |
 | R8 hooks with `inputs` skipping | `hooks` |
@@ -401,8 +398,7 @@ Recorded here and in the spec's "Decisions" section.
 5. **One env per worktree, with shared-worktree children** under `.spwn/forks/<slug>/`.
 6. **Worktree fork modes:** `clone` and `shared` in P0, `branch` in P1. Clones are siblings of the parent.
 7. **No `sudo`, ever.** `doctor` prints the one-time ZFS/btrfs setup.
-8. **Postgres per env (`kind = "dir"`) is primary; `pg-database` + PG18 clone is secondary** and the comparison
-   line in the benchmark.
+8. **Postgres per env (`kind = "dir"`)** is the only Postgres path; the `pg-database` entry was dropped (decision 18).
 9. **Containers by default for stateful services** (§0, 2026-11-08). This reverses an earlier decision that
    steered macOS users to a host-process Postgres for speed. Data entries of container services are bind mounts of
    the env's data root, so they stay on the host filesystem and fork by clone; the cost of Docker Desktop's file
@@ -422,6 +418,10 @@ Recorded here and in the spec's "Decisions" section.
     client's binary, so it keeps its pid. On start, a daemon therefore adopts every env it owns on record but does
     not supervise in memory, as well as envs whose owner is dead. `up` of an env it already supervises returns the
     running env unchanged. `spwn doctor` checks in the CLI with no daemon; `doctor --fix` runs as a daemon job.
+18. **No database-specific entries** (2026-11-10, user): spwn assumes nothing about the user's infrastructure, not
+    even that they run Postgres. The config lists images or a Compose file, and spwn provisions those services for
+    each worktree; their data is forked as directories. `kind = "pg-database"`, the `template` fork strategy and
+    PRD 012 are dropped.
 
 ## 11. Build order (P0)
 
@@ -430,10 +430,10 @@ Seven milestones. Milestones 1 and 2 are done on macOS; the order after them cha
 | # | Milestone | Packages | Requirements |
 | --- | --- | --- | --- |
 | 1 | **Foundation** (done). Parse and validate, allocate ports, run processes and hooks, `up`/`down`/`status`/`logs`. With no daemon yet, `up` runs attached and supervises its services. Feature PRDs [001](../product_requirements/features/001-spwn-toml-parser.md), [002](../product_requirements/features/002-foreground-env-lifecycle.md) | `paths`, `config`, `template`, `registry`, `ports`, `osproc`, `drivers/process`, `probe`, `hooks`, `engine`, `cli` | R1, R2, R3, R8 |
-| 2 | **Fork and data** (done; only the ZFS contract test awaits a Linux machine with ZFS). `dir` entries, copy-on-write backends, golden snapshots, save, reset, world fork. Feature PRDs [003](../product_requirements/features/003-data-entries.md), [004](../product_requirements/features/004-golden-snapshots-and-reset.md), [005](../product_requirements/features/005-world-fork.md) | `data`, `data/fs`, `data/pg`, `worktree`, `engine` | R5 (dir), R6, R7 |
+| 2 | **Fork and data** (done; only the ZFS contract test awaits a Linux machine with ZFS). `dir` entries, copy-on-write backends, golden snapshots, save, reset, world fork. Feature PRDs [003](../product_requirements/features/003-data-entries.md), [004](../product_requirements/features/004-golden-snapshots-and-reset.md), [005](../product_requirements/features/005-world-fork.md) | `data`, `data/fs`, `data/pg`, `worktree`, `engine` | R5, R6, R7 |
 | 3 | **Container driver** (done). `image` services, data entries as bind mounts, fork pause through `docker pause`, readiness, checkpoints and `in` hooks inside containers; the bench world and the Postgres test move to images; the containerized test runner. Feature PRD [006](../product_requirements/features/006-container-driver.md) | `drivers/container`, `drivers` (`Runtime`), `engine`, `data/pg`, `testdata/ci` | R16 |
 | 4 | **Daemon** (done). Socket API, jobs, supervisor with adoption, proxy; `up` detaches, `--foreground` keeps today's behaviour; `doctor`. (The idle/TTL reaper is R21, P1.) Feature PRDs [007](../product_requirements/features/007-daemon.md), [008](../product_requirements/features/008-preview-proxy.md), [009](../product_requirements/features/009-doctor.md) | `api`, `job`, `daemon`, `proxy`, `client`, `doctor` | R14, NFR reliability |
-| 5 | **Compose and adoption.** Compose override driver, `spwn init`, `pg-database` entries. Feature PRDs [010](../product_requirements/features/010-compose-driver.md), [011](../product_requirements/features/011-spwn-init.md), [012](../product_requirements/features/012-pg-database.md) (Draft) | `compose`, `drivers/compose`, `scaffold`, `data/pg` | R4, R13, R5 (pg-database) |
+| 5 | **Compose and adoption.** Compose override driver, `spwn init`. Feature PRDs [010](../product_requirements/features/010-compose-driver.md), [011](../product_requirements/features/011-spwn-init.md) (Draft) | `compose`, `drivers/compose`, `scaffold` | R4, R13 |
 | 6 | **Agent surface.** MCP server, context files, `env_fork` over jobs | `mcp`, `agentctx`, `logtail` | R9, R10 |
 | 7 | **Distribution and proof.** Claude Code install, Herdr contract, telemetry, ZFS/btrfs on a Linux box, benchmark publish | `install`, `telemetry` | R11, R12, R15 |
 

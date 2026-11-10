@@ -1,6 +1,10 @@
 # 012: Postgres database entries (`kind = "pg-database"`)
 
-**Status:** Draft
+**Status:** Deferred (dropped by the user on 2026-11-10; kept for the record)
+
+> **Dropped.** spwn must not assume anything about the user's infrastructure, Postgres included. The config lists
+> images or a Compose file and spwn provisions those services for each worktree; their data is forked as `dir`
+> entries. Nothing below will be built. See design §10 decision 18.
 **Priority:** P0
 **Owner:** Mark
 **Last updated:** 2026-11-10
