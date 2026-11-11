@@ -1,6 +1,6 @@
 # 013: Env lock: one active env at a time
 
-**Status:** In progress
+**Status:** Done
 **Priority:** P1
 **Owner:** Mark
 **Last updated:** 2026-11-11
@@ -191,7 +191,7 @@ parked   api-main    since 14:02
 
 - [x] With `active = 1`, `spwn up` on a second worktree leaves the second env parked and the first running; its id,
       port block and URL exist. (`engine` test with fakes)
-- [ ] `spwn lock` on the parked env parks the first and resumes the second; a parked env has no live process group
+- [x] `spwn lock` on the parked env parks the first and resumes the second; a parked env has no live process group
       and no running container (`doctor` finds nothing). (integration, `integration_docker` for containers)
 - [x] An `env_lock` from an MCP server on the waiting env blocks until the holder calls `env_unlock`, then returns
       ports and URLs; `env_status` on the former holder reports `parked`.
