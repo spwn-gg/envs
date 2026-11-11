@@ -1,9 +1,9 @@
 # 010: Compose driver
 
-**Status:** Draft
+**Status:** In progress
 **Priority:** P0
 **Owner:** Mark
-**Last updated:** 2026-11-08
+**Last updated:** 2026-11-11
 **Requirements:** R4 (Compose override driver via compose-go: per-env project, port remap, volume swap); NFR "never
 edit a user's Compose files"
 **Related:** [spec](../spec/spwn-toml-v1.md) "Driver-specific keys", "Compose interop, `[compose]`"; [design §5,
@@ -171,6 +171,8 @@ spwn: start    api ready in 0.9s
 
 ## Open questions / decisions
 
+- **Decision (2026-11-11, user):** the user asked for the Compose driver to be built while this PRD was still
+  `Draft`; that request is its sign-off. Status moves to In progress with the PRD as written.
 - **Decision (proposed):** unmapped published ports are dropped (`!reset`) with a one-line notice rather than
   refused, so an existing Compose file works on day one; `spwn init` (PRD 011) names every published port so the
   notice is rare.
