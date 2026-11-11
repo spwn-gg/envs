@@ -102,10 +102,10 @@ func TestMinimalDefaults(t *testing.T) {
 	check("Secrets", s.Secrets, Secrets{Provider: "env", File: ".env.secrets", Refs: map[string]string{}, Required: true})
 	check("EnvFile", s.EnvFile, EnvFile{Path: ".spwn/env", Format: "dotenv", Vars: map[string]string{}})
 	check("Agent", s.Agent, Agent{
-		Tools:    []string{"env_status", "env_logs", "env_exec", "env_reset", "env_snapshot", "env_fork"},
+		Tools:    []string{"env_status", "env_logs", "env_exec", "env_reset", "env_snapshot", "env_fork", "env_lock", "env_unlock"},
 		MaxForks: 4, ExecServices: []string{"web"}, LogsTail: 200, ContextFile: ".spwn/AGENT.md",
 	})
-	check("Limits", s.Limits, Limits{MaxEnvs: 8, Idle: 4 * time.Hour, TTL: 7 * 24 * time.Hour})
+	check("Limits", s.Limits, Limits{MaxEnvs: 8, Active: 0, LockIdle: 30 * time.Minute, Idle: 4 * time.Hour, TTL: 7 * 24 * time.Hour})
 	check("Profiles", s.Profiles, map[string]Profile{})
 	check("Integrations", s.Integrations, Integrations{})
 	check("Remote", s.Remote, Remote{})
@@ -151,7 +151,7 @@ func TestFullExampleResolved(t *testing.T) {
 	check("secrets provider", s.Secrets.Provider, "1password")
 	check("secrets generate", s.Secrets.Generate, []string{"SESSION_SECRET"})
 	check("exec services", s.Agent.ExecServices, []string{"api", "postgres", "redis", "worker"})
-	check("limits", s.Limits, Limits{MaxEnvs: 6, Idle: 2 * time.Hour, TTL: 7 * 24 * time.Hour})
+	check("limits", s.Limits, Limits{MaxEnvs: 6, Active: 1, LockIdle: 20 * time.Minute, Idle: 2 * time.Hour, TTL: 7 * 24 * time.Hour})
 	check("profile light", s.Profiles["light"].Raw, map[string]any{"services": map[string]any{"worker": false}})
 	check("integrations", s.Integrations, Integrations{ClaudeCode: true, Herdr: true})
 }
@@ -175,6 +175,10 @@ func TestDiagnostics(t *testing.T) {
 			msg: `must be one of "infra", "app"; got "infr" (did you mean "infra"?)`, line: 4, col: 1},
 		{name: "duration", src: "version = 1\n[[hooks.create]]\nrun = \"x\"\ntimeout = \"10 minutes\"\n", key: "hooks.create[0].timeout",
 			msg: `must be a duration such as "10s", "5m" or "7d"; got "10 minutes"`, line: 4, col: 1},
+		{name: "active negative", src: "version = 1\n[limits]\nactive = -1\n", key: "limits.active", msg: "must be between 0 and 10000, got -1", line: 3, col: 1},
+		{name: "active type", src: "version = 1\n[limits]\nactive = \"one\"\n", key: "limits.active", msg: "must be an integer, got a string", line: 3, col: 1},
+		{name: "lock_idle", src: "version = 1\n[limits]\nlock_idle = \"soon\"\n", key: "limits.lock_idle", msg: "must be a duration", line: 3, col: 1},
+		{name: "lock_idle zero", src: "version = 1\n[limits]\nlock_idle = \"0s\"\n", key: "limits.lock_idle", msg: "must be greater than zero", line: 3, col: 1},
 		{name: "duration days", src: "version = 1\n[limits]\nttl = \"1d12x\"\n", key: "limits.ttl", msg: "must be a duration", line: 3, col: 1},
 		{name: "stop signal", src: "version = 1\n[services.api]\nrun = \"x\"\nstop_signal = \"SIGBOGUS\"\n", key: "services.api.stop_signal",
 			msg: `"SIGBOGUS" is not a supported signal`, line: 4},

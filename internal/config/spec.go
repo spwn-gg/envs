@@ -318,11 +318,15 @@ type Agent struct {
 
 // Limits is the [limits] table.
 type Limits struct {
-	MaxEnvs int           // default 8
-	Idle    time.Duration // default 4h
-	TTL     time.Duration // default 7d
-	CPUs    float64
-	Memory  string
+	MaxEnvs int // default 8
+	// Active caps how many envs of the repo run at once (PRD 013 FR-1); 0, the default, means no cap and no lock.
+	Active int
+	// LockIdle is how long a lock holder may be silent before its lock is released (PRD 013 FR-6); default 30m.
+	LockIdle time.Duration
+	Idle     time.Duration // default 4h
+	TTL      time.Duration // default 7d
+	CPUs     float64
+	Memory   string
 }
 
 // Profile is a [profiles.<name>] table: a partial spwn.toml, kept raw until layering ships (R22).
