@@ -1,6 +1,6 @@
 # 013: Env lock: one active env at a time
 
-**Status:** Approved
+**Status:** In progress
 **Priority:** P1
 **Owner:** Mark
 **Last updated:** 2026-11-11
