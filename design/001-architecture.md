@@ -464,6 +464,18 @@ Recorded here and in the spec's "Decisions" section.
     draft is validated with `config.LoadBytes`, the same parser as `spwn check`, before it is written; an invalid
     draft is reported as a bug and nothing is written. Discovery looks in the worktree root only.
 
+23. **A Compose service is a container service with a different starter** (2026-11-11, PRD 010). `drivers/compose`
+    runs `docker compose -p <project> --project-directory <worktree> -f <files…> -f .spwn/compose.override.yml up -d
+    --no-deps <svc>` and then hands the container it finds (by Compose's own labels) to `drivers/container` for
+    everything else: stop (which removes it), pause, unpause, exec, wait, logs, state. The engine therefore keeps one
+    code path for readiness, `in` hooks, checkpoints, fork pause, supervision and doctor, keyed on the recorded
+    container id; only `driverFor` and `buildService` know the difference. The override is a pure function in
+    `internal/compose` (`Load`, `Validate`, `Override`), golden-tested without Docker and checked by loading fixture
+    plus override through compose-go, so what spwn writes is what `docker compose` would merge. Because Compose also
+    creates networks and volumes, the `spwn.env` label goes on those through the override, `RemoveEnv` sweeps all
+    three kinds by label, and doctor gains a `volume` finding. Secret values reach the compose CLI only through its
+    process environment: the override lists such variables by name, which Compose resolves from that environment.
+
 ## 11. Build order (P0)
 
 Seven milestones. Milestones 1 and 2 are done on macOS; the order after them changed on 2026-11-08 (§10, 16).
@@ -474,7 +486,7 @@ Seven milestones. Milestones 1 and 2 are done on macOS; the order after them cha
 | 2 | **Fork and data** (done; only the ZFS contract test awaits a Linux machine with ZFS). `dir` entries, copy-on-write backends, golden snapshots, save, reset, world fork. Feature PRDs [003](../product_requirements/features/003-data-entries.md), [004](../product_requirements/features/004-golden-snapshots-and-reset.md), [005](../product_requirements/features/005-world-fork.md) | `data`, `data/fs`, `data/pg`, `worktree`, `engine` | R5, R6, R7 |
 | 3 | **Container driver** (done). `image` services, data entries as bind mounts, fork pause through `docker pause`, readiness, checkpoints and `in` hooks inside containers; the bench world and the Postgres test move to images; the containerized test runner. Feature PRD [006](../product_requirements/features/006-container-driver.md) | `drivers/container`, `drivers` (`Runtime`), `engine`, `data/pg`, `testdata/ci` | R16 |
 | 4 | **Daemon** (done). Socket API, jobs, supervisor with adoption, proxy; `up` detaches, `--foreground` keeps today's behaviour; `doctor`. (The idle/TTL reaper is R21, P1.) Feature PRDs [007](../product_requirements/features/007-daemon.md), [008](../product_requirements/features/008-preview-proxy.md), [009](../product_requirements/features/009-doctor.md) | `api`, `job`, `daemon`, `proxy`, `client`, `doctor` | R14, NFR reliability |
-| 5 | **Compose and adoption.** Compose override driver, `spwn init` (drafting done; its integration run waits for the driver). Feature PRDs [010](../product_requirements/features/010-compose-driver.md) (Draft), [011](../product_requirements/features/011-spwn-init.md) (In progress) | `compose`, `drivers/compose`, `scaffold` | R4, R13 |
+| 5 | **Compose and adoption.** Compose override driver (built; its integration_docker run is pending), `spwn init` (drafting done; its integration run waits for the same Docker run). Feature PRDs [010](../product_requirements/features/010-compose-driver.md) (In progress), [011](../product_requirements/features/011-spwn-init.md) (In progress) | `compose`, `drivers/compose`, `scaffold` | R4, R13 |
 | 6 | **Agent surface.** MCP server, context files, `env_fork` over jobs | `mcp`, `agentctx`, `logtail` | R9, R10 |
 | 7 | **Distribution and proof.** Claude Code install, Herdr contract, telemetry, ZFS/btrfs on a Linux box, benchmark publish | `install`, `telemetry` | R11, R12, R15 |
 
