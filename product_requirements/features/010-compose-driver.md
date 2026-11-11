@@ -161,7 +161,8 @@ on Docker Desktop (engine 29.9.2, Compose 5.6.1) with the user's approval; the c
       hook: the kept case passed, and the lost case removed the containers and network and left nothing labelled,
       but no volume existed yet at that point, since Compose creates the api's volume only when the api starts, so
       the volume removal was not exercised. The test now crashes at the ready hook, after every service is up, and
-      asserts a labelled volume exists before the fix; that version has not been run yet. `doctor.TestChecks`
+      asserts a labelled volume exists before the fix; the user chose on 2026-11-11 not to run that version, so the
+      criterion stays unticked. `doctor.TestChecks`
       covers the volume finding against the fake, and `TestDockerComposeWorldForks` the volume sweep on `down`.)
 - [x] The Compose files and `.env` are byte-identical after up, fork, reset and down. (`engine.TestComposeFilesReadOnly`)
 - [x] A secret declared for a Compose service reaches the container's environment and appears nowhere under
@@ -235,3 +236,7 @@ on Docker Desktop (engine 29.9.2, Compose 5.6.1) with the user's approval; the c
   expected in P0; if they are, the Compose services could join the env network through the override.
 - **Open:** should named volumes that are *not* backed by a `[data.*]` entry be forked by copying them (slow,
   through a helper container), or stay per-env and start empty in a child, as implemented?
+- **Decision (2026-11-11, user):** the rerun of the kill -9 crash test at the ready hook is skipped for now. The
+  record-kept case and the container and network sweep of the record-lost case passed against Docker; only the
+  live volume removal is unverified outside the fake. PRD 010 stays In progress until someone runs
+  `go test -tags integration_docker -run TestDockerKill9ComposeUpThenDoctorFix ./cmd/spwn/`.
