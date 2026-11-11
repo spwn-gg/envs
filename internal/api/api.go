@@ -43,6 +43,8 @@ const (
 	CodeNotFound       = "not_found"
 	CodeInternal       = "internal"
 	CodeLimit          = "limit" // [limits].max_envs or [agent].max_forks
+	// CodeExists: the file the verb would create is already there, as for `spwn init` over a spwn.toml (PRD 011 FR-2).
+	CodeExists = "exists"
 	// CodeLockLost: the env's lock was taken from it, or it is parked; the message names the holder (PRD 013 FR-6).
 	CodeLockLost = "lock_lost"
 	// CodeLockTimeout: a wait for the env lock timed out; the env stays queued (PRD 013 FR-4).

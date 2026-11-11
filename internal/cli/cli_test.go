@@ -62,7 +62,8 @@ func TestHelpListsAllVerbs(t *testing.T) {
 // implemented lists verbs that have behavior and are tested in their own files.
 var implemented = map[string]bool{"check": true, "up": true, "down": true, "status": true, "list": true, "logs": true,
 	"fork": true, "snapshot": true, "reset": true, "doctor": true, "daemon": true, "proxy": true,
-	"job list": true, "job attach": true, "job cancel": true, "lock": true, "unlock": true, "mcp": true, "install": true}
+	"job list": true, "job attach": true, "job cancel": true, "lock": true, "unlock": true, "mcp": true, "install": true,
+	"init": true}
 
 func TestVerbsReturnNotImplemented(t *testing.T) {
 	for _, v := range verbs {
@@ -90,8 +91,8 @@ func TestJSONFlag(t *testing.T) {
 		args []string
 		verb string
 	}{
-		{"global", []string{"--json", "init"}, "init"},
-		{"after verb", []string{"init", "--json"}, "init"},
+		{"global", []string{"--json", "worktree", "remove"}, "worktree remove"},
+		{"after verb", []string{"worktree", "remove", "--json"}, "worktree remove"},
 		{"after subcommand", []string{"worktree", "create", "--json"}, "worktree create"},
 	}
 	for _, tc := range cases {

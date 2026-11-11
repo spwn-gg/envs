@@ -57,7 +57,8 @@ unresolved: if work depends on one, ask instead of picking an answer.
 - **Dependencies:** prefer the standard library; add a third-party dependency only when it clearly earns its place,
   and mention it when you do. The design allows exactly these: `github.com/pelletier/go-toml/v2` (TOML with key
   positions), `github.com/compose-spec/compose-go/v2` (R4: read Compose files exactly as Docker does),
-  `github.com/modelcontextprotocol/go-sdk` (MCP), `golang.org/x/sys` (clonefile, FICLONE, flock, setpgid).
+  `github.com/modelcontextprotocol/go-sdk` (MCP), `golang.org/x/sys` (clonefile, FICLONE, flock, setpgid),
+  `go.yaml.in/yaml/v4` (compose-go's YAML parser, for what its model drops: service order and raw values).
   Containers go through the `docker` CLI, not an SDK. Anything else needs a note in `design/001-architecture.md`.
 
 ## Repository layout

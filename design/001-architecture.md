@@ -365,6 +365,7 @@ All application code is under `internal/`; `pkg/` stays empty until something mu
 | --- | --- |
 | `github.com/pelletier/go-toml/v2` | TOML decoding; its `unstable` parser exposes key positions for file:line diagnostics (R1). |
 | `github.com/compose-spec/compose-go/v2` | Reads Compose files exactly as Docker does (R4, mandated). |
+| `go.yaml.in/yaml/v4` | compose-go's own YAML parser; `scaffold` uses it to read service order and uninterpolated `environment` values, which compose-go's model does not keep (R13). |
 | `github.com/modelcontextprotocol/go-sdk` | The official MCP Go SDK; stdio transport (R9). |
 | `golang.org/x/sys/unix` | `clonefile`, `FICLONE`, `flock`, `Setpgid`, process start time. |
 
@@ -454,6 +455,15 @@ Recorded here and in the spec's "Decisions" section.
     and the worktree hooks only once `spwn worktree create` exists (R11), because `WorktreeCreate` replaces Claude
     Code's own worktree creation.
 
+22. **`spwn init` reads the Compose files twice: once through compose-go, once as YAML** (2026-11-11, PRD 011).
+    compose-go's project model is what `docker compose` sees (interpolation, `extends`, overrides) and is the only
+    source for images, ports and volumes, but it stores services in a map and resolves `${…}` before anything can
+    tell a literal credential from an interpolated one. `scaffold` therefore also walks each file with
+    `go.yaml.in/yaml/v4` for the order of `services:` and the raw `environment` values. `POSTGRES_PASSWORD` is copied
+    into `url` only when the file states it literally; env_file, `.env` and the environment are never copied. The
+    draft is validated with `config.LoadBytes`, the same parser as `spwn check`, before it is written; an invalid
+    draft is reported as a bug and nothing is written. Discovery looks in the worktree root only.
+
 ## 11. Build order (P0)
 
 Seven milestones. Milestones 1 and 2 are done on macOS; the order after them changed on 2026-11-08 (§10, 16).
@@ -464,7 +474,7 @@ Seven milestones. Milestones 1 and 2 are done on macOS; the order after them cha
 | 2 | **Fork and data** (done; only the ZFS contract test awaits a Linux machine with ZFS). `dir` entries, copy-on-write backends, golden snapshots, save, reset, world fork. Feature PRDs [003](../product_requirements/features/003-data-entries.md), [004](../product_requirements/features/004-golden-snapshots-and-reset.md), [005](../product_requirements/features/005-world-fork.md) | `data`, `data/fs`, `data/pg`, `worktree`, `engine` | R5, R6, R7 |
 | 3 | **Container driver** (done). `image` services, data entries as bind mounts, fork pause through `docker pause`, readiness, checkpoints and `in` hooks inside containers; the bench world and the Postgres test move to images; the containerized test runner. Feature PRD [006](../product_requirements/features/006-container-driver.md) | `drivers/container`, `drivers` (`Runtime`), `engine`, `data/pg`, `testdata/ci` | R16 |
 | 4 | **Daemon** (done). Socket API, jobs, supervisor with adoption, proxy; `up` detaches, `--foreground` keeps today's behaviour; `doctor`. (The idle/TTL reaper is R21, P1.) Feature PRDs [007](../product_requirements/features/007-daemon.md), [008](../product_requirements/features/008-preview-proxy.md), [009](../product_requirements/features/009-doctor.md) | `api`, `job`, `daemon`, `proxy`, `client`, `doctor` | R14, NFR reliability |
-| 5 | **Compose and adoption.** Compose override driver, `spwn init`. Feature PRDs [010](../product_requirements/features/010-compose-driver.md), [011](../product_requirements/features/011-spwn-init.md) (Draft) | `compose`, `drivers/compose`, `scaffold` | R4, R13 |
+| 5 | **Compose and adoption.** Compose override driver, `spwn init` (drafting done; its integration run waits for the driver). Feature PRDs [010](../product_requirements/features/010-compose-driver.md) (Draft), [011](../product_requirements/features/011-spwn-init.md) (In progress) | `compose`, `drivers/compose`, `scaffold` | R4, R13 |
 | 6 | **Agent surface.** MCP server, context files, `env_fork` over jobs | `mcp`, `agentctx`, `logtail` | R9, R10 |
 | 7 | **Distribution and proof.** Claude Code install, Herdr contract, telemetry, ZFS/btrfs on a Linux box, benchmark publish | `install`, `telemetry` | R11, R12, R15 |
 

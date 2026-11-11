@@ -61,14 +61,9 @@ type LoadOptions struct {
 // Find locates spwn.toml for dir: at the git root of the worktree that contains dir, or in dir itself when dir is
 // not inside a git repository. It returns an error wrapping ErrNotFound when the file does not exist.
 func Find(ctx context.Context, dir string) (string, error) {
-	root := dir
-	out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--show-toplevel").Output()
-	if err == nil {
-		if top := strings.TrimSpace(string(out)); top != "" {
-			root = top
-		}
-	} else if ctx.Err() != nil {
-		return "", ctx.Err()
+	root, err := WorktreeRoot(ctx, dir)
+	if err != nil {
+		return "", err
 	}
 	path := filepath.Join(root, FileName)
 	if _, err := os.Stat(path); err != nil {
@@ -78,6 +73,20 @@ func Find(ctx context.Context, dir string) (string, error) {
 		return "", fmt.Errorf("finding %s: %w", FileName, err)
 	}
 	return path, nil
+}
+
+// WorktreeRoot returns the directory spwn.toml belongs in for dir: the top level of the git worktree containing
+// dir, or dir itself when it is not inside a git repository.
+func WorktreeRoot(ctx context.Context, dir string) (string, error) {
+	out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--show-toplevel").Output()
+	if err == nil {
+		if top := strings.TrimSpace(string(out)); top != "" {
+			return top, nil
+		}
+	} else if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	return dir, nil
 }
 
 // Load reads the spwn.toml at path, validates it and returns the spec with every default applied, together with
@@ -214,4 +223,23 @@ func FormatDiagnostic(d Diagnostic) string {
 		return fmt.Sprintf("%s:%d:%d: %s: %s", d.Position.File, d.Position.Line, d.Position.Column, d.Severity, d.Message)
 	}
 	return fmt.Sprintf("%s:%d:%d: %s: %s: %s", d.Position.File, d.Position.Line, d.Position.Column, d.Severity, d.Key, d.Message)
+}
+
+// LoadBytes parses and validates a spwn.toml document held in memory, as Load does for a file. path is the name
+// diagnostics report and whose directory is the worktree root for defaults such as name. No layers are read from
+// disk. It is what `spwn init` uses to prove a draft passes `spwn check` before writing it.
+func LoadBytes(path string, data []byte) (*Spec, []Diagnostic, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("resolving %s: %w", path, err)
+	}
+	spec, diags := parse(path, filepath.Dir(abs), data)
+	if spec != nil {
+		spec.File = path
+	}
+	sortDiagnostics(diags)
+	if HasErrors(diags) {
+		return nil, diags, nil
+	}
+	return spec, diags, nil
 }

@@ -1,0 +1,86 @@
+# spwn.toml drafted by spwn init from compose.yaml and compose.override.yaml.
+# Lines marked "spwn init:" are guesses; check them. `spwn check` validates the file, `spwn up` brings the
+# env up. The Compose file stays the source of truth for images and settings; spwn only adds per-env ports,
+# readiness and forkable data on top of it.
+
+version = 1
+name = "extends"
+
+[compose]
+files = ["compose.yaml", "compose.override.yaml"]
+
+[ports.pg]
+protocol = "tcp"  # spwn init: 5432 published by db; the well-known Postgres port
+
+[ports.api]  # spwn init: 8000 published by api; http, so the env gets a preview URL
+
+[ports.analytics-db-pg]
+protocol = "tcp"  # spwn init: 5432 published by analytics-db; the well-known Postgres port
+
+[ports.smtp]
+protocol = "tcp"  # spwn init: 1025 published by mail; the well-known SMTP port
+
+[ports.mail-8025]  # spwn init: 8025 published by mail; http, so the env gets a preview URL
+
+[services.db]
+compose = "db"
+stage = "infra"  # spwn init: known image postgres:17
+ports = { 5432 = "pg" }
+data = "dbdata"
+ready = { cmd = "pg_isready -h 127.0.0.1" }  # spwn init: runs inside the container
+
+[services.api]
+compose = "api"
+stage = "app"  # spwn init: no known infra image, so it is app code
+ports = { 8000 = "api" }
+ready = { http = "/" }  # spwn init: guessed; set the path your health check answers on
+# TODO secrets: API_TOKEN is not copied; declare it in [secrets] and set secrets = true on the service
+
+[services.analytics-db]
+compose = "analytics-db"
+stage = "infra"  # spwn init: known image timescale/timescaledb:latest-pg16
+ports = { 5432 = "analytics-db-pg" }
+data = "analytics-dbdata"
+ready = { cmd = "pg_isready -h 127.0.0.1" }  # spwn init: runs inside the container
+
+[services.mail]
+compose = "mail"
+stage = "app"  # spwn init: no known infra image, so it is app code
+ports = { 1025 = "smtp", 8025 = "mail-8025" }
+ready = { http = "/" }  # spwn init: guessed; set the path your health check answers on
+
+[data.dbdata]
+kind = "dir"
+service = "db"
+mount = "/var/lib/postgresql"  # spwn init: Compose volume "db"
+fork = "auto"  # spwn init: snapshot on ZFS or btrfs, else a copy-on-write clone; every fork starts with the parent's rows
+url = "postgres://postgres@127.0.0.1:{{ ports.pg }}/extended?sslmode=disable"  # spwn init: TODO secrets: POSTGRES_PASSWORD is not stated literally in the Compose file and was not copied; add it here or through [secrets]
+
+[data.analytics-dbdata]
+kind = "dir"
+service = "analytics-db"
+mount = "/var/lib/postgresql/data"  # spwn init: Compose volume "analytics"
+fork = "auto"  # spwn init: snapshot on ZFS or btrfs, else a copy-on-write clone; every fork starts with the parent's rows
+url = "postgres://postgres:analytics@127.0.0.1:{{ ports.analytics-db-pg }}/postgres?sslmode=disable"  # spwn init: from POSTGRES_* in the Compose file
+
+# spwn init: migrations and seeds cannot be inferred from a Compose file. To start every env, and every
+# fork, from a seeded database, add a provision hook that migrates it and a golden snapshot keyed by the
+# hook's inputs, then set source = "snapshot:seeded" on [data.dbdata]. spwn builds the snapshot once and
+# rebuilds it only when those inputs change.
+#
+# [[hooks.provision]]
+# name = "migrate"
+# run = "make migrate"  # runs on the host; use in = "db" to run inside the container instead
+# inputs = ["db/migrations/**"]
+#
+# [snapshots.seeded]
+# data = ["dbdata", "analytics-dbdata"]
+# inputs = ["db/migrations/**", "db/seeds/**"]
+
+--- notes ---
+db: POSTGRES_PASSWORD comes from the environment or an env_file and was not copied into url
+api: readiness guessed as http "/" on port api; check it
+api: API_TOKEN is not copied; declare it in [secrets] and set secrets = true on the service
+mail: readiness guessed as http "/" on port mail-8025; check it
+debugger: behind a Compose profile; left out, as docker compose up would
+add [snapshots.seeded] and a provision hook for migrations (commented examples included)
