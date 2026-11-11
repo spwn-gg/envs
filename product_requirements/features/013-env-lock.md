@@ -229,8 +229,8 @@ parked   api-main    since 14:02
   but the grant not written, the next daemon sees a free slot and a queue, and grants on start.
 - **Two agents race for a free slot.** Grants are serialized by the daemon; the second joins the queue.
 - **Agent never unlocks.** `lock_idle` releases it; the queue moves. `AGENT.md` and the error text both say so.
-- **Resume fails** (port taken, service crashes): the env is `failed` as any `up` would leave it, the slot is
-  released, and the next waiter is granted. The failed env keeps its queue position at the head for its next
+- **Resume fails** (port taken, service crashes): the env is `failed` as any `up` would leave it, but with
+  the services it started stopped; the slot is released, and the next waiter is granted. The failed env keeps its queue position at the head for its next
   `lock`.
 - **`down` on the holder.** Destroys it and grants the next waiter.
 - **Holder forks past `max_forks`.** The fork fails as today; the lock is unchanged.
@@ -313,6 +313,10 @@ Implementation decisions (2026-11-11):
       child writes its own under `.spwn/forks/<slug>/`. It opens with the lock rule when `active ≥ 1`, then the env,
       ports and preview URLs, data URLs, the MCP tools it can call, fork and reset guidance and `[agent] notes`;
       `include_in` files get an import line in a marked block. `.spwn/env` is not written yet (R10).
+- [x] **A failed resume stops what it started (2026-11-11).** Unlike a plain failed `up`, which leaves its services
+      for inspection, a resume that fails gives its slot up, so the services it brought up before the failure are
+      stopped (NFR-2) and the env stays `failed` with its error and no owner. Without a daemon job runner the
+      engine runs its own lock jobs serialized per env, as the daemon does, so a resume never races a `down`.
 
 - [x] **Scope: per repo (decision 2026-11-11).** Memory is machine-wide, but `spwn.toml` is per repo and the design
       has no cross-repo config besides `config.toml`. Per repo matches `max_envs`. A `active_envs` key in the user's

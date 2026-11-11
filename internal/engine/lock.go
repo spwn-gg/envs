@@ -184,12 +184,20 @@ type lockMem struct {
 	attached map[string]int  // session id → open transports
 	resuming map[string]bool // env ids granted and not yet up
 	run      JobRunner
+	// Without a JobRunner, jobs run on goroutines serialized per env (envJobs) and counted (jobs), so a resume
+	// never races another job on its env and the engine can wait for its own work to finish.
+	envJobs map[string]*sync.Mutex
+	jobs    sync.WaitGroup
 }
 
 func newLockMem() lockMem {
 	return lockMem{proj: map[string]*sync.Mutex{}, waiters: map[string][]*lockWaiter{}, callers: map[string]Caller{},
-		sessions: map[string]registry.LockSession{}, attached: map[string]int{}, resuming: map[string]bool{}}
+		sessions: map[string]registry.LockSession{}, attached: map[string]int{}, resuming: map[string]bool{},
+		envJobs: map[string]*sync.Mutex{}}
 }
+
+// waitJobs waits for every job started without a JobRunner to finish.
+func (e *Engine) waitJobs() { e.lk.jobs.Wait() }
 
 // SetJobRunner makes the engine run resumes and releases through run (the daemon's job table) so they are
 // serialized with other jobs on the same env.
@@ -206,8 +214,21 @@ func (e *Engine) runJob(verb, envID string, fn JobFunc) func(ctx context.Context
 	if run != nil {
 		return run(verb, envID, fn)
 	}
+	e.lk.mu.Lock()
+	mu := e.lk.envJobs[envID]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		e.lk.envJobs[envID] = mu
+	}
+	e.lk.jobs.Add(1)
+	e.lk.mu.Unlock()
 	done := make(chan error, 1)
-	go func() { done <- fn(context.Background(), nil) }()
+	go func() {
+		defer e.lk.jobs.Done()
+		mu.Lock()
+		defer mu.Unlock()
+		done <- fn(context.Background(), nil)
+	}()
 	return func(ctx context.Context) error {
 		select {
 		case err := <-done:
@@ -685,6 +706,13 @@ func (e *Engine) ResumeGranted(ctx context.Context, id string, caller Caller, lo
 	s, err := e.upExisting(ctx, spec, env, caller, log)
 	if err != nil {
 		if ctx.Err() == nil {
+			// The env gives its slot up, so nothing it started may keep running (NFR-2): stop what the failed
+			// resume brought up, leaving the env failed with its error.
+			if s != nil {
+				if serr := s.Stop(context.WithoutCancel(ctx)); serr != nil {
+					logf(log, "warning: stopping %s after its failed resume: %v", env.Slug, serr)
+				}
+			}
 			e.resumeFailed(context.WithoutCancel(ctx), env, err)
 		}
 		return err

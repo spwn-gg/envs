@@ -112,6 +112,8 @@ func (w *lockWorld) up(spec *config.Spec, req *LockRequest) *Session {
 	envID := s.Env().ID
 	w.t.Cleanup(func() {
 		ctx := context.Background()
+		// The daemon serializes a resume with a down of the same env; here, let the engine's own jobs finish first.
+		w.e.waitJobs()
 		_ = w.e.Release(ctx, envID, true)
 		_ = w.e.Down(ctx, DownOptions{Caller: caller(spec.Root), ID: envID, Spec: spec, Force: true})
 	})
@@ -665,8 +667,22 @@ func TestLockResumeFailureHandsSlotOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.waitState(e3.ID, registry.StateRunning)
-	if rec := w.env(e2.ID); rec.State != registry.StateFailed {
+	w.e.waitJobs()
+	rec := w.env(e2.ID)
+	if rec.State != registry.StateFailed {
 		t.Errorf("broken env is %s", rec.State)
+	}
+	// The failed resume gave its slot up, so nothing it started may still run (NFR-2).
+	if rec.Owner != nil {
+		t.Errorf("failed env kept an owner: %+v", rec.Owner)
+	}
+	for name, svc := range rec.Services {
+		if svc.PGID > 0 && osproc.GroupAlive(svc.PGID) {
+			t.Errorf("service %s (pgid %d) of the env whose resume failed still runs", name, svc.PGID)
+		}
+	}
+	if w.e.session(e2.ID) != nil {
+		t.Errorf("env whose resume failed is still supervised")
 	}
 	lk := w.lock()
 	if lk.Holder(e3.ID) == nil || len(lk.Queue) != 1 || lk.Queue[0].EnvID != e2.ID || !lk.Queue[0].Failed {
