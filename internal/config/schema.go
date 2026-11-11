@@ -23,7 +23,10 @@ var topLevelKeys = []string{
 }
 
 // mcpTools are the tools [agent].tools may list.
-var mcpTools = []string{"env_status", "env_logs", "env_exec", "env_reset", "env_snapshot", "env_fork", "env_destroy"}
+// mcpTools lists every MCP tool; env_destroy, off by default, stays last. env_lock and env_unlock are on by default
+// and the server hides them while [limits].active is 0 (PRD 013).
+var mcpTools = []string{"env_status", "env_logs", "env_exec", "env_reset", "env_snapshot", "env_fork", "env_lock",
+	"env_unlock", "env_destroy"}
 
 // Driver-specific service keys.
 var driverKeys = map[Driver][]string{
@@ -636,11 +639,13 @@ func (d *decoder) decodeAgent(t *tbl, s *Spec) {
 
 func (d *decoder) decodeLimits(t *tbl, s *Spec) {
 	s.Limits = Limits{
-		MaxEnvs: t.integer("max_envs", 8, 1, 10000),
-		Idle:    t.duration("idle", 4*time.Hour),
-		TTL:     t.duration("ttl", 7*24*time.Hour),
-		CPUs:    t.number("cpus"),
-		Memory:  t.str("memory", ""),
+		MaxEnvs:  t.integer("max_envs", 8, 1, 10000),
+		Active:   t.integer("active", 0, 0, 10000),
+		LockIdle: t.duration("lock_idle", 30*time.Minute),
+		Idle:     t.duration("idle", 4*time.Hour),
+		TTL:      t.duration("ttl", 7*24*time.Hour),
+		CPUs:     t.number("cpus"),
+		Memory:   t.str("memory", ""),
 	}
 	t.finish()
 }

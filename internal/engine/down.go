@@ -45,8 +45,16 @@ func (e *Engine) Down(ctx context.Context, opts DownOptions) error {
 		if err := e.downOne(ctx, c, specFor(opts.Spec, c), opts); err != nil {
 			return fmt.Errorf("bringing down child %s: %w", c.Slug, err)
 		}
+		_ = e.forget(ctx, c)
 	}
-	return e.downOne(ctx, env, specFor(opts.Spec, env), opts)
+	if err := e.downOne(ctx, env, specFor(opts.Spec, env), opts); err != nil {
+		return err
+	}
+	// A destroyed holder's slot goes to the next waiter; a destroyed waiter leaves the queue (PRD 013 FR-10).
+	if err := e.forget(ctx, env); err != nil {
+		logf(opts.Log, "warning: updating the env lock: %v", err)
+	}
+	return nil
 }
 
 func (e *Engine) downOne(ctx context.Context, env *registry.Env, spec *config.Spec, opts DownOptions) error {
@@ -262,6 +270,8 @@ type StatusView struct {
 	URLs       map[string]string `json:"urls,omitempty"`
 	Services   []ServiceView     `json:"services"`
 	Data       []DataView        `json:"data,omitempty"`
+	// Lock is the env's place in its repo's env lock (PRD 013 FR-13).
+	Lock *LockView `json:"lock"`
 }
 
 // Status reports the env for id (or slug) or worktree with live process checks folded in. spec may be nil.
@@ -321,6 +331,11 @@ func (e *Engine) view(ctx context.Context, env *registry.Env, spec *config.Spec)
 		}
 		sv.Ready = rec.Ready && sv.Alive
 		v.Services = append(v.Services, sv)
+	}
+	if lk, err := e.getLock(ctx, env.Project); err == nil {
+		v.Lock = e.lockView(ctx, env, lk)
+	} else {
+		v.Lock = &LockView{State: LockNone}
 	}
 	for _, name := range sortedKeys(env.Data) {
 		rec := env.Data[name]

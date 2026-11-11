@@ -299,6 +299,8 @@ The file always includes `SPWN_ENV_ID`, `SPWN_ENV_SLUG` and one `SPWN_PORT_<NAME
 | `env_reset` | `to` (optional snapshot id) | New status after data is restored | on |
 | `env_snapshot` | `name` | Snapshot id | on |
 | `env_fork` | `name`, `worktree` mode | Child env id, worktree path, URLs | on |
+| `env_lock` | `wait` (default `true`), `timeout` (default `"10m"`) | `state` (`active` or `waiting`), holder, queue position, ports, URLs | on when `[limits] active ≥ 1`, hidden otherwise |
+| `env_unlock` | none | `state: "parked"`, the env that got the slot | on when `[limits] active ≥ 1`, hidden otherwise |
 | `env_destroy` | `env` (self or a child) | Confirmation | off |
 
 ### `[agent]`
@@ -322,6 +324,8 @@ The context file matters as much as the tools. Most agents won't call a tool the
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `max_envs` | int | `8` | Live envs for this repo on this machine. `up` fails past it. |
+| `active` | int | `0` | Envs of this repo that may run at once (the env lock, PRD 013). `0` means no cap. With `n ≥ 1`, the rest are parked (services stopped; data, ports, worktree and URL kept) or waiting, and `env_lock` / `spwn lock` hands the slot over. A fork made by a lock holder shares its slot. |
+| `lock_idle` | duration | `"30m"` | How long a lock holder may be silent (no verb, MCP call, hook run or proxy request) before its lock is released and its env parked. |
 | `idle` | duration | `"4h"` | With no proxy traffic, MCP calls or hook runs: stop services, keep data. Next `up` resumes. |
 | `ttl` | duration | `"7d"` | Destroy an env idle this long, unless it is pinned. |
 | `cpus` / `memory` | number / string | none | Per-env caps for container services. |

@@ -498,3 +498,70 @@ func TestIndexEntries(t *testing.T) {
 		t.Fatalf("worktree directory touched: %v", err)
 	}
 }
+
+func TestLockRoundTripAndRemoval(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s := Open(dir)
+	empty, err := s.GetLock(ctx, "orders")
+	if err != nil || empty.Project != "orders" || !empty.Empty() {
+		t.Fatalf("missing lock = %+v, %v", empty, err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	want := &Lock{Project: "orders", Active: 1,
+		Holders: []LockHolder{{EnvID: "A", Slug: "aaaa", Since: now, LastActive: now, LeaseExpires: now.Add(time.Minute),
+			LockIdle: time.Minute, Sessions: []LockSession{{ID: "s1", PID: 7, StartTime: now}}}},
+		Queue: []LockWaiter{{EnvID: "B", Slug: "bbbb", RequestedAt: now}, {EnvID: "C", Slug: "cccc", RequestedAt: now, Failed: true}},
+		Lost:  []LockLoss{{EnvID: "D", Reason: "lease expired", By: "aaaa", At: now}}, UpdatedAt: now}
+	if err := s.PutLock(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetLock(ctx, "orders")
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("round trip:\ngot  %+v\nwant %+v (%v)", got, want, err)
+	}
+	if got.Holder("A") == nil || got.Holder("B") != nil || got.Position("B") != 1 || got.Position("C") != 2 ||
+		got.Position("A") != 0 || got.Loss("D") == nil || got.Loss("A") != nil {
+		t.Errorf("accessors wrong on %+v", got)
+	}
+	cp := got.Clone()
+	cp.Holders[0].Sessions[0].ID = "changed"
+	cp.Queue[0].Slug = "changed"
+	if got.Holders[0].Sessions[0].ID != "s1" || got.Queue[0].Slug != "bbbb" {
+		t.Error("Clone shares memory with the original")
+	}
+	other := &Lock{Project: "billing", Queue: []LockWaiter{{EnvID: "Z"}}}
+	if err := s.PutLock(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	all, err := s.ListLocks(ctx)
+	if err != nil || len(all) != 2 || all[0].Project != "billing" || all[1].Project != "orders" {
+		t.Fatalf("ListLocks = %+v, %v", all, err)
+	}
+	// An empty lock removes its file, leaving no temp files behind.
+	if err := s.PutLock(ctx, &Lock{Project: "orders"}); err != nil {
+		t.Fatal(err)
+	}
+	des, _ := os.ReadDir(filepath.Join(dir, "locks"))
+	if len(des) != 1 {
+		t.Errorf("locks dir after removal holds %d files", len(des))
+	}
+	if err := s.PutLock(ctx, &Lock{}); err == nil {
+		t.Error("a lock without a project was written")
+	}
+}
+
+func TestParked(t *testing.T) {
+	e := &Env{State: StateStopped, StoppedReason: StoppedLock}
+	if !e.Parked() {
+		t.Error("stopped by the lock is parked")
+	}
+	e.StoppedReason = ""
+	if e.Parked() {
+		t.Error("a plain stopped env is not parked")
+	}
+	e.State, e.StoppedReason = StateRunning, StoppedLock
+	if e.Parked() {
+		t.Error("a running env is not parked")
+	}
+}

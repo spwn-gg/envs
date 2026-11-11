@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -536,6 +537,24 @@ func (e *Engine) Reset(ctx context.Context, opts ResetOptions) (*Session, error)
 		}
 	}
 	if err := copyHooksDir(ctx, hooksSrc, filepath.Join(env.DataRoot, data.HooksDir)); err != nil {
+		return nil, err
+	}
+	if env.Parked() {
+		// A parked env's reset acts on data only; post_reset runs when it next gets the lock (PRD 013 FR-10).
+		_, err := e.update(ctx, env.ID, func(r *registry.Env) {
+			if opts.To == "" {
+				if r.Bases == nil {
+					r.Bases = map[string]string{}
+				}
+				for n, id := range targets {
+					r.Bases[n] = id
+				}
+			}
+			if !slices.Contains(r.PendingHooks, string(config.HookPostReset)) {
+				r.PendingHooks = append(r.PendingHooks, string(config.HookPostReset))
+			}
+		})
+		logf(opts.Log, "reset    %s stays parked; it starts on the restored data when it gets the lock", env.Slug)
 		return nil, err
 	}
 

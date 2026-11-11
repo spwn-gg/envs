@@ -40,6 +40,17 @@ type Session struct {
 	svcs    map[string]drivers.Service
 	// held services were stopped on purpose; their channel closes when they are started again.
 	held map[string]chan struct{}
+	// gate, when set, takes a slot of the env lock before services start (PRD 013 FR-8); parked is set when the
+	// env was left parked there instead of brought up.
+	gate   func(ctx context.Context) error
+	parked bool
+}
+
+// Parked reports whether up left the env parked, waiting for a slot of the env lock (PRD 013 FR-8).
+func (s *Session) Parked() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.parked
 }
 
 // Env returns a copy of the env record as this session knows it.
@@ -101,6 +112,13 @@ func (e *Engine) Up(ctx context.Context, opts UpOptions) (*Session, error) {
 	if id, err := e.deps.Store.ByWorktree(ctx, spec.Root); err == nil && id != "" {
 		if s := e.session(id); s != nil && s.Env().State == registry.StateRunning {
 			logf(opts.Log, "env %s already running", s.Env().Slug)
+			if opts.Lock != nil && lockOn(spec) {
+				// Renew the lock it holds, or take a free slot; a running env is never queued.
+				env := s.Env()
+				if _, _, _, err := e.acquire(ctx, &env, spec, opts.Lock.Session, opts.Caller, false, false); err != nil {
+					return nil, err
+				}
+			}
 			return s, nil
 		}
 	}
@@ -109,6 +127,10 @@ func (e *Engine) Up(ctx context.Context, opts UpOptions) (*Session, error) {
 		return nil, err
 	}
 	s := e.newSession(spec, env, opts.Log)
+	if opts.Lock != nil && lockOn(spec) {
+		req := *opts.Lock
+		s.gate = func(ctx context.Context) error { return e.gateUp(ctx, s, req, opts.Caller) }
+	}
 	logf(s.log, "env %s (%s) ports %d-%d", env.ID, env.Slug, env.PortBase, env.PortBase+env.PortCount-1)
 	return s, s.run(ctx, opts.Caller, lifecycle{})
 }
@@ -122,7 +144,14 @@ func (e *Engine) newSession(spec *config.Spec, env *registry.Env, log io.Writer)
 
 // run brings the session's env up and records the outcome: running, failed, or stopped when interrupted.
 func (s *Session) run(ctx context.Context, caller Caller, lc lifecycle) error {
-	if err := s.bringUp(ctx, caller, lc); err != nil {
+	err := s.bringUp(ctx, caller, lc)
+	if !s.Parked() {
+		s.e.setResuming(s.env.ID, false)
+	}
+	if err != nil {
+		if s.Parked() {
+			return err // timed out waiting for the env lock: the env stays parked and queued
+		}
 		if ctx.Err() != nil {
 			// Interrupted (PRD 002 edge case): stop what started and leave the env stopped, not failed.
 			_ = s.Stop(context.Background())
@@ -167,6 +196,12 @@ func (e *Engine) checkNotFrozen(ctx context.Context, env *registry.Env, cliEnv [
 
 // allocate finds or creates the env record for the worktree under the machine-wide lock and claims it for Self.
 func (e *Engine) allocate(ctx context.Context, spec *config.Spec) (*registry.Env, error) {
+	return e.allocateFor(ctx, spec, "")
+}
+
+// allocateFor is allocate for the env with id, or for the worktree's primary env when id is empty. A resumed child
+// that shares its parent's worktree is found by id (PRD 013).
+func (e *Engine) allocateFor(ctx context.Context, spec *config.Spec, id string) (*registry.Env, error) {
 	release, err := e.deps.Store.Lock(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("locking registry: %w", err)
@@ -178,9 +213,11 @@ func (e *Engine) allocate(ctx context.Context, spec *config.Spec) (*registry.Env
 		return nil, fmt.Errorf("reading registry: %w", err)
 	}
 	var env *registry.Env
-	id, err := e.deps.Store.ByWorktree(ctx, spec.Root)
-	if err != nil {
-		return nil, fmt.Errorf("reading worktree index: %w", err)
+	byID := id != ""
+	if !byID {
+		if id, err = e.deps.Store.ByWorktree(ctx, spec.Root); err != nil {
+			return nil, fmt.Errorf("reading worktree index: %w", err)
+		}
 	}
 	if id != "" {
 		for _, x := range all {
@@ -188,6 +225,9 @@ func (e *Engine) allocate(ctx context.Context, spec *config.Spec) (*registry.Env
 				env = x
 			}
 		}
+	}
+	if byID && env == nil {
+		return nil, fmt.Errorf("env %s: %w", id, ErrNoEnv)
 	}
 	now := e.deps.Clock.Now()
 	if env != nil {
@@ -207,14 +247,17 @@ func (e *Engine) allocate(ctx context.Context, spec *config.Spec) (*registry.Env
 	env.Project = spec.Name
 	env.State = registry.StateAllocating
 	env.Failure = ""
+	env.StoppedReason = ""
 	self := e.deps.Self
 	env.Owner = &self
 	env.UpdatedAt = now
 	if err := e.deps.Store.Put(ctx, env); err != nil {
 		return nil, fmt.Errorf("writing env record: %w", err)
 	}
-	if err := e.deps.Store.Index(ctx, spec.Root, env.ID); err != nil {
-		return nil, fmt.Errorf("indexing worktree: %w", err)
+	if env.ForkMode != "shared" {
+		if err := e.deps.Store.Index(ctx, spec.Root, env.ID); err != nil {
+			return nil, fmt.Errorf("indexing worktree: %w", err)
+		}
 	}
 	return env, nil
 }
@@ -311,6 +354,12 @@ func (s *Session) bringUp(ctx context.Context, caller Caller, lc lifecycle) erro
 			return err
 		}
 	}
+	if s.gate != nil {
+		// The env lock: allocation and creation are done; services start only with a slot (PRD 013 FR-8).
+		if err := s.gate(ctx); err != nil || s.Parked() {
+			return err
+		}
+	}
 	if err := s.startStage(ctx, config.StageInfra); err != nil {
 		return err
 	}
@@ -330,6 +379,12 @@ func (s *Session) bringUp(ctx context.Context, caller Caller, lc lifecycle) erro
 	if err := s.runHooks(ctx, config.HookReady); err != nil {
 		return err
 	}
+	if err := s.writeAgentContext(ctx); err != nil {
+		return &StepError{Step: "agent context", Err: err}
+	}
+	s.mu.Lock()
+	s.env.PendingHooks = nil
+	s.mu.Unlock()
 	s.setState(ctx, registry.StateRunning)
 	logf(s.log, "ready    %s running", s.env.Slug)
 	return nil
@@ -345,6 +400,7 @@ func (s *Session) persist(ctx context.Context, clearOwner bool) error {
 	self := s.e.deps.Self.PID
 	_, err := s.e.update(ctx, mine.ID, func(rec *registry.Env) {
 		rec.State, rec.Failure = mine.State, mine.Failure
+		rec.StoppedReason, rec.PendingHooks = mine.StoppedReason, mine.PendingHooks
 		rec.Services, rec.Data, rec.Bases = mine.Services, mine.Data, mine.Bases
 		rec.Ports, rec.PortBase, rec.PortCount = mine.Ports, mine.PortBase, mine.PortCount
 		rec.DataRoot, rec.StateDir = mine.DataRoot, mine.StateDir

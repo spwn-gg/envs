@@ -43,6 +43,10 @@ const (
 	CodeNotFound       = "not_found"
 	CodeInternal       = "internal"
 	CodeLimit          = "limit" // [limits].max_envs or [agent].max_forks
+	// CodeLockLost: the env's lock was taken from it, or it is parked; the message names the holder (PRD 013 FR-6).
+	CodeLockLost = "lock_lost"
+	// CodeLockTimeout: a wait for the env lock timed out; the env stays queued (PRD 013 FR-4).
+	CodeLockTimeout = "lock_timeout"
 )
 
 // JobEventKind classifies a JobEvent.
@@ -80,6 +84,12 @@ const (
 	VerbReset     = "reset"
 	VerbSnapshot  = "snapshot"
 	VerbDoctorFix = "doctor-fix"
+	// VerbLock and VerbUnlock acquire and release the env lock (PRD 013); VerbResume and VerbRelease are the jobs
+	// the daemon runs itself to bring a granted env up or park an expired holder.
+	VerbLock    = "lock"
+	VerbUnlock  = "unlock"
+	VerbResume  = "resume"
+	VerbRelease = "release"
 )
 
 // Target selects an env: by id or slug, else by worktree.
@@ -92,6 +102,34 @@ type Target struct {
 type UpArgs struct {
 	Spec    string `json:"spec"`
 	Profile string `json:"profile,omitempty"`
+	// NoWait parks the env before provisioning when no slot of the env lock is free (PRD 013 FR-8); Timeout bounds
+	// the wait otherwise (a Go duration; empty is 10m).
+	NoWait  bool   `json:"no_wait,omitempty"`
+	Timeout string `json:"timeout,omitempty"`
+}
+
+// Session identifies an MCP server holding the env lock by its stdio transport (PRD 013 FR-6). The server keeps
+// POST /v1/sessions open for as long as its transport is; the PID tells a restarted daemon whether it is gone.
+type Session struct {
+	ID        string    `json:"id"`
+	PID       int       `json:"pid"`
+	StartTime time.Time `json:"start_time"`
+}
+
+// LockArgs are the arguments of a lock job (PRD 013 FR-4).
+type LockArgs struct {
+	Target
+	Spec    string   `json:"spec,omitempty"`
+	NoWait  bool     `json:"no_wait,omitempty"`
+	Timeout string   `json:"timeout,omitempty"`
+	Session *Session `json:"session,omitempty"`
+}
+
+// UnlockArgs are the arguments of an unlock job (PRD 013 FR-5, FR-7).
+type UnlockArgs struct {
+	Target
+	KeepRunning bool `json:"keep_running,omitempty"`
+	Force       bool `json:"force,omitempty"`
 }
 
 // DownArgs are the arguments of a down job; Spec may be empty when the spec no longer loads.

@@ -35,6 +35,12 @@ const (
 	StateDestroying   State = "destroying"
 )
 
+// StoppedLock is the StoppedReason of a parked env: stopped by the env lock, data, ports and URL kept (PRD 013).
+const StoppedLock = "lock"
+
+// Parked reports whether env is parked by the env lock.
+func (e *Env) Parked() bool { return e.State == StateStopped && e.StoppedReason == StoppedLock }
+
 // ErrNotFound is returned (wrapped) by Get when no record exists for an id.
 var ErrNotFound = errors.New("env not found")
 
@@ -107,9 +113,14 @@ type Env struct {
 	// Owner is the process supervising the env's services, when one is.
 	Owner *Process `json:"owner,omitempty"`
 	// Failure describes why the env is failed or degraded.
-	Failure   string    `json:"failure,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Failure string `json:"failure,omitempty"`
+	// StoppedReason says why a stopped env stopped; StoppedLock marks an env parked by the env lock (PRD 013 FR-2).
+	StoppedReason string `json:"stopped_reason,omitempty"`
+	// PendingHooks are hook points (post_fork, post_reset) that must run when a parked env next comes up, because it
+	// was forked or reset while parked (PRD 013 FR-10).
+	PendingHooks []string  `json:"pending_hooks,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 // Store reads and writes env records and the worktree index. Implementations

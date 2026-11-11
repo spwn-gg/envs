@@ -24,8 +24,18 @@ func (e *Engine) Fork(ctx context.Context, opts ForkOptions) (*Session, *ForkRes
 	if err != nil {
 		return nil, nil, err
 	}
-	if parent.State != registry.StateRunning && parent.State != registry.StateDegraded {
-		return nil, nil, fmt.Errorf("env %s is %s; only a running or degraded env can be forked", parent.Slug, parent.State)
+	parked := parent.Parked()
+	if parked {
+		// A parked env forks into a parked child (PRD 013 FR-10), unless its lock was taken from it (FR-6).
+		lk, err := e.getLock(ctx, parent.Project)
+		if err != nil {
+			return nil, nil, err
+		}
+		if lk.Loss(parent.ID) != nil {
+			return nil, nil, e.parkedError(ctx, parent)
+		}
+	} else if parent.State != registry.StateRunning && parent.State != registry.StateDegraded {
+		return nil, nil, fmt.Errorf("env %s is %s; only a running, degraded or parked env can be forked", parent.Slug, parent.State)
 	}
 	if err := e.checkNotFrozen(ctx, parent, opts.Caller.Environ); err != nil {
 		return nil, nil, err
@@ -54,7 +64,7 @@ func (e *Engine) Fork(ctx context.Context, opts ForkOptions) (*Session, *ForkRes
 	for _, n := range sortedKeys(pspec.Data) {
 		// Stopping a service on purpose needs its supervisor's cooperation, which only a session this process
 		// keeps can give (PRD 007 FR-13).
-		if pspec.Data[n].Quiesce == "stop" && e.session(parent.ID) == nil {
+		if pspec.Data[n].Quiesce == "stop" && e.session(parent.ID) == nil && !parked {
 			return nil, nil, fmt.Errorf("data.%s: quiesce = \"stop\" needs the env to be supervised by the daemon; it is %w for an env a foreground process owns (use \"pause\")", n, ErrUnsupported)
 		}
 	}
@@ -184,10 +194,31 @@ func (e *Engine) Fork(ctx context.Context, opts ForkOptions) (*Session, *ForkRes
 
 	// The child comes up like up, with post_fork before infra services (PRD 005 FR-9).
 	cspec := specFor(pspec, child)
-	s := e.newSession(cspec, child, opts.Log)
 	res := &ForkResult{ID: child.ID, Slug: child.Slug, Parent: parent.ID, Label: child.Label, Worktree: child.Worktree,
 		Branch: child.Branch, Ports: child.Ports, URLs: urls(cspec, child, e), PauseMS: paused.Milliseconds()}
+	if parked {
+		// The child's lifecycle (post_fork onwards) runs when it first gets the lock.
+		child, err = e.update(ctx, child.ID, func(r *registry.Env) {
+			r.State, r.StoppedReason, r.Owner = registry.StateStopped, registry.StoppedLock, nil
+			r.PendingHooks = []string{string(config.HookPostFork)}
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		if lk, err := e.getLock(ctx, child.Project); err == nil {
+			res.Lock = e.lockView(ctx, child, lk)
+		}
+		logf(opts.Log, "parked   %s: its parent is parked; `spwn lock --env %s` starts it", child.Slug, child.Slug)
+		return nil, res, nil
+	}
+	s := e.newSession(cspec, child, opts.Log)
 	err = s.run(ctx, opts.Caller, lifecycle{skipCreate: !pspec.Fork.RerunCreate, postFork: true})
+	if lockOn(pspec) {
+		if lk, lerr := e.getLock(ctx, child.Project); lerr == nil {
+			fresh := s.Env()
+			res.Lock = e.lockView(ctx, &fresh, lk)
+		}
+	}
 	return s, res, err
 }
 

@@ -109,6 +109,8 @@ Before a risky migration, call env_fork with worktree = "shared" and try it on t
 # ── Limits, profiles, integrations ──
 [limits]
 max_envs = 6
+active = 1
+lock_idle = "20m"
 idle = "2h"
 
 [profiles.light.services]

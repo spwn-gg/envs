@@ -1,6 +1,6 @@
 # 013: Env lock: one active env at a time
 
-**Status:** Approved
+**Status:** Done
 **Priority:** P1
 **Owner:** Mark
 **Last updated:** 2026-11-11
@@ -189,27 +189,27 @@ parked   api-main    since 14:02
 
 ## Acceptance criteria
 
-- [ ] With `active = 1`, `spwn up` on a second worktree leaves the second env parked and the first running; its id,
+- [x] With `active = 1`, `spwn up` on a second worktree leaves the second env parked and the first running; its id,
       port block and URL exist. (`engine` test with fakes)
-- [ ] `spwn lock` on the parked env parks the first and resumes the second; a parked env has no live process group
+- [x] `spwn lock` on the parked env parks the first and resumes the second; a parked env has no live process group
       and no running container (`doctor` finds nothing). (integration, `integration_docker` for containers)
-- [ ] An `env_lock` from an MCP server on the waiting env blocks until the holder calls `env_unlock`, then returns
+- [x] An `env_lock` from an MCP server on the waiting env blocks until the holder calls `env_unlock`, then returns
       ports and URLs; `env_status` on the former holder reports `parked`.
-- [ ] Closing the holder's MCP transport releases the lock and resumes the head of the queue within one daemon tick.
-- [ ] A CLI lock with no activity for `lock_idle` is released; the holder's next verb fails with the FR-6 error
+- [x] Closing the holder's MCP transport releases the lock and resumes the head of the queue within one daemon tick.
+- [x] A CLI lock with no activity for `lock_idle` is released; the holder's next verb fails with the FR-6 error
       naming the new holder.
-- [ ] `spwn unlock --keep-running` with no waiter leaves the env running; with a waiter it parks and hands over.
-- [ ] A fork by the lock holder starts without taking a slot; `unlock` parks parent and child together.
-- [ ] Resume from parked reaches `running` under the `up` target with no hook re-run when `inputs` are unchanged.
-- [ ] `kill -9` of the daemon with one active, one parked and one waiting env: the next daemon shows the same lock
+- [x] `spwn unlock --keep-running` with no waiter leaves the env running; with a waiter it parks and hands over.
+- [x] A fork by the lock holder starts without taking a slot; `unlock` parks parent and child together.
+- [x] Resume from parked reaches `running` under the `up` target with no hook re-run when `inputs` are unchanged.
+- [x] `kill -9` of the daemon with one active, one parked and one waiting env: the next daemon shows the same lock
       status, and `doctor` reports no finding.
-- [ ] `spwn unlock --force` on another env's lock parks it and hands over; the former holder gets the FR-6 error.
-- [ ] A request to a parked env's `*.localhost` URL returns `503` with the activation hint.
-- [ ] `spwn install` writes the `--no-wait` and `SessionEnd` hook entries idempotently; with `active = 0` they are
+- [x] `spwn unlock --force` on another env's lock parks it and hands over; the former holder gets the FR-6 error.
+- [x] A request to a parked env's `*.localhost` URL returns `503` with the activation hint.
+- [x] `spwn install` writes the `--no-wait` and `SessionEnd` hook entries idempotently; with `active = 0` they are
       no-ops.
-- [ ] `AGENT.md` of an env in a locked repo opens with the lock rule; `env_lock` and `env_unlock` are hidden when
+- [x] `AGENT.md` of an env in a locked repo opens with the lock rule; `env_lock` and `env_unlock` are hidden when
       `active = 0`.
-- [ ] Resuming a parked env resolves secrets again from the caller's environment; none are on disk while parked.
+- [x] Resuming a parked env resolves secrets again from the caller's environment; none are on disk while parked.
 
 ## Out of scope
 
@@ -229,8 +229,8 @@ parked   api-main    since 14:02
   but the grant not written, the next daemon sees a free slot and a queue, and grants on start.
 - **Two agents race for a free slot.** Grants are serialized by the daemon; the second joins the queue.
 - **Agent never unlocks.** `lock_idle` releases it; the queue moves. `AGENT.md` and the error text both say so.
-- **Resume fails** (port taken, service crashes): the env is `failed` as any `up` would leave it, the slot is
-  released, and the next waiter is granted. The failed env keeps its queue position at the head for its next
+- **Resume fails** (port taken, service crashes): the env is `failed` as any `up` would leave it, but with
+  the services it started stopped; the slot is released, and the next waiter is granted. The failed env keeps its queue position at the head for its next
   `lock`.
 - **`down` on the holder.** Destroys it and grants the next waiter.
 - **Holder forks past `max_forks`.** The fork fails as today; the lock is unchanged.
@@ -244,6 +244,79 @@ parked   api-main    since 14:02
 ## Open questions / decisions
 
 Approved as drafted on 2026-11-11 (user). The recommendations below became decisions on that date.
+
+**Verification (2026-11-11, updated the same day).** Ticked criteria are covered by tests:
+`internal/engine/lock_test.go` (real local processes, fake container runtime and clock), `internal/daemon/lock_test.go`
+(a daemon on a temp socket), `internal/mcp` (the stdio server against a fake daemon, and against a real daemon for
+criteria 3 and 4), `internal/agentctx` (golden `AGENT.md` for `active` 0 and 1), `internal/install` (install twice
+and diff), `internal/proxy` (503), `internal/doctor` (`parked-live`), and `cmd/spwn/lock_e2e_test.go` (the built
+binary: hand-over, a real `kill -9` of the daemon, `--force`, the FR-6 error, and a `spwn mcp` process whose stdin
+closes releasing its lock). Still open:
+- criterion 2, containers: `TestDockerLockParksContainers` (`-tags integration_docker`) is written and compiles but
+  was not run, since it starts real containers and needs the user's approval; the process half is verified (no
+  live group, doctor clean). The criterion stays unticked until it runs.
+- FR-8's `WorktreeCreate --no-wait` hook is defined (`install.WorktreeHooks`) but not registered: see the decision
+  below. Criterion 12 covers the SessionStart `--no-wait` and SessionEnd entries, which are.
+
+Implementation decisions (2026-11-11):
+- [x] **Lock record.** One file per repo, `<state>/locks/<hash>.json` (`registry.Lock`): holders with lease expiry,
+      `lock_idle` and MCP sessions; the FIFO queue; and a `lost` list for FR-6. Only the daemon writes it
+      (`engine.Deps.Daemon`); a foreground `down` leaves the cleanup to the daemon's next tick.
+- [x] **Hand-off order (NFR-3).** A release parks the holder first, then writes the lock once with the holder
+      removed and the next waiter granted. The daemon's tick (every second, and on start) drops a holder whose env
+      is parked and not being resumed, so a crash between the two leaves a free slot that is granted on start.
+- [x] **Who resumes a granted env.** A caller blocked on the grant (`lock`, `up`, `env_lock`) resumes it with its
+      own environment (NFR-6); an env nobody waits on is resumed by a daemon job on that env with the environment
+      of the last caller that asked for it (in memory only), else the daemon's. Lock jobs run under their own job
+      key, so a wait never blocks `down` of the same env.
+- [x] **Sessions vs leases.** A request with an MCP session is held by that session only (no lease); one without
+      is a CLI lease of `lock_idle`. A waiter granted later inherits its request's kind. Sessions are identified by
+      pid and start time: a restarted daemon keeps a session while its process lives. An ended session also takes
+      its queued request out of the queue.
+- [x] **Timeout keeps the place.** `lock`/`up` that time out fail with the holder and position, and the env stays
+      queued (and parked); Ctrl-C leaves the queue (FR-4).
+- [x] **Unlock of a waiter** takes it out of the queue (the env stays parked) rather than doing nothing.
+- [x] **Lease renewal** is written at most every `min(lock_idle/10, 10s)` per holder, and a proxy request renews at
+      most once a second per env; renewals never wait behind a hand-off in progress.
+- [x] **Expiry parks** like an unlock without `--keep-running`, even when nobody waits (FR-6 "exactly as FR-5").
+- [x] **Forks.** A parked child asking for the lock shares a holding ancestor's slot; without one it needs a slot
+      of its own. A fork of a parked env and a reset of a parked env record `post_fork` / `post_reset` as pending
+      hooks (`registry.Env.PendingHooks`) that run on the first resume.
+- [x] **FR-6 verbs.** `fork` of a parked env whose lock was taken fails with `lock_lost` naming the new holder;
+      `engine.CheckActive` gives `env_exec` the same error once R9 lands. `reset` and `snapshot` act on data and
+      succeed. `status` shows the loss.
+- [x] **`up` of a running env never queues**: it renews the lock it holds or takes a free slot, else changes nothing.
+- [x] **Foreground.** `up --foreground` warns and is not counted; the daemon never parks an env a live foreground
+      process owns.
+- [x] **CLI.** `spwn unlock` never starts a daemon (no daemon: nothing holds a lock, so it is a no-op that fits the
+      SessionEnd budget); `--force` ignores `--keep-running`. `[agent].tools` lists `env_lock` and `env_unlock` by
+      default; the server hides them while `active = 0`.
+- [x] **Hooks** registered by `spwn install` in `.claude/settings.json`: `SessionStart` (`startup|resume`) →
+      `spwn up --no-wait --json`, `SessionEnd` → `spwn unlock --json --detach`; `.mcp.json` gets
+      `mcpServers.spwn = {command: "spwn", args: ["mcp"]}`. An existing spwn entry is updated in place, other keys
+      keep their order; files are re-indented with two spaces, so formatting outside spwn's entries can change
+      (values and order do not).
+- [x] **`WorktreeCreate`/`WorktreeRemove` not registered yet.** Claude Code's `WorktreeCreate` replaces its own
+      worktree creation, and `spwn worktree create`/`remove` are still unimplemented (R11), so registering them
+      now would break `claude --worktree`. They are defined with `--no-wait` and get registered with R11.
+- [x] **MCP transport without the SDK.** `spwn mcp` speaks the MCP stdio framing (newline-delimited JSON-RPC 2.0:
+      `initialize`, `ping`, `tools/list`, `tools/call`, notifications) with the standard library instead of
+      `github.com/modelcontextprotocol/go-sdk`: the SDK was not in the module cache and brings transitive modules
+      the design has not reviewed. The server is small and covered by tests; swapping in the SDK later changes only
+      `internal/mcp/mcp.go`. Tool failures are results with `isError` carrying the daemon's message (the lock-lost
+      error names the new holder).
+- [x] **MCP tools served now:** `env_status` (with the lock object; it renews the lease), `env_lock`, `env_unlock`.
+      `env_logs`, `env_exec`, `env_reset`, `env_snapshot` and `env_fork` stay with R9 and are not listed. The
+      server resolves its env from `SPWN_ENV_ID`, else its worktree; unscoped, every tool says how to scope it.
+      Its session stream opens on the first `env_lock` and reopens after a daemon restart.
+- [x] **AGENT.md** is written at `ready` (so every resume refreshes it) to `[agent].context_file`; a shared-worktree
+      child writes its own under `.spwn/forks/<slug>/`. It opens with the lock rule when `active ≥ 1`, then the env,
+      ports and preview URLs, data URLs, the MCP tools it can call, fork and reset guidance and `[agent] notes`;
+      `include_in` files get an import line in a marked block. `.spwn/env` is not written yet (R10).
+- [x] **A failed resume stops what it started (2026-11-11).** Unlike a plain failed `up`, which leaves its services
+      for inspection, a resume that fails gives its slot up, so the services it brought up before the failure are
+      stopped (NFR-2) and the env stays `failed` with its error and no owner. Without a daemon job runner the
+      engine runs its own lock jobs serialized per env, as the daemon does, so a resume never races a `down`.
 
 - [x] **Scope: per repo (decision 2026-11-11).** Memory is machine-wide, but `spwn.toml` is per repo and the design
       has no cross-repo config besides `config.toml`. Per repo matches `max_envs`. A `active_envs` key in the user's

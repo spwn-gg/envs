@@ -206,3 +206,79 @@ func TestDockerRestartThenDegraded(t *testing.T) {
 	cancel()
 	<-done
 }
+
+// TestDockerLockParksContainers is PRD 013 acceptance 2 for containers: the lock hands over from one env to the
+// other, and the parked env has no running container while doctor finds nothing.
+func TestDockerLockParksContainers(t *testing.T) {
+	e := dockerEngine(t)
+	e.deps.Daemon = true
+	specs := map[string]*config.Spec{}
+	e.deps.LoadSpec = func(_ context.Context, env *registry.Env) (*config.Spec, error) {
+		return specFor(specs[env.Worktree], env), nil
+	}
+	newSpec := func() *config.Spec {
+		root := t.TempDir()
+		spec := testSpec(root)
+		spec.Name = "dockerlock"
+		spec.Limits.Active, spec.Limits.LockIdle = 1, time.Hour
+		addPort(spec, "redis", config.ProtocolTCP)
+		redis := addContainer(spec, "redis", "redis:7", map[int]string{6379: "redis"})
+		redis.Ready = ready(config.Ready{TCP: "redis", Timeout: 60 * time.Second})
+		rd := addData(spec, "redisdata", "redis", "empty")
+		rd.Mount = "/data"
+		specs[root] = spec
+		return spec
+	}
+	ctx := context.Background()
+	specA, specB := newSpec(), newSpec()
+	a, err := e.Up(ctx, UpOptions{Caller: caller(specA.Root), Spec: specA, Lock: &LockRequest{NoWait: true}})
+	if err != nil {
+		t.Fatalf("up A: %v", err)
+	}
+	e.Keep(a)
+	b, err := e.Up(ctx, UpOptions{Caller: caller(specB.Root), Spec: specB, Lock: &LockRequest{NoWait: true}})
+	if err != nil || !b.Parked() {
+		t.Fatalf("up B: parked %v, %v", b != nil && b.Parked(), err)
+	}
+	envA, envB := a.Env(), b.Env()
+	t.Cleanup(func() {
+		for _, x := range []struct {
+			id   string
+			spec *config.Spec
+		}{{envA.ID, specA}, {envB.ID, specB}} {
+			_ = e.Release(ctx, x.id, true)
+			_ = e.Down(ctx, DownOptions{Caller: caller(x.spec.Root), ID: x.id, Spec: x.spec, Force: true})
+		}
+	})
+	running := func(id string) string {
+		var out bytes.Buffer
+		_, _ = drivers.DockerCLI{}.Run(ctx, drivers.Call{Args: []string{"ps", "--quiet", "--filter", "label=spwn.env=" + id},
+			Stdout: &out})
+		return strings.TrimSpace(out.String())
+	}
+	if running(envA.ID) == "" || running(envB.ID) != "" {
+		t.Fatalf("before the hand-over: A %q, B %q", running(envA.ID), running(envB.ID))
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.Lock(ctx, LockOptions{Caller: caller(specB.Root), Target: Target{ID: envB.ID}, Wait: true, Timeout: 5 * time.Minute})
+		done <- err
+	}()
+	time.Sleep(500 * time.Millisecond)
+	if _, err := e.Unlock(ctx, UnlockOptions{Caller: caller(specA.Root), Target: Target{ID: envA.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("lock B: %v", err)
+	}
+	if rec, _ := e.deps.Store.Get(ctx, envA.ID); rec == nil || !rec.Parked() {
+		t.Fatalf("A is not parked: %+v", rec)
+	}
+	if ids := running(envA.ID); ids != "" {
+		t.Errorf("parked A still runs containers %s", ids)
+	}
+	if running(envB.ID) == "" {
+		t.Errorf("B runs no container after the grant")
+	}
+	assertDoctorClean(t, e)
+}

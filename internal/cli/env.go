@@ -42,6 +42,11 @@ var envHandlers = map[string]func(ctx context.Context, args []string, asJSON boo
 	"daemon":     runDaemon,
 	"proxy":      runProxy,
 	"doctor":     runDoctor,
+	// Feature 013.
+	"lock":    runLock,
+	"unlock":  runUnlock,
+	"mcp":     runMCP,
+	"install": runInstall,
 }
 
 // envCtx carries what every env verb needs: output streams, --json, the caller and an engine.
@@ -142,6 +147,10 @@ func (c *envCtx) fail(err error) int {
 		code = api.CodeNotImplemented
 	case errors.Is(err, engine.ErrLimit):
 		code = api.CodeLimit
+	case errors.Is(err, engine.ErrLockLost):
+		code = api.CodeLockLost
+	case errors.Is(err, engine.ErrLockTimeout):
+		code = api.CodeLockTimeout
 	}
 	return c.errorOut(code, ExitError, err.Error(), tail)
 }
@@ -245,6 +254,9 @@ func upForeground(ctx context.Context, args []string, asJSON bool, stdout, stder
 	if !ok {
 		return code
 	}
+	if w := lockWarning(spec); w != "" {
+		fmt.Fprintln(stderr, w)
+	}
 	sess, err := c.engine.Up(ctx, engine.UpOptions{Caller: c.caller, Spec: spec, Profile: *profile, Log: stderr})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -270,6 +282,9 @@ func printSummary(w io.Writer, spec *config.Spec, st *engine.StatusView, hint st
 		line += ")"
 	}
 	fmt.Fprintln(w, line)
+	if l := lockLine(st.Lock); l != "" {
+		fmt.Fprintln(w, l)
+	}
 	tw := tabwriter.NewWriter(w, 0, 8, 2, ' ', 0)
 	for _, p := range spec.Ports {
 		scheme := "tcp"
@@ -399,6 +414,9 @@ func printStatus(w io.Writer, st *engine.StatusView) {
 	if st.Failure != "" {
 		fmt.Fprintf(w, "  failure: %s\n", st.Failure)
 	}
+	if l := lockLine(st.Lock); l != "" {
+		fmt.Fprintln(w, l)
+	}
 	if st.Parent != "" {
 		fmt.Fprintf(w, "  fork of %s (%s worktree)\n", st.Parent, st.ForkMode)
 	}
@@ -475,9 +493,28 @@ func runList(ctx context.Context, args []string, asJSON bool, stdout, stderr io.
 		return c.writeJSON(all)
 	}
 	tw := tabwriter.NewWriter(stdout, 0, 8, 2, ' ', 0)
-	fmt.Fprintln(tw, "SLUG\tSTATE\tPORTS\tWORKTREE")
+	locked := false
+	for _, st := range all {
+		locked = locked || (st.Lock != nil && st.Lock.State != engine.LockNone)
+	}
+	if locked {
+		fmt.Fprintln(tw, "SLUG\tSTATE\tLOCK\tPORTS\tWORKTREE")
+	} else {
+		fmt.Fprintln(tw, "SLUG\tSTATE\tPORTS\tWORKTREE")
+	}
 	for _, st := range all {
 		lo, hi := portSpan(st.Ports)
+		if locked {
+			lock := engine.LockNone
+			if st.Lock != nil {
+				lock = st.Lock.State
+				if st.Lock.Position > 0 {
+					lock += fmt.Sprintf(" #%d", st.Lock.Position)
+				}
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", st.Slug, st.State, lock, fmt.Sprintf("%d-%d", lo, hi), st.Worktree)
+			continue
+		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", st.Slug, st.State, fmt.Sprintf("%d-%d", lo, hi), st.Worktree)
 	}
 	tw.Flush()

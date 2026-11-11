@@ -750,3 +750,36 @@ func TestGracefulShutdown(t *testing.T) {
 		t.Fatal("websocket not closed within 5s of shutdown")
 	}
 }
+
+func TestParkedRouteAnswers503AndReportsActivity(t *testing.T) {
+	var seen []string
+	var mu sync.Mutex
+	s := New(Options{OnRequest: func(r Route) {
+		mu.Lock()
+		seen = append(seen, r.Env)
+		mu.Unlock()
+	}})
+	up := textUpstream(t, "live")
+	s.SetRoutes([]Route{
+		{Host: "web.k7mq.localhost", Env: "k7mq", Port: "web", Parked: true},
+		{Host: "web.abcd.localhost", Upstream: strings.TrimPrefix(up.URL, "http://"), Env: "abcd", Port: "web"},
+	})
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://web.k7mq.localhost:8642/x", nil))
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "`spwn lock --env k7mq`") ||
+		strings.Count(strings.TrimSpace(rec.Body.String()), "\n") != 0 {
+		t.Errorf("parked: %d %q", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://web.abcd.localhost:8642/", nil))
+	if rec.Code != http.StatusOK {
+		t.Errorf("live route: %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://nope.localhost:8642/", nil))
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Join(seen, ",") != "k7mq,abcd" {
+		t.Errorf("activity reported for %v", seen)
+	}
+}

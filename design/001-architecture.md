@@ -103,6 +103,7 @@ killing only the leader would orphan the server.
 | --- | --- | --- |
 | `$XDG_STATE_HOME/spwn/envs/<ulid>.json` | One record per env: resolved spec, port block, data roots, service pgids / container ids, state, parent and children, base snapshot id, timestamps. Written atomically (tmp + rename). | daemon |
 | `$XDG_STATE_HOME/spwn/worktrees/<sha256(path)>` | Worktree path → primary env id plus shared-worktree children. Makes `up` idempotent (one env per worktree). | daemon |
+| `$XDG_STATE_HOME/spwn/locks/<hash(project)>.json` | The env lock of one repo (PRD 013): holders with lease expiry and MCP sessions, the FIFO queue, recent losses. One file, so a release and the next grant are one atomic write. Absent while `[limits] active = 0`. | daemon |
 | `$XDG_STATE_HOME/spwn/lock` | `flock` held by the running daemon. `doctor --fix` takes the same lock, so it either runs against a stopped daemon or routes through the running one. | daemon, doctor |
 | `$XDG_RUNTIME_DIR/spwn/daemon.sock` (fallback: state dir) | The socket. | daemon |
 | `$XDG_CONFIG_HOME/spwn/config.toml` | User config: `port_range` (default `41000-49999`), `data_root`, `worktree_root`, `proxy_listen`, `network_pool` (default `172.28.0.0/14`, /24 per env network), telemetry opt-in. Never in the repo. | user |
@@ -125,8 +126,9 @@ stateDiagram-v2
     starting --> running: app ready, ready hooks, env + AGENT.md written
     running --> degraded: a service exceeded 3 restarts
     degraded --> running: up
-    running --> stopped: idle reaper (services stopped, data kept)
-    stopped --> running: up
+    running --> stopped: idle reaper or env lock release (services stopped, data kept)
+    creating --> stopped: up without a lock slot (parked before provisioning)
+    stopped --> running: up / lock granted
     allocating --> failed: any step fails
     creating --> failed
     provisioning --> failed
@@ -143,6 +145,11 @@ port block is reused if still free, data is left alone if present, a hook is ski
 matches its last success, a running service is not restarted. A failing step marks the env `failed`, keeps its
 logs and tears nothing down. Hook points run exactly where the spec places them: `create`, `provision`, `ready`,
 `pre_fork`, `post_fork`, `pre_snapshot`, `post_reset`, `teardown`.
+
+**Parked** (PRD 013) is `stopped` with `stopped_reason = "lock"`: with `[limits] active ≥ 1`, an env runs only while
+it holds (or, as a fork, shares) a slot of its repo's env lock. `up` without a slot completes `creating` and parks
+before infra services start; a grant resumes it through the same idempotent `up` path, running any `post_fork` or
+`post_reset` hook left pending by a fork or reset made while it was parked.
 
 ## 4. The world fork (R6)
 
@@ -273,7 +280,8 @@ decision 18).
 ## 7. Agent surface
 
 `spwn mcp` serves the spec's tools (`env_status`, `env_logs`, `env_exec`, `env_reset`, `env_snapshot`, `env_fork`;
-`env_destroy` off by default) over stdio with the official MCP Go SDK, and forwards to the daemon as a client.
+`env_destroy` off by default; `env_lock` and `env_unlock` when `[limits] active ≥ 1`, PRD 013) over stdio (MCP's
+JSON-RPC framing; decision 21 for why not the SDK yet), and forwards to the daemon as a client.
 It resolves its env in this order: `SPWN_ENV_ID` in its environment → `.spwn/env` in its cwd → the MCP client's
 `roots/list` → the only env registered for this repo → otherwise every tool returns an error that says how to
 scope it. It refuses any env that is not its own or a descendant of its own. Secret *values* never cross the MCP
@@ -297,10 +305,13 @@ From the current Claude Code hooks, worktrees and MCP documentation:
   tree. `spwn install` therefore registers `spwn worktree create`, which runs `git worktree add` under
   `worktree_root` (default `$XDG_STATE_HOME/spwn/worktrees/<project>/<name>`), runs `spwn up`, and prints the path.
 - `WorktreeRemove` receives `{worktree_path}`; exit 0 means "removed" and nothing else is read, so the hook must
-  delete the directory itself: `spwn worktree remove` = `spwn down` + `git worktree remove`.
-- `SessionStart` (matcher `startup|resume`) runs `spwn up --json` as well. It is idempotent, so resumed sessions
-  bring idle envs back and worktrees created without the hook still get an env. `SessionEnd` has a 1.5 s budget
-  and is not used.
+  delete the directory itself: `spwn worktree remove` = `spwn down` + `git worktree remove`. Neither worktree hook
+  is registered until these two verbs exist (decision 21).
+- `SessionStart` (matcher `startup|resume`) runs `spwn up --no-wait --json` as well. It is idempotent, so resumed
+  sessions bring idle envs back and worktrees created without the hook still get an env; `--no-wait` (also on
+  `spwn worktree create`) parks the env when another session holds the env lock, so the session starts at once
+  (PRD 013 FR-8). `SessionEnd` has a 1.5 s budget and runs `spwn unlock --json --detach`, which returns as soon as
+  the daemon has the job and never starts a daemon (PRD 013 FR-15).
 - `.mcp.json` gets `{"spwn": {"command": "spwn", "args": ["mcp"]}}`. `CLAUDE_PROJECT_DIR` is the **main**
   checkout even in a worktree session, and the stdio server's cwd there is undocumented, which is why `spwn mcp`
   resolves its env the way §7 describes.
@@ -324,7 +335,7 @@ All application code is under `internal/`; `pkg/` stays empty until something mu
 | `paths` | XDG dirs, `data_root`, `worktree_root`, socket path | `Dirs` | read the repo |
 | `config` | Load `spwn.toml` → `extends` → `[profiles.<name>]` → `spwn.local.toml`; raw-map merge (tables merge, hook arrays append, `false` disables) carrying a `keypath → {file, line}` side table; strict typed decode; cross-reference validation reporting the file and line of the layer that set the value | `Spec`, `Load`, `Diagnostic` | do I/O beyond reading the config files |
 | `template` | `{{ ns.key }}` rendering and static validation; dotted lookup only, no logic (not `text/template`) | `Context`, `Render`, `Validate` | reach runtime without `Validate` having passed |
-| `registry` | Env records, worktree index, singleton lock, atomic writes | `Store`, `Env`, `State` | be written outside the daemon or `doctor --fix` |
+| `registry` | Env records, worktree index, singleton lock, env lock records, atomic writes | `Store`, `Env`, `State`, `Lock` | be written outside the daemon or `doctor --fix` |
 | `ports` | Block allocation: `hash(id) mod blocks`, bind probe, offsets, `<NAME>_PORT` export | `Allocator`, `Block` | hand out a block without a bind test |
 | `osproc` | pgid spawn, freeze/thaw, pid + start-time identity, per-OS files | `Spawn`, `Identity`, `Freeze`, `Thaw` | signal a pid instead of a pgid |
 | `probe` | `http`, `tcp`, `cmd`, `log` readiness checks | `Check`, `Wait` | — |
@@ -333,15 +344,15 @@ All application code is under `internal/`; `pkg/` stays empty until something mu
 | `compose` | compose-go v2 loading; `.spwn/compose.override.yml` generation; pure | `Load`, `Override` | edit the user's Compose files |
 | `data` + `data/fs/{zfs,btrfs,apfs,reflink,copy}` + `data/pg` | Materialize / fork / reset entries, quiesce planning, golden snapshots, backends, Postgres specifics | `Backend`, `Plan`, `Quiescer`, `SnapshotID` | copy across filesystems silently; run `sudo` |
 | `worktree` | `clone` / `shared` / `branch` forks, gitdir repair, branch naming | `Forker` | touch the main checkout's branches |
-| `engine` | Verbs and the state machine; `SecretSource` interface with the `env` provider (full `secrets` package is P1, R20) | `Engine`, `UpOptions`, `ForkResult` | write secrets to disk |
+| `engine` | Verbs and the state machine; the env lock (acquire, release, park, lease expiry, `LockTick`); `SecretSource` interface with the `env` provider (full `secrets` package is P1, R20) | `Engine`, `UpOptions`, `ForkResult`, `LockOptions` | write secrets to disk; write lock records outside the daemon |
 | `api` | Wire types shared by `daemon` and `client` | `Request`, `JobEvent` | — |
 | `job` | Job table, log ring, streaming | `Table`, `Job` | — |
 | `daemon` | Socket server, lazy start, supervisor and adoption, reaper, proxy host | `Serve` | spawn with its own environment |
 | `proxy` | `httputil.ReverseProxy`, `<route>.<slug>.<domain>` host parsing, route table | `Server` | bind beyond 127.0.0.1 |
 | `client` | Client side of the socket API, auto-start of the daemon, job streaming | `Client` | — |
 | `cli` | stdlib `flag` subcommands, `--json`, exit codes | `Run` | hold business logic |
-| `mcp` | Spec tools over stdio; env scoping | `Server` | act outside its env and descendants; return secret values |
-| `agentctx` | `.spwn/env`, `.spwn/AGENT.md`, `include_in` import lines | `Write` | include secrets unless `include_secrets` |
+| `mcp` | Spec tools over stdio (JSON-RPC 2.0, stdlib; decision 21); env scoping; holds the env lock's session stream | `Server` | act outside its env and descendants; return secret values |
+| `agentctx` | `.spwn/env`, `.spwn/AGENT.md` (opens with the env lock rule when `active ≥ 1`), `include_in` import lines | `Write` | include secrets unless `include_secrets` |
 | `logtail` | Tail and grep `.spwn/logs` | `Tail` | — |
 | `scaffold` | `spwn init`: draft `spwn.toml` from a Compose file | `Draft` | overwrite an existing `spwn.toml` |
 | `install` | Claude Code hooks and `.mcp.json`, Herdr, Cursor; idempotent edits | `Install` | clobber unrelated settings |
@@ -427,6 +438,21 @@ Recorded here and in the spec's "Decisions" section.
     P0 (R21's reaper stays P1); full copies on filesystems without copy-on-write are announced with their size; env
     networks take /24s from spwn's `network_pool` instead of Docker's ~30 default networks; service, hook, daemon and
     container logs are capped; and the daemon's route refresh reads the registry only when it changed.
+20. **The env lock parks, it does not freeze** (2026-11-11, PRD 013, user-approved): `[limits] active` caps the
+    running envs of a repo (default 0, no cap); the rest are parked, `stopped` with data, ports, worktree and URL
+    kept, because only stopping services gives memory back (`docker pause` and `SIGSTOP` keep it). The lock is a
+    per-repo record in the registry that only the daemon writes; a release parks the holder first and then writes
+    the hand-off once, so a crash leaves at most a free slot, which the daemon's one-second tick grants. CLI locks
+    are leases of `lock_idle` (default 30m) renewed by any activity; MCP locks last as long as the server's
+    session stream (`POST /v1/sessions`), and a restarted daemon keeps a session while its process lives. Waiters
+    are streamed jobs on their own job key; resumes run as jobs on the env, with the waiting caller's environment
+    for secrets. A fork by a holder shares its slot (bounded by `max_forks`). `up --foreground` ignores the lock.
+21. **`spwn mcp` speaks MCP's stdio framing with the standard library** (2026-11-11, PRD 013): newline-delimited
+    JSON-RPC 2.0 with `initialize`, `ping`, `tools/list` and `tools/call`. The official Go SDK (§7, §9.1) was not
+    vendored and brings modules not reviewed here; the transport is one file and can be swapped for the SDK
+    without touching the tools. `spwn install` registers the SessionStart and SessionEnd hooks and `.mcp.json` now,
+    and the worktree hooks only once `spwn worktree create` exists (R11), because `WorktreeCreate` replaces Claude
+    Code's own worktree creation.
 
 ## 11. Build order (P0)
 

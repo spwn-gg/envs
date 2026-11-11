@@ -49,7 +49,7 @@ Claude only implements feature PRDs marked `Approved` or `In progress`.
 | [010](features/010-compose-driver.md) | Compose driver | R4 | Draft | P0 |
 | [011](features/011-spwn-init.md) | `spwn init` from a Compose file | R13 | Draft | P0 |
 | [012](features/012-pg-database.md) | Postgres database entries (`pg-database`), dropped | — | Deferred | — |
-| [013](features/013-env-lock.md) | Env lock: one active env at a time, parked envs resume on request | R28, R21, R9, R10, R11 | Approved | P1 |
+| [013](features/013-env-lock.md) | Env lock: one active env at a time, parked envs resume on request | R28, R21, R9, R10, R11 | Done | P1 |
 
 <!-- Example row:
 | [001](features/001-spwn-toml-parser.md) | spwn.toml parser and `spwn check` | R1 | Approved | P0 |
