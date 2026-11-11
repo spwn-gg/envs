@@ -93,16 +93,23 @@ next: spwn up
 
 ## Acceptance criteria
 
-- [ ] Golden tests over fixture Compose files (a Go API with Postgres and Redis; a Node app with MySQL; a
+- [x] Golden tests over fixture Compose files (a Go API with Postgres and Redis; a Node app with MySQL; a
       Compose file with `extends`, an override file and `.env` interpolation; a file with no published ports) give
-      the expected `spwn.toml`, and each output passes `spwn check`.
-- [ ] `spwn init` with an existing `spwn.toml` exits 1 and leaves it unchanged; `--stdout` prints the draft.
-- [ ] With no Compose file, the minimal draft passes `spwn check`.
+      the expected `spwn.toml`, and each output passes `spwn check` (`internal/scaffold`, `TestDraftGolden`; fixtures
+      and goldens under `internal/scaffold/testdata/`).
+- [x] `spwn init` with an existing `spwn.toml` exits 1 and leaves it unchanged; `--stdout` prints the draft
+      (`internal/cli`, `TestInitNeverOverwrites`).
+- [x] With no Compose file, the minimal draft passes `spwn check` (`TestDraftGolden/minimal`,
+      `TestInitWithoutComposeFile`).
 - [ ] On a fixture Compose file shaped like the bench world (`testdata/compose-world/`: Postgres, Redis, a Go API),
       `spwn init && spwn up && spwn fork` works with no edits (integration_docker), and the fork's Postgres rows
-      match the parent's.
-- [ ] Running `init` twice on the same input with `--stdout` gives identical bytes.
-- [ ] `init` makes no network call and does not need Docker running (tested with no `docker` on PATH).
+      match the parent's. *Not yet verifiable:* the fixture and its draft exist (`testdata/compose-world/`,
+      `TestDraftGolden/compose-world`), but `spwn up` refuses compose services until PRD 010 lands; tick this once
+      010 is in and the integration_docker run passes.
+- [x] Running `init` twice on the same input with `--stdout` gives identical bytes (`TestInitStdoutIsDeterministic`;
+      `TestDraftGolden` also compares two runs).
+- [x] `init` makes no network call and does not need Docker running (`TestDraftGolden` runs with an empty `PATH`;
+      the drafter has no exec or net call).
 
 ## Out of scope
 
@@ -128,6 +135,35 @@ next: spwn up
   this PRD needed; status moved from Draft to In progress. The Compose runtime driver (010) stays out of scope: the
   draft uses `compose = "<name>"` and `[compose].files`, which `internal/config` already accepts, so the draft passes
   `spwn check` before 010 lands; `spwn up` on it waits for 010.
+- **Decision (2026-11-11):** Compose discovery looks only in the worktree root, not in parent directories as
+  `docker compose` also does, because `spwn.toml` is written there and a Compose file above the repository is not
+  this repository's stack. `--compose` paths are relative to the caller's directory.
+- **Decision (2026-11-11):** service order comes from the Compose files themselves. compose-go's model keeps
+  services in a map, so `scaffold` reads the `services:` keys of each file with compose-go's own YAML parser
+  (`go.yaml.in/yaml/v4`, a new direct dependency recorded in design §9.1 and §10) and appends anything only
+  compose-go knows about, sorted.
+- **Decision (2026-11-11):** "stated in the Compose file" for `POSTGRES_PASSWORD` means literally: a value that
+  reaches the service through `${…}` interpolation (`.env`, the environment) or `env_file:` is never copied into
+  `url`; the url is written without a password and carries a `# TODO secrets` comment plus a note. `POSTGRES_USER`
+  and `POSTGRES_DB` are taken after interpolation. The same raw scan follows one level of `extends: { file }`.
+- **Decision (2026-11-11):** a known infra image whose data directory has no volume at all gets no `[data.*]`
+  entry (FR-6 says a volume is what makes one) and a note saying there is nothing to fork; a bind mount there gets
+  the entry plus the "path no longer used" note from Edge cases. Known images with `build:` count as app code
+  (FR-7), since the image name no longer says what runs.
+- **Decision (2026-11-11):** data entries are named `<service>data`, with the single exception `pgdata` for a
+  Postgres service called `postgres`, `postgresql` or `pg`, which keeps the Interface example and the bench world's
+  name. Port names and service keys are made valid identifiers (`.` → `-`); clashes get the `<service>-` prefix as
+  in Edge cases, then a numeric suffix.
+- **Decision (2026-11-11):** `--json` returns `{path, name, files, services, ports, notes}`; with `--stdout` the
+  `path` is empty and a `draft` field carries the TOML, since stdout holds one JSON document. The human summary
+  always goes to stderr, so `--stdout` leaves stdout as the bare draft.
+- **Decision (2026-11-11):** the macOS note (FR-11) is a note in the summary and `--json`, not a comment in the
+  file, so the file is byte-identical across platforms (NFR-1) and the golden tests pin `GOOS`.
+- **Deviation:** Compose `depends_on` is not carried over; spwn's stages order infra before app and PRD 010 FR-4
+  leaves ordering to spwn. Worth revisiting if app-to-app ordering matters in practice.
+- **Open:** the well-known-port table was extended beyond the FR-5 list with 15672 (`rabbitmq`), 11211
+  (`memcached`), 9092 (`kafka`), 1025 (`smtp`), and MinIO's 9000/9001 (`s3`, `minio-console`) when the image is
+  MinIO. Add to it as users report ports.
 - **Decision (proposed):** keep stateful services as Compose services rather than converting them to `image`
   services: the user's Compose file stays the source of truth for images and settings, which is the adoption
   story R4 and R13 promise.
