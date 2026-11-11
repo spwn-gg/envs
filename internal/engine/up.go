@@ -379,6 +379,9 @@ func (s *Session) bringUp(ctx context.Context, caller Caller, lc lifecycle) erro
 	if err := s.runHooks(ctx, config.HookReady); err != nil {
 		return err
 	}
+	if err := s.writeAgentContext(ctx); err != nil {
+		return &StepError{Step: "agent context", Err: err}
+	}
 	s.mu.Lock()
 	s.env.PendingHooks = nil
 	s.mu.Unlock()

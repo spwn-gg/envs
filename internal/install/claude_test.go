@@ -11,8 +11,8 @@ func TestMergeClaudeSettingsIsIdempotent(t *testing.T) {
 	if err != nil || !changed {
 		t.Fatalf("empty settings: %v %v", changed, err)
 	}
-	for _, want := range []string{`"spwn up --no-wait --json"`, `"spwn worktree create --no-wait"`,
-		`"spwn unlock --json --detach"`, `"SessionEnd"`, `"startup|resume"`} {
+	for _, want := range []string{`"spwn up --no-wait --json"`, `"spwn unlock --json --detach"`, `"SessionEnd"`,
+		`"startup|resume"`} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("settings lack %s:\n%s", want, out)
 		}

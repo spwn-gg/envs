@@ -17,15 +17,23 @@ type HookEntry struct {
 	Command string
 }
 
-// ClaudeCodeHooks are the hooks `spwn install` registers for Claude Code. SessionStart and WorktreeCreate pass
-// --no-wait, so with the env lock on a session starts at once and its agent waits for the lock itself; with the
-// lock off the flag changes nothing. SessionEnd gives the lock back without blocking the 1.5 s hook budget.
+// ClaudeCodeHooks are the hooks `spwn install` registers for Claude Code. SessionStart passes --no-wait, so with
+// the env lock on a session starts at once and its agent waits for the lock itself; with the lock off the flag
+// changes nothing. SessionEnd gives the lock back without blocking the 1.5 s hook budget (PRD 013 FR-8, FR-15).
 func ClaudeCodeHooks() []HookEntry {
+	return []HookEntry{
+		{Event: "SessionStart", Matcher: "startup|resume", Command: "spwn up --no-wait --json"},
+		{Event: "SessionEnd", Command: "spwn unlock --json --detach"},
+	}
+}
+
+// WorktreeHooks are the worktree hooks design §8.1 calls for, with --no-wait on creation (FR-8). They are not
+// registered yet: Claude Code's WorktreeCreate replaces its own worktree creation, and `spwn worktree create` does
+// not exist until R11, so registering them now would break `claude --worktree`.
+func WorktreeHooks() []HookEntry {
 	return []HookEntry{
 		{Event: "WorktreeCreate", Command: "spwn worktree create --no-wait"},
 		{Event: "WorktreeRemove", Command: "spwn worktree remove"},
-		{Event: "SessionStart", Matcher: "startup|resume", Command: "spwn up --no-wait --json"},
-		{Event: "SessionEnd", Command: "spwn unlock --json --detach"},
 	}
 }
 
@@ -34,6 +42,10 @@ func ClaudeCodeHooks() []HookEntry {
 // an existing spwn entry (same event, same first two words) is updated in place, so running it twice is a no-op.
 // The output is indented with two spaces.
 func MergeClaudeSettings(existing []byte) ([]byte, bool, error) {
+	return mergeHooks(existing, ClaudeCodeHooks())
+}
+
+func mergeHooks(existing []byte, entries []HookEntry) ([]byte, bool, error) {
 	root := &object{}
 	if len(bytes.TrimSpace(existing)) > 0 {
 		if err := json.Unmarshal(existing, root); err != nil {
@@ -47,7 +59,7 @@ func MergeClaudeSettings(existing []byte) ([]byte, bool, error) {
 		}
 	}
 	changed := false
-	for _, h := range ClaudeCodeHooks() {
+	for _, h := range entries {
 		var groups []hookGroup
 		if raw, ok := hooks.get(h.Event); ok {
 			if err := json.Unmarshal(raw, &groups); err != nil {
@@ -71,7 +83,12 @@ func MergeClaudeSettings(existing []byte) ([]byte, bool, error) {
 		return nil, false, err
 	}
 	root.set("hooks", hb)
-	flat, err := json.Marshal(root)
+	return indent(root)
+}
+
+// indent encodes o with two-space indentation and a trailing newline.
+func indent(o *object) ([]byte, bool, error) {
+	flat, err := json.Marshal(o)
 	if err != nil {
 		return nil, false, err
 	}
