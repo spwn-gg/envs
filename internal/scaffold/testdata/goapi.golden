@@ -1,0 +1,81 @@
+# spwn.toml drafted by spwn init from docker-compose.yml.
+# Lines marked "spwn init:" are guesses; check them. `spwn check` validates the file, `spwn up` brings the
+# env up. The Compose file stays the source of truth for images and settings; spwn only adds per-env ports,
+# readiness and forkable data on top of it.
+
+version = 1
+name = "goapi"
+
+[compose]
+files = ["docker-compose.yml"]
+
+[ports.pg]
+protocol = "tcp"  # spwn init: 5432 published by postgres; the well-known Postgres port
+
+[ports.redis]
+protocol = "tcp"  # spwn init: 6379 published by redis; the well-known Redis port
+
+[ports.api-8080]  # spwn init: 8080 published by api; http, so the env gets a preview URL
+
+[ports.api-9090]  # spwn init: 9090 published by api; http, so the env gets a preview URL
+
+[services.postgres]
+compose = "postgres"
+stage = "infra"  # spwn init: known image postgres:16
+ports = { 5432 = "pg" }
+data = "pgdata"
+ready = { cmd = "pg_isready -h 127.0.0.1" }  # spwn init: runs inside the container
+
+[services.redis]
+compose = "redis"
+stage = "infra"  # spwn init: known image redis:7-alpine
+ports = { 6379 = "redis" }
+data = "redisdata"
+ready = { cmd = "redis-cli ping" }  # spwn init: runs inside the container
+
+[services.api]
+compose = "api"
+stage = "app"  # spwn init: built from source, so it is app code
+ports = { 8080 = "api-8080", 9090 = "api-9090" }
+ready = { http = "/" }  # spwn init: guessed; set the path your health check answers on
+# TODO secrets: STRIPE_KEY is not copied; declare it in [secrets] and set secrets = true on the service
+
+[services.worker]
+compose = "worker"
+stage = "app"  # spwn init: built from source, so it is app code
+# TODO spwn init: no published http port and no known image; add ready = { log = "listening" } or ready = { cmd = "..." }
+# TODO secrets: SENDGRID_TOKEN is not copied; declare it in [secrets] and set secrets = true on the service
+
+[data.pgdata]
+kind = "dir"
+service = "postgres"
+mount = "/var/lib/postgresql/data"  # spwn init: Compose volume "pgdata"
+fork = "auto"  # spwn init: snapshot on ZFS or btrfs, else a copy-on-write clone; every fork starts with the parent's rows
+url = "postgres://app:devpass@127.0.0.1:{{ ports.pg }}/orders?sslmode=disable"  # spwn init: from POSTGRES_* in the Compose file
+
+[data.redisdata]
+kind = "dir"
+service = "redis"
+mount = "/data"  # spwn init: Compose volume "redisdata"
+fork = "empty"  # spwn init: a cache: forks start cold and warm up on their own
+
+# spwn init: migrations and seeds cannot be inferred from a Compose file. To start every env, and every
+# fork, from a seeded database, add a provision hook that migrates it and a golden snapshot keyed by the
+# hook's inputs, then set source = "snapshot:seeded" on [data.pgdata]. spwn builds the snapshot once and
+# rebuilds it only when those inputs change.
+#
+# [[hooks.provision]]
+# name = "migrate"
+# run = "make migrate"  # runs on the host; use in = "postgres" to run inside the container instead
+# inputs = ["db/migrations/**"]
+#
+# [snapshots.seeded]
+# data = ["pgdata"]
+# inputs = ["db/migrations/**", "db/seeds/**"]
+
+--- notes ---
+api: readiness guessed as http "/" on port api-8080; check it
+api: STRIPE_KEY is not copied; declare it in [secrets] and set secrets = true on the service
+worker: no published port and unknown image; no readiness check
+worker: SENDGRID_TOKEN is not copied; declare it in [secrets] and set secrets = true on the service
+add [snapshots.seeded] and a provision hook for migrations (commented examples included)

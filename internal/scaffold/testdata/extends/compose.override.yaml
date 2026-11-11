@@ -1,0 +1,12 @@
+services:
+  api:
+    environment:
+      DEBUG: "1"
+  mail:
+    image: axllent/mailpit
+    ports:
+      - "1025:1025"
+      - "8025:8025"
+  debugger:
+    image: busybox
+    profiles: ["debug"]
