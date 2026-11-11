@@ -1,0 +1,331 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "spwn System Architecture",
+    "quality_profile": "showcase",
+    "viewBox": [
+      1180,
+      640
+    ],
+    "views": [
+      {
+        "id": "command-path",
+        "label": "Command path",
+        "focus": [
+          "cli",
+          "api",
+          "engine",
+          "drivers",
+          "services"
+        ],
+        "note": "A host hook runs a verb; the daemon turns it into a job and the engine drives the services."
+      },
+      {
+        "id": "agent-surface",
+        "label": "Agent surface",
+        "focus": [
+          "mcp",
+          "api",
+          "engine",
+          "data"
+        ],
+        "note": "The agent forks or resets its own env over stdio MCP; the server never sees another env."
+      },
+      {
+        "id": "preview-path",
+        "label": "Preview path",
+        "focus": [
+          "browser",
+          "proxy",
+          "services"
+        ],
+        "note": "Each env gets a *.localhost URL routed by the daemon's loopback-only proxy."
+      },
+      {
+        "id": "state",
+        "label": "State and data",
+        "focus": [
+          "cli",
+          "engine",
+          "registry",
+          "data"
+        ],
+        "note": "The daemon is the only writer of the registry; data roots fork with copy-on-write."
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "cli",
+      "type": "frontend",
+      "label": "spwn CLI",
+      "sublabel": "hooks · Herdr · humans",
+      "tag": "thin client · --json",
+      "pos": [
+        40,
+        130
+      ],
+      "size": [
+        160,
+        64
+      ]
+    },
+    {
+      "id": "mcp",
+      "type": "frontend",
+      "label": "spwn mcp",
+      "sublabel": "agent's stdio MCP",
+      "tag": "env-scoped tools",
+      "pos": [
+        40,
+        270
+      ],
+      "size": [
+        160,
+        64
+      ]
+    },
+    {
+      "id": "browser",
+      "type": "external",
+      "label": "Browser",
+      "sublabel": "api.<slug>.localhost",
+      "pos": [
+        40,
+        380
+      ],
+      "size": [
+        160,
+        64
+      ]
+    },
+    {
+      "id": "api",
+      "type": "backend",
+      "label": "Socket API",
+      "sublabel": "unix socket · jobs",
+      "tag": "internal/daemon · job",
+      "pos": [
+        340,
+        200
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "engine",
+      "type": "backend",
+      "label": "Engine",
+      "sublabel": "verbs · state machine",
+      "tag": "internal/engine",
+      "pos": [
+        650,
+        200
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "registry",
+      "type": "database",
+      "label": "Registry",
+      "sublabel": "envs · ports · lock",
+      "tag": "daemon is sole writer",
+      "pos": [
+        650,
+        50
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "data",
+      "type": "database",
+      "label": "Data layer",
+      "sublabel": "[data.*] CoW snapshots",
+      "tag": "ZFS · btrfs · APFS",
+      "pos": [
+        650,
+        380
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "drivers",
+      "type": "backend",
+      "label": "Drivers",
+      "sublabel": "process · container · compose",
+      "tag": "docker CLI, not SDK",
+      "pos": [
+        960,
+        200
+      ],
+      "size": [
+        180,
+        64
+      ]
+    },
+    {
+      "id": "proxy",
+      "type": "security",
+      "label": "Reverse proxy",
+      "sublabel": "*.localhost on :8642",
+      "tag": "binds 127.0.0.1 only",
+      "pos": [
+        340,
+        380
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "services",
+      "type": "backend",
+      "label": "Env services",
+      "sublabel": "processes · containers",
+      "tag": "outlive the daemon",
+      "pos": [
+        960,
+        520
+      ],
+      "size": [
+        180,
+        64
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "spwn daemon · one per user · exits when idle",
+      "wraps": [
+        "api",
+        "engine",
+        "registry",
+        "data",
+        "drivers",
+        "proxy"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "cli-to-daemon",
+      "from": "cli",
+      "to": "api",
+      "label": "unix socket"
+    },
+    {
+      "id": "mcp-to-daemon",
+      "from": "mcp",
+      "to": "api"
+    },
+    {
+      "id": "cli-reads-registry",
+      "from": "cli",
+      "to": "registry",
+      "label": "read-only verbs",
+      "variant": "dashed",
+      "fromSide": "top",
+      "toSide": "left"
+    },
+    {
+      "id": "jobs-to-engine",
+      "from": "api",
+      "to": "engine",
+      "label": "jobs",
+      "variant": "emphasis"
+    },
+    {
+      "id": "engine-writes-registry",
+      "from": "engine",
+      "to": "registry",
+      "label": "atomic writes",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "engine-forks-data",
+      "from": "engine",
+      "to": "data",
+      "label": "fork · reset",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "labelDy": 70
+    },
+    {
+      "id": "engine-drives-drivers",
+      "from": "engine",
+      "to": "drivers",
+      "label": "Start / Stop",
+      "variant": "emphasis"
+    },
+    {
+      "id": "drivers-spawn",
+      "from": "drivers",
+      "to": "services",
+      "label": "setpgid · docker CLI",
+      "variant": "emphasis",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "labelDy": 130
+    },
+    {
+      "id": "browser-to-proxy",
+      "from": "browser",
+      "to": "proxy",
+      "label": "HTTP",
+      "variant": "security"
+    },
+    {
+      "id": "proxy-to-services",
+      "from": "proxy",
+      "to": "services",
+      "label": "127.0.0.1:<port>",
+      "variant": "security",
+      "fromSide": "bottom",
+      "toSide": "left"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "One binary, three roles",
+      "items": [
+        "CLI and MCP server are thin clients over the daemon's unix socket",
+        "Read-only verbs read the registry directly and need no daemon",
+        "Long verbs are jobs; the API returns an id and streams the log"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "World fork",
+      "items": [
+        "Data roots fork with ZFS, btrfs or APFS copy-on-write under data_root",
+        "Worktrees clone as siblings so node_modules reflinks instead of copying",
+        "Mutations serialize per env, so forking A never waits for B"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Safety rules",
+      "items": [
+        "Caller's environment and cwd travel with every request",
+        "Services spawn with setpgid, log to .spwn/logs and survive a daemon crash",
+        "Proxy and containers bind 127.0.0.1 only; secrets never hit disk or MCP"
+      ]
+    }
+  ]
+}
