@@ -361,7 +361,9 @@ func TestLockUpWaitsAndTimesOut(t *testing.T) {
 		t.Errorf("timeout error does not name the holder and position: %v", err)
 	}
 	e2 := s2.Env()
-	t.Cleanup(func() { _ = w.e.Down(ctx, DownOptions{Caller: caller(spec2.Root), ID: e2.ID, Spec: spec2, Force: true}) })
+	t.Cleanup(func() {
+		_ = w.e.Down(ctx, DownOptions{Caller: caller(spec2.Root), ID: e2.ID, Spec: spec2, Force: true})
+	})
 	if rec := w.env(e2.ID); !rec.Parked() || w.lock().Position(e2.ID) != 1 {
 		t.Fatalf("after timeout: %+v queue %+v", rec, w.lock().Queue)
 	}
