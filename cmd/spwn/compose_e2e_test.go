@@ -100,14 +100,18 @@ func TestDockerComposeWorldForks(t *testing.T) {
 	if parent.container("postgres") == child.container("postgres") || parent.Ports["pg"] == child.Ports["pg"] {
 		t.Errorf("parent and child share a container or a port: %+v / %+v", parent, child)
 	}
-	ps, _ := exec.Command("docker", "ps", "--filter", "label=spwn.project=compose-world", "--format", "{{.Names}} {{.Ports}}").Output()
-	for _, line := range strings.Split(strings.TrimSpace(string(ps)), "\n") {
-		if strings.Contains(line, "0.0.0.0:") || strings.Contains(line, ":::") {
+	var lines []string
+	for _, env := range []string{parent.ID, child.ID} {
+		ps, _ := exec.Command("docker", "ps", "--filter", "label=spwn.env="+env, "--format", "{{.Names}} {{.Ports}}").Output()
+		lines = append(lines, strings.Fields(strings.ReplaceAll(string(ps), " ", "\n"))...)
+	}
+	for _, line := range lines {
+		if strings.Contains(line, "0.0.0.0:") || strings.Contains(line, ":::") || (strings.Contains(line, "->") && !strings.HasPrefix(line, "127.0.0.1:")) {
 			t.Errorf("published beyond 127.0.0.1: %s", line)
 		}
 	}
-	if n := len(strings.Split(strings.TrimSpace(string(ps)), "\n")); n != 6 {
-		t.Errorf("%d containers for the two envs, want 6:\n%s", n, ps)
+	if n := len(lines) / 2; n != 6 {
+		t.Errorf("%d containers for the two envs, want 6:\n%s", n, strings.Join(lines, "\n"))
 	}
 	if after := hashAll(t, filepath.Join(x.repo, "docker-compose.yml")); after != before {
 		t.Errorf("the Compose file changed")

@@ -47,7 +47,7 @@ Claude only implements feature PRDs marked `Approved` or `In progress`.
 | [008](features/008-preview-proxy.md) | Preview proxy | R14 | Done | P0 |
 | [009](features/009-doctor.md) | spwn doctor | NFR reliability | Done | P0 |
 | [010](features/010-compose-driver.md) | Compose driver | R4 | In progress | P0 |
-| [011](features/011-spwn-init.md) | `spwn init` from a Compose file | R13 | In progress | P0 |
+| [011](features/011-spwn-init.md) | `spwn init` from a Compose file | R13 | Done | P0 |
 | [012](features/012-pg-database.md) | Postgres database entries (`pg-database`), dropped | — | Deferred | — |
 | [013](features/013-env-lock.md) | Env lock: one active env at a time, parked envs resume on request | R28, R21, R9, R10, R11 | Done | P1 |
 

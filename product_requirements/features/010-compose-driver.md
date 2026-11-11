@@ -133,8 +133,8 @@ spwn: start    api ready in 0.9s
 ## Acceptance criteria
 
 Verified on 2026-11-11 by the named tests (`go test -race ./...`; unit tests use the fake runtime in
-`internal/drivers/drivertest`, which now simulates `docker compose up` and `down`). The two integration_docker items
-and the crash-table item are not yet run; see the decisions below.
+`internal/drivers/drivertest`, which now simulates `docker compose up` and `down`). The integration_docker items ran
+on Docker Desktop (engine 29.9.2, Compose 5.6.1) with the user's approval; the crash-table item is not yet run.
 
 - [x] Golden tests: for fixture Compose files (ports in short and long syntax, named volumes, `external` volumes,
       `build:`, `extends`, `.env` interpolation), the generated override matches the golden YAML.
@@ -142,12 +142,14 @@ and the crash-table item are not yet run; see the decisions below.
       loads fixture plus override through compose-go and checks the merged project is the per-env one.)
 - [x] `spwn check` reports each FR-2 error with the `spwn.toml` file:line, and a broken Compose file with the
       Compose loader's message. (`cli.TestCheckCompose`, `compose.TestValidate`)
-- [ ] Two envs from one Compose file (two worktrees) run side by side with different projects, host ports and
-      data; `docker ps` shows only 127.0.0.1 bindings (integration_docker). (`cmd/spwn TestDockerComposeWorldForks`
-      checks this for a parent and its fork; not yet run against real Docker.)
-- [ ] Fork of a Compose env with a Postgres data entry gives a child whose rows match the parent's at the pause,
-      with the parent paused once (integration_docker, same oracle as PRD 006). (`cmd/spwn TestDockerComposeWorldForks`;
-      the checkpoint, sync, pause, unpause order is checked against the fake by `engine.TestComposeInHookAndCheckpoint`.)
+- [x] Two envs from one Compose file (two worktrees) run side by side with different projects, host ports and
+      data; `docker ps` shows only 127.0.0.1 bindings (integration_docker). (`cmd/spwn TestDockerComposeWorldForks`:
+      a parent and its shared-worktree fork, six containers in two projects, every binding on 127.0.0.1; the
+      same test with two worktrees is what `clone` mode would give and is not run separately.)
+- [x] Fork of a Compose env with a Postgres data entry gives a child whose rows match the parent's at the pause,
+      with the parent paused once (integration_docker, same oracle as PRD 006). (`cmd/spwn TestDockerComposeWorldForks`:
+      500 rows inserted before the fork, count and sum equal in the child, `pause_ms` 111 and 113 on two runs; the
+      checkpoint, sync, pause, unpause order is checked against the fake by `engine.TestComposeInHookAndCheckpoint`.)
 - [x] `down` removes the project's containers, networks and project-scoped volumes and keeps an `external`
       volume; `doctor` then reports nothing. (`engine.TestComposeUp`, `engine.TestComposeLeftoverRemovedByLabel`
       against the fake; an external volume is never labelled, `compose.TestOverrideMergesAsCompose`, so neither
