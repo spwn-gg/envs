@@ -7,7 +7,7 @@ This folder defines **what** spwn should do. `CLAUDE.md` at the repo root covers
 | File | Purpose | Read when |
 |------|---------|-----------|
 | [`overview.md`](overview.md) | Summary, problem, goals and non-goals, users, key workflows, success metrics, roadmap, open decisions | Always, first |
-| [`requirements.md`](requirements.md) | Requirements backlog (R1–R27 with priorities), non-functional targets, architecture, implementation recommendations | Before any feature work |
+| [`requirements.md`](requirements.md) | Requirements backlog (R1–R28 with priorities), non-functional targets, architecture, implementation recommendations | Before any feature work |
 | [`strategy.md`](strategy.md) | Positioning, competitive analysis, packaging and pricing, risks, sources | Product and business decisions; not needed to implement features |
 | [`features/`](features/) | One PRD per feature (`NNN-short-name.md`), each covering one or more R-IDs | When building that feature |
 | [`features/_template.md`](features/_template.md) | Template for a new feature PRD. Copy it, don't edit it. | When drafting a feature |
@@ -49,6 +49,7 @@ Claude only implements feature PRDs marked `Approved` or `In progress`.
 | [010](features/010-compose-driver.md) | Compose driver | R4 | Draft | P0 |
 | [011](features/011-spwn-init.md) | `spwn init` from a Compose file | R13 | Draft | P0 |
 | [012](features/012-pg-database.md) | Postgres database entries (`pg-database`), dropped | — | Deferred | — |
+| [013](features/013-env-lock.md) | Env lock: one active env at a time, parked envs resume on request | R28, R21, R9, R10, R11 | Approved | P1 |
 
 <!-- Example row:
 | [001](features/001-spwn-toml-parser.md) | spwn.toml parser and `spwn check` | R1 | Approved | P0 |

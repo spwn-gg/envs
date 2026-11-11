@@ -37,6 +37,7 @@ P0 ships in the 4-week validation release; P1 completes v1.0; P2 is the team ser
 | R25 | More secrets providers (Doppler, Infisical, Vault) | P2 | Moved down |
 | R26 | Remote data drivers: Neon or Xata branches for teams with cloud per-PR environments | P2 | New |
 | R27 | Import `devcontainer.json`; documented Tilt recipe | P2 | — |
+| R28 | Env lock: `[limits] active` caps running envs per repo; `env_lock`/`env_unlock` park and resume envs with data, ports and URL kept | P1 | New on 2026-11-11 (user): two worktrees cost two stacks of memory; only stopping services with data kept gives it back. PRD 013 |
 
 ## Non-functional requirements
 
