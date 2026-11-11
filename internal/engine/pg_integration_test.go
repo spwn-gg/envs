@@ -40,7 +40,8 @@ func TestPostgresForkConsistency(t *testing.T) {
 		`psql -q -h 127.0.0.1 -p {{ ports.pg }} -U postgres -c "create table if not exists t (id bigserial primary key, v int not null)"`)
 	loader := &config.Service{Name: "loader", Driver: config.DriverProcess, Stage: config.StageApp,
 		Restart: config.RestartNo, Cwd: "{{ worktree.path }}", StopSignal: "SIGTERM", StopTimeout: 5 * time.Second,
-		Run: `while true; do psql -q -h 127.0.0.1 -p {{ ports.pg }} -U postgres -c "insert into t (v) select g from generate_series(1, 50) g" >/dev/null || exit 1; done`}
+		// Children idle: their own inserts would follow recovery's sequence skip-ahead and blur the check below.
+		Run: `[ -n "$SPWN_PARENT_ID" ] && exec sleep 86400; while true; do psql -q -h 127.0.0.1 -p {{ ports.pg }} -U postgres -c "insert into t (v) select g from generate_series(1, 50) g" >/dev/null || exit 1; done`}
 	spec.Services["loader"] = loader
 
 	ctx := context.Background()
@@ -53,7 +54,7 @@ func TestPostgresForkConsistency(t *testing.T) {
 		t.Fatalf("fork: %v", err)
 	}
 	t.Logf("pause %d ms", res.PauseMS)
-	// Stop the child's loader so its row count holds still, then inspect.
+	// The child's loader idles (see above); stop it anyway before inspecting.
 	cenv := child.Env()
 	_ = e.deps.Process.Stop(ctx, child.svcs["loader"])
 	q := func(port int, sql string) string {

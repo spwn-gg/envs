@@ -5,6 +5,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"net/netip"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/spwn-gg/envs/internal/config"
 	"github.com/spwn-gg/envs/internal/drivers"
 	"github.com/spwn-gg/envs/internal/drivers/container"
+	"github.com/spwn-gg/envs/internal/paths"
 	"github.com/spwn-gg/envs/internal/registry"
 )
 
@@ -21,7 +23,8 @@ func dockerEngine(t *testing.T) *Engine {
 	t.Helper()
 	e := newTestEngine(t, t.TempDir())
 	e.deps.Runtime = drivers.DockerCLI{}
-	e.containers = container.New(e.deps.Runtime)
+	e.deps.NetworkPool = netip.MustParsePrefix(paths.DefaultNetworkPool)
+	e.containers = container.New(e.deps.Runtime).WithSubnetPool(e.deps.NetworkPool)
 	if err := e.containers.Available(context.Background(), nil); err != nil {
 		t.Skipf("no container runtime: %v", err)
 	}
@@ -77,6 +80,7 @@ func TestDockerPostgresRedis(t *testing.T) {
 		_ = e.Down(ctx, DownOptions{Caller: caller(root), Worktree: root, Spec: spec})
 	})
 	env := s.Env()
+	checkNetworkAndLogs(t, e, &env)
 	psqlIn(t, e, env, "insert into t (v) values (42)")
 	if got := psqlIn(t, e, env, "select v from t"); got != "42" {
 		t.Errorf("row = %q", got)
@@ -101,6 +105,36 @@ func TestDockerPostgresRedis(t *testing.T) {
 	}
 	if exists(env.DataRoot) {
 		t.Errorf("data root left")
+	}
+}
+
+// checkNetworkAndLogs asserts the resource bounds against real Docker: the env network's subnet is a /24 from the
+// network pool, and every container uses the rotating local log driver.
+func checkNetworkAndLogs(t *testing.T, e *Engine, env *registry.Env) {
+	t.Helper()
+	ctx := context.Background()
+	var out bytes.Buffer
+	if _, err := e.deps.Runtime.Run(ctx, drivers.Call{Args: []string{"network", "inspect", "--format",
+		"{{range .IPAM.Config}}{{.Subnet}} {{end}}", networkName(env)}, Stdout: &out}); err != nil {
+		t.Fatalf("network inspect: %v", err)
+	}
+	sub, err := netip.ParsePrefix(strings.TrimSpace(out.String()))
+	if err != nil {
+		t.Fatalf("network %s subnet %q: %v", networkName(env), out.String(), err)
+	}
+	if sub.Bits() != 24 || !e.deps.NetworkPool.Contains(sub.Addr()) {
+		t.Errorf("network %s subnet %s is not a /24 in %s", networkName(env), sub, e.deps.NetworkPool)
+	}
+	for name := range env.Services {
+		out.Reset()
+		if _, err := e.deps.Runtime.Run(ctx, drivers.Call{Args: []string{"inspect", "--format",
+			"{{.HostConfig.LogConfig.Type}} {{index .HostConfig.LogConfig.Config \"max-size\"}}",
+			containerName(env, name)}, Stdout: &out}); err != nil {
+			t.Fatalf("inspect %s: %v", name, err)
+		}
+		if got := strings.TrimSpace(out.String()); got != "local 10m" {
+			t.Errorf("%s log config = %q, want local 10m", name, got)
+		}
 	}
 }
 
