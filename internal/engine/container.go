@@ -17,7 +17,8 @@ import (
 	"github.com/spwn-gg/envs/internal/registry"
 )
 
-// svcDriver is what the engine needs from a service driver; process.Driver and container.Driver implement it.
+// svcDriver is what the engine needs from a service driver; process.Driver, container.Driver and compose.Driver
+// implement it.
 type svcDriver interface {
 	Start(ctx context.Context, svc drivers.Service) (drivers.Status, error)
 	Stop(ctx context.Context, svc drivers.Service) error
@@ -25,7 +26,10 @@ type svcDriver interface {
 }
 
 func (e *Engine) driverFor(ds drivers.Service) svcDriver {
-	if ds.Container != nil {
+	switch {
+	case ds.Compose != nil:
+		return e.compose
+	case ds.Container != nil:
 		return e.containers
 	}
 	return e.deps.Process
@@ -35,9 +39,10 @@ func isContainer(svc *config.Service) bool {
 	return svc != nil && svc.Driver == config.DriverContainer
 }
 
+// hasContainers reports whether any service runs in a container spwn drives: image or compose services.
 func hasContainers(spec *config.Spec) bool {
 	for _, svc := range spec.Services {
-		if isContainer(svc) {
+		if runsInContainer(svc) {
 			return true
 		}
 	}

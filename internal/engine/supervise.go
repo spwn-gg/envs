@@ -178,15 +178,23 @@ func (s *Session) adopt(ctx context.Context) error {
 		return err
 	}
 	s.wc = wc
+	if err := s.prepareCompose(ctx); err != nil {
+		return err
+	}
 	order := sortServicesReverseDeps(s.spec)
 	for i, j := 0, len(order)-1; i < j; i, j = i+1, j-1 {
 		order[i], order[j] = order[j], order[i]
 	}
+	s.mu.Lock()
+	if s.compose != nil {
+		order = append(sortedKeys(s.compose.extra), order...)
+	}
+	s.mu.Unlock()
 	degraded := false
 	for _, name := range order {
-		svc := s.spec.Services[name]
+		svc := s.service(name)
 		rec, recorded := s.env.Services[name]
-		if svc == nil || !recorded || (svc.Driver != config.DriverProcess && svc.Driver != config.DriverContainer) {
+		if svc == nil || !recorded || svc.Driver == config.DriverExternal {
 			continue
 		}
 		ds, err := s.buildService(svc)
@@ -292,7 +300,7 @@ func (s *Session) Hold(ctx context.Context, names []string) (resume func(context
 		defer s.release(names)
 		var errs []error
 		for _, n := range stopped {
-			if err := s.startService(ctx, s.spec.Services[n]); err != nil {
+			if err := s.startService(ctx, s.service(n)); err != nil {
 				errs = append(errs, err)
 			}
 		}

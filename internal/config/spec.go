@@ -45,6 +45,19 @@ type Spec struct {
 	Origin map[string]Position
 }
 
+// Position returns where key was set, falling back to the nearest ancestor key that was, then to the file's first
+// line; it is how checks outside the parser (such as the Compose project's) report a spwn.toml file:line.
+func (s *Spec) Position(key string) Position {
+	for p := key; ; p = parentPath(p) {
+		if pos, ok := s.Origin[p]; ok {
+			return pos
+		}
+		if p == "" {
+			return Position{File: s.File, Line: 1, Column: 1}
+		}
+	}
+}
+
 // ServiceNames returns the service names sorted, for deterministic iteration.
 func (s *Spec) ServiceNames() []string {
 	names := make([]string, 0, len(s.Services))
