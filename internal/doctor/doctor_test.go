@@ -81,6 +81,20 @@ func (e *fakeEngine) BringDown(ctx context.Context, id string) error {
 	return e.store.Delete(ctx, id)
 }
 
+func (e *fakeEngine) Park(ctx context.Context, id string) error {
+	e.record("park " + id)
+	env, err := e.store.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	for _, s := range env.Services {
+		if s.PGID > 1 {
+			_ = osproc.StopGroup(ctx, s.PGID, syscall.SIGKILL, time.Second)
+		}
+	}
+	return nil
+}
+
 func (e *fakeEngine) record(c string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -307,6 +321,19 @@ func TestChecks(t *testing.T) {
 				}
 				if alive, _ := osproc.Alive(h.ctx, p.ID); !alive {
 					h.t.Error("adoption restarted or killed the healthy service")
+				}
+			}
+		}},
+		{name: "parked env with a live service", kind: KindParkedLive, setup: func(h *harness) func() {
+			p := sleeper(h.t)
+			e := h.put(&registry.Env{State: registry.StateStopped, StoppedReason: registry.StoppedLock,
+				Services: map[string]registry.ServiceRecord{"api": svc(p)}})
+			return func() {
+				if got := h.engine.Calls(); !reflect.DeepEqual(got, []string{"park " + e.ID}) {
+					h.t.Errorf("engine calls %v", got)
+				}
+				if alive, _ := osproc.Alive(h.ctx, p.ID); alive {
+					h.t.Error("the parked env's service still runs")
 				}
 			}
 		}},
@@ -571,8 +598,11 @@ func TestNoFalsePositives(t *testing.T) {
 	live.Services["db"] = registry.ServiceRecord{ContainerID: cid}
 	h.put(live)
 	h.docker("network", "create", "--label", container.LabelEnv+"="+live.ID, "spwn-orders-"+live.Slug)
-	// A stopped env with no owner and nothing running is fine.
+	// A stopped env with no owner and nothing running is fine, and so is a parked one.
 	h.put(&registry.Env{State: registry.StateStopped, PortBase: 41010, PortCount: 10})
+	dead := deadProcess(t)
+	h.put(&registry.Env{State: registry.StateStopped, StoppedReason: registry.StoppedLock, PortBase: 41020, PortCount: 10,
+		Services: map[string]registry.ServiceRecord{"api": {PID: dead.PID, PGID: dead.PID, StartTime: dead.StartTime, State: "stopped"}}})
 	// A build whose owner is alive.
 	h.put(&registry.Env{State: registry.StateStarting, Owner: &self, Label: "build seed"})
 	// A staging path of a live process (this one), and a young one without an owner file.

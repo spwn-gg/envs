@@ -11,13 +11,14 @@ import (
 	"testing"
 
 	"github.com/spwn-gg/envs/internal/api"
+	"github.com/spwn-gg/envs/internal/config"
 )
 
 // verbs is every verb the skeleton must recognise, as it appears in usage.
 var verbs = []string{
 	"up", "down", "fork", "reset", "snapshot", "status", "logs", "list", "check",
 	"init", "doctor", "install", "mcp", "daemon", "worktree create", "worktree remove", "proxy",
-	"job list", "job attach", "job cancel",
+	"job list", "job attach", "job cancel", "lock", "unlock",
 }
 
 // TestMain points every XDG directory at a temporary one so no test here reads or writes the user's real spwn
@@ -61,7 +62,7 @@ func TestHelpListsAllVerbs(t *testing.T) {
 // implemented lists verbs that have behavior and are tested in their own files.
 var implemented = map[string]bool{"check": true, "up": true, "down": true, "status": true, "list": true, "logs": true,
 	"fork": true, "snapshot": true, "reset": true, "doctor": true, "daemon": true, "proxy": true,
-	"job list": true, "job attach": true, "job cancel": true}
+	"job list": true, "job attach": true, "job cancel": true, "lock": true, "unlock": true}
 
 func TestVerbsReturnNotImplemented(t *testing.T) {
 	for _, v := range verbs {
@@ -203,5 +204,60 @@ func TestDoctorCleanState(t *testing.T) {
 		if f.Severity == "error" && f.Kind != "host" {
 			t.Errorf("clean state reported %+v", f)
 		}
+	}
+}
+
+func TestUnlockWithoutDaemonIsANoOp(t *testing.T) {
+	code, stdout, stderr := run(t, "unlock", "--json", "--detach")
+	if code != ExitOK {
+		t.Fatalf("exit = %d (stderr %q)", code, stderr)
+	}
+	var res struct {
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &res); err != nil || res.State != "none" {
+		t.Fatalf("stdout = %q, %v", stdout, err)
+	}
+}
+
+func TestLockStatusAndForegroundWarning(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "spwn.toml"), []byte("version = 1\nname = \"lk\"\n[limits]\nactive = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wd, _ := os.Getwd()
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(wd) })
+	code, stdout, stderr := run(t, "lock", "status", "--json")
+	if code != ExitOK {
+		t.Fatalf("lock status: %d %q", code, stderr)
+	}
+	var v struct {
+		Project string `json:"project"`
+		Active  int    `json:"active"`
+		Holders []any  `json:"holders"`
+		Queue   []any  `json:"queue"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &v); err != nil || v.Project != "lk" || v.Active != 1 || v.Holders == nil || v.Queue == nil {
+		t.Fatalf("lock status = %q %v", stdout, err)
+	}
+	code, stdout, _ = run(t, "lock", "status")
+	if code != ExitOK || !strings.Contains(stdout, "env lock of lk: active = 1") {
+		t.Errorf("lock status text = %q", stdout)
+	}
+	if code, _, stderr := run(t, "lock", "--foreground"); code != ExitUsage || !strings.Contains(stderr, "daemon") {
+		t.Errorf("lock --foreground: %d %q", code, stderr)
+	}
+	if code, _, stderr := run(t, "lock", "--timeout", "soon"); code != ExitUsage || !strings.Contains(stderr, "--timeout") {
+		t.Errorf("lock --timeout soon: %d %q", code, stderr)
+	}
+	spec := &config.Spec{Limits: config.Limits{Active: 2}}
+	if w := lockWarning(spec); !strings.Contains(w, "ignores the env lock") || !strings.Contains(w, "active = 2") {
+		t.Errorf("warning = %q", w)
+	}
+	if w := lockWarning(&config.Spec{}); w != "" {
+		t.Errorf("warning with the lock off = %q", w)
 	}
 }

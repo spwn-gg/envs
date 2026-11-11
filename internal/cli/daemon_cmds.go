@@ -68,11 +68,24 @@ func (c *envCtx) runJob(ctx context.Context, verb string, args any, detach bool)
 	if err != nil {
 		return nil, c.errorOut(api.CodeInternal, ExitError, err.Error(), nil), false
 	}
-	req := api.Request{Verb: verb, Cwd: c.caller.Cwd, Environ: c.caller.Environ, Args: b}
 	cl, err := c.daemonClient(ctx)
 	if err != nil {
 		return nil, c.errorOut(api.CodeInternal, ExitError, err.Error(), nil), false
 	}
+	return c.runJobOnRaw(ctx, cl, verb, b, detach)
+}
+
+// runJobOn is runJob with a client the caller already has (one that must not start a daemon).
+func (c *envCtx) runJobOn(ctx context.Context, cl *client.Client, verb string, args any, detach bool) (json.RawMessage, int, bool) {
+	b, err := json.Marshal(args)
+	if err != nil {
+		return nil, c.errorOut(api.CodeInternal, ExitError, err.Error(), nil), false
+	}
+	return c.runJobOnRaw(ctx, cl, verb, b, detach)
+}
+
+func (c *envCtx) runJobOnRaw(ctx context.Context, cl *client.Client, verb string, b json.RawMessage, detach bool) (json.RawMessage, int, bool) {
+	req := api.Request{Verb: verb, Cwd: c.caller.Cwd, Environ: c.caller.Environ, Args: b}
 	if detach {
 		id, err := cl.Start(ctx, req)
 		if err != nil {
@@ -124,7 +137,9 @@ func runUp(ctx context.Context, args []string, asJSON bool, stdout, stderr io.Wr
 	}
 	fs := newFlags("up")
 	profile := fs.String("profile", os.Getenv("SPWN_PROFILE"), "profile to apply (R22)")
-	if code, ok := parseFlags(fs, rest, &asJSON, stdout, stderr, "Usage: spwn up [--json] [--foreground] [--detach] [--profile name]"); !ok {
+	noWait := fs.Bool("no-wait", false, "with the env lock on and no slot free, park the env before provisioning and return")
+	timeout := fs.String("timeout", engine.DefaultLockTimeout.String(), "how long to wait for a slot of the env lock")
+	if code, ok := parseFlags(fs, rest, &asJSON, stdout, stderr, "Usage: spwn up [--json] [--foreground] [--detach] [--profile name] [--no-wait] [--timeout 10m]"); !ok {
 		return code
 	}
 	c, err := newEnvCtx(stdout, stderr, asJSON)
@@ -138,7 +153,8 @@ func runUp(ctx context.Context, args []string, asJSON bool, stdout, stderr io.Wr
 	}
 	ctx, stop := withInterrupt(ctx)
 	defer stop()
-	res, code, ok := c.runJob(ctx, api.VerbUp, api.UpArgs{Spec: c.specPath(ctx), Profile: *profile}, detach)
+	res, code, ok := c.runJob(ctx, api.VerbUp, api.UpArgs{Spec: c.specPath(ctx), Profile: *profile, NoWait: *noWait,
+		Timeout: *timeout}, detach)
 	if !ok {
 		return code
 	}
@@ -152,6 +168,9 @@ func (c *envCtx) printStatusResult(res json.RawMessage, spec *config.Spec, hint 
 	}
 	if c.json {
 		return c.writeJSON(st)
+	}
+	if st.Lock != nil && (st.Lock.State == engine.LockWaiting || st.Lock.State == engine.LockParked) {
+		hint = "  (parked until it gets the env lock; `spwn lock` waits for it)"
 	}
 	printSummary(c.stdout, specFor(spec, &st), &st, hint)
 	return ExitOK
@@ -608,6 +627,9 @@ func (daemonOnly) Adopt(context.Context, string) error {
 }
 func (daemonOnly) BringDown(context.Context, string) error {
 	return errors.New("bringing an env down runs in the daemon")
+}
+func (daemonOnly) Park(context.Context, string) error {
+	return errors.New("parking an env runs in the daemon")
 }
 
 // printFindings prints one line per finding, problems first, with the fix under it.

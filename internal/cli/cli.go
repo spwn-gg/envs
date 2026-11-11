@@ -53,6 +53,8 @@ func commands() []command {
 		{name: "status", summary: "Show the env, its services, ports and URL"},
 		{name: "logs", summary: "Tail service logs"},
 		{name: "list", summary: "List every env on this machine"},
+		{name: "lock", summary: "Take this repo's env lock (`lock status` shows it)"},
+		{name: "unlock", summary: "Give the env lock back; the env is parked when someone waits"},
 		{name: "check", summary: "Validate spwn.toml and report file:line errors"},
 		{name: "init", summary: "Draft a spwn.toml from an existing Compose file"},
 		{name: "doctor", summary: "Check and repair spwn's state on this machine"},

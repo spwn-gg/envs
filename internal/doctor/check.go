@@ -320,6 +320,13 @@ func (c *checker) checkEnv(ctx context.Context, env *registry.Env) {
 		}
 	}
 
+	if env.Parked() && len(alive) > 0 {
+		// A parked env must run nothing: the env lock gave its memory to another env (PRD 013 NFR-2).
+		f := c.envFinding(env, KindParkedLive, fmt.Sprintf("env is parked by the env lock but services still run: %s",
+			strings.Join(alive, ", ")), c.engineFix("stop them (data, ports and URL kept)"))
+		c.add(item{Finding: f, phase: phaseAdopt, engine: true, fix: c.park(env.ID)})
+		return
+	}
 	if ownerAlive(ctx, env.Owner) {
 		return
 	}
@@ -402,6 +409,19 @@ func (c *checker) adopt(id string) func(ctx context.Context) error {
 			return nil
 		}
 		return c.opts.Engine.Adopt(ctx, id)
+	}
+}
+
+func (c *checker) park(id string) func(ctx context.Context) error {
+	return func(ctx context.Context) error {
+		env, err := c.opts.Store.Get(ctx, id)
+		if errors.Is(err, registry.ErrNotFound) || (err == nil && !env.Parked()) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return c.opts.Engine.Park(ctx, id)
 	}
 }
 

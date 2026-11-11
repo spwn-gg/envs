@@ -39,6 +39,7 @@ const (
 	KindPortOverlap Kind = "port-overlap" // FR-10: two records with overlapping blocks (not fixed)
 	KindHost        Kind = "host"         // FR-11: informational host health
 	KindRegistry    Kind = "registry"     // an unreadable record file (moved aside by --fix)
+	KindParkedLive  Kind = "parked-live"  // PRD 013 NFR-2: an env parked by the env lock with services still running
 )
 
 // Finding is one mismatch between the registry and the machine.
@@ -65,6 +66,8 @@ type Engine interface {
 	Adopt(ctx context.Context, envID string) error
 	// BringDown brings an env down without teardown hooks, as `spwn down --force` (dead builds, FR-7).
 	BringDown(ctx context.Context, envID string) error
+	// Park stops a parked env's services and keeps it parked, data kept (PRD 013 NFR-2).
+	Park(ctx context.Context, envID string) error
 }
 
 // Store is the registry as doctor uses it; registry.FileStore implements it.
