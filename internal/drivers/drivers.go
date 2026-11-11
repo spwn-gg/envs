@@ -53,8 +53,10 @@ type Service struct {
 	// pause or stop it.
 	ID osproc.Identity
 
-	// Container is set for container services (PRD 006).
+	// Container is set for container services (PRD 006), and for compose services once their container exists.
 	Container *ContainerSpec
+	// Compose is set for compose services (PRD 010).
+	Compose *ComposeSpec
 }
 
 // ContainerSpec is how a container service runs.
