@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -207,5 +208,82 @@ active = 1
 	if code := x.jsonIn(wt2, &ferr, "fork", "--json"); code == 0 || ferr.Error.Code != "lock_lost" ||
 		!strings.Contains(ferr.Error.Message, c.Slug) || !strings.Contains(ferr.Error.Message, "env_lock") {
 		t.Fatalf("fork after losing the lock: %d %+v", code, ferr)
+	}
+}
+
+// TestLockMCPStdioCloseReleases is PRD 013 FR-6 through the binary: an env held only by a `spwn mcp` process is
+// parked when that process's stdin closes.
+func TestLockMCPStdioCloseReleases(t *testing.T) {
+	x := newE2E(t)
+	x.daemonMode("2m")
+	spec := fmt.Sprintf(`version = 1
+name = "e2emcp"
+
+[ports.web]
+
+[services.web]
+run = %q
+env = { E2E_HELPER = "serve" }
+ready = { http = "/" }
+
+[limits]
+active = 1
+`, os.Args[0])
+	if err := os.WriteFile(filepath.Join(x.repo, "spwn.toml"), []byte(spec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wt2 := x.lockWorktree("wt2", spec)
+	var a, b lockedStatus
+	x.jsonIn(x.repo, &a, "up", "--json")
+	x.jsonIn(wt2, &b, "up", "--no-wait", "--json")
+
+	mcp := exec.Command(x.bin, "mcp")
+	mcp.Dir, mcp.Env = wt2, x.env
+	stdin, _ := mcp.StdinPipe()
+	stdout, _ := mcp.StdoutPipe()
+	if err := mcp.Start(); err != nil {
+		t.Fatal(err)
+	}
+	replies := bufio.NewScanner(stdout)
+	call := func(id int, method string, params any) string {
+		msg, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+		if _, err := stdin.Write(append(msg, '\n')); err != nil {
+			t.Fatal(err)
+		}
+		if !replies.Scan() {
+			t.Fatalf("spwn mcp closed stdout: %v", replies.Err())
+		}
+		return replies.Text()
+	}
+	call(1, "initialize", map[string]any{"protocolVersion": "2025-06-18"})
+	if r := call(2, "tools/call", map[string]any{"name": "env_lock", "arguments": map[string]any{"wait": false}}); !strings.Contains(r, `\"waiting\"`) {
+		t.Fatalf("env_lock wait=false: %s", r)
+	}
+	if code := x.jsonIn(x.repo, nil, "unlock", "--keep-running=false", "--json"); code != 0 {
+		t.Fatalf("unlock: %d", code)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for x.jsonIn(wt2, &b, "status", "--json"); b.State != "running"; x.jsonIn(wt2, &b, "status", "--json") {
+		if time.Now().After(deadline) {
+			t.Fatalf("wt2 not granted: %+v", b)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if r := call(3, "tools/call", map[string]any{"name": "env_status"}); !strings.Contains(r, `\"lock\":{\"state\":\"active\"`) {
+		t.Errorf("env_status: %s", r)
+	}
+	stdin.Close()
+	if err := mcp.Wait(); err != nil {
+		t.Errorf("spwn mcp: %v", err)
+	}
+	deadline = time.Now().Add(10 * time.Second)
+	for x.jsonIn(wt2, &b, "status", "--json"); b.Lock.State != "parked"; x.jsonIn(wt2, &b, "status", "--json") {
+		if time.Now().After(deadline) {
+			t.Fatalf("wt2 after its MCP server exited: %+v", b)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !strings.Contains(b.Lock.Lost, "session ended") {
+		t.Errorf("lost = %q", b.Lock.Lost)
 	}
 }
