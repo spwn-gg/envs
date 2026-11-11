@@ -15,7 +15,7 @@
 
 ## Problem / motivation
 
-<!-- What can't users do today, or what's painful? Link to goals in 00-overview.md. -->
+<!-- What can't users do today, or what's painful? Link to goals in ../overview.md. -->
 
 ## User stories
 
