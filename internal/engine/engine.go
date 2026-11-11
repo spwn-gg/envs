@@ -29,6 +29,10 @@ type Store interface {
 	Index(ctx context.Context, path, id string) error
 	Unindex(ctx context.Context, path string) error
 	Lock(ctx context.Context) (release func() error, err error)
+	// GetLock, PutLock and ListLocks read and write the env lock of a repo (PRD 013).
+	GetLock(ctx context.Context, project string) (*registry.Lock, error)
+	PutLock(ctx context.Context, lk *registry.Lock) error
+	ListLocks(ctx context.Context) ([]*registry.Lock, error)
 }
 
 // Clock tells the engine the time; tests inject a fixed one.
@@ -65,6 +69,9 @@ type Deps struct {
 	Runtime drivers.Runtime
 	// LoadSpec loads an env's spec for adoption; nil reads its worktree's spwn.toml.
 	LoadSpec func(ctx context.Context, env *registry.Env) (*config.Spec, error)
+	// Daemon marks the engine the daemon hosts: the only writer of env lock records (PRD 013 FR-3). Elsewhere the
+	// engine reads them and leaves cleanup to the daemon's next tick.
+	Daemon bool
 	// NetworkPool is the IPv4 range env networks take /24 subnets from (user config network_pool); the zero value
 	// leaves subnets to Docker.
 	NetworkPool netip.Prefix
@@ -97,6 +104,9 @@ type UpOptions struct {
 	Profile string
 	// Log receives progress lines.
 	Log io.Writer
+	// Lock makes up take a slot of the env lock when [limits].active >= 1 (PRD 013 FR-8). The daemon sets it; the
+	// foreground CLI leaves it nil and ignores the lock (FR-12).
+	Lock *LockRequest
 }
 
 // Target selects an env: by id or slug, else by worktree.
@@ -148,6 +158,8 @@ type ForkResult struct {
 	URLs     map[string]string `json:"urls"`
 	PauseMS  int64             `json:"pause_ms"`
 	JobID    string            `json:"job_id,omitempty"`
+	// Lock is set when the env lock is on: a fork of a parked env is created parked (PRD 013 FR-10).
+	Lock *LockView `json:"lock,omitempty"`
 }
 
 // ErrAlreadyUp means another live process owns the env.
@@ -183,6 +195,7 @@ type Engine struct {
 	containers *container.Driver
 	sup        supervisor
 	specs      specCache
+	lk         lockMem
 }
 
 // New returns an engine. Clock defaults to the wall clock and ProxyListen to 8642.
@@ -209,7 +222,7 @@ func New(deps Deps) *Engine {
 		deps.LoadSpec = LoadSpec
 	}
 	return &Engine{deps: deps, containers: container.New(deps.Runtime).WithSubnetPool(deps.NetworkPool),
-		sup: supervisor{m: map[string]*supervision{}}, specs: specCache{m: map[string]cachedSpec{}}}
+		sup: supervisor{m: map[string]*supervision{}}, specs: specCache{m: map[string]cachedSpec{}}, lk: newLockMem()}
 }
 
 func logf(w io.Writer, format string, args ...any) {

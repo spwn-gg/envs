@@ -71,6 +71,7 @@ func cloneEnv(env *registry.Env) *registry.Env {
 	cp.Data = copyMap(env.Data)
 	cp.Bases = copyMap(env.Bases)
 	cp.Children = append([]string(nil), env.Children...)
+	cp.PendingHooks = append([]string(nil), env.PendingHooks...)
 	if env.Owner != nil {
 		o := *env.Owner
 		cp.Owner = &o
