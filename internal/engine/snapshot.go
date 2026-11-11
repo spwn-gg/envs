@@ -85,10 +85,18 @@ func (e *Engine) buildGolden(ctx context.Context, spec *config.Spec, name, id, f
 		return &StepError{Step: step, Err: err}
 	}
 	s := e.newSession(bspec, env, log)
+	// The build env's containers and network are removed the way `down` removes them (PRD 006 FR-16): a stop
+	// alone leaves the env's network behind, which `doctor` then reports as orphaned.
+	removeContainers := func(ctx context.Context) {
+		if envHasContainers(env, bspec) {
+			_ = e.containers.RemoveEnv(ctx, caller.Environ, env.ID, networkName(env))
+		}
+	}
 	cleanup := func() {
 		bg := context.Background()
 		s.log = nil // the throwaway env's slug means nothing to the user
 		_ = s.Stop(bg)
+		removeContainers(bg)
 		_ = e.destroyData(bg, env, nil)
 		_ = e.deps.Store.Delete(bg, env.ID)
 	}
@@ -134,6 +142,7 @@ func (e *Engine) buildGolden(ctx context.Context, spec *config.Spec, name, id, f
 		cleanup()
 		return &StepError{Step: step, Err: err}
 	}
+	removeContainers(ctx)
 
 	st := e.store(spec.Name)
 	staging, err := st.Staging()

@@ -341,3 +341,45 @@ func newContainers(f *drivertest.Fake) *container.Driver { return container.New(
 func runCall(name, envID string) drivers.Call {
 	return drivers.Call{Args: []string{"run", "--detach", "--name", name, "--label", "spwn.env=" + envID, "busybox"}}
 }
+
+// A golden build that starts a container service removes the build env's containers and network when it is done,
+// the way `down` does; otherwise every build leaves a network that `doctor` reports as orphaned.
+func TestGoldenBuildRemovesItsNetwork(t *testing.T) {
+	e, f := containerEngine(t)
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "seed"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	spec := testSpec(root)
+	spec.Name = "golden"
+	addPort(spec, "pg", config.ProtocolTCP)
+	pg := addContainer(spec, "postgres", "postgres:17", map[int]string{5432: "pg"})
+	pg.Ready = ready(config.Ready{Log: "ready to accept"})
+	d := addData(spec, "pgdata", "postgres", "snapshot:seeded")
+	d.Mount = "/var/lib/postgresql/data"
+	addSnapshot(spec, "seeded", []string{`echo seeded > {{ data.pgdata.path }}/seed.txt`}, []string{"seed/**"})
+
+	s := mustUp(t, e, spec)
+	defer cleanupEnv(t, e, s, spec)
+	env := s.Env()
+
+	out, err := f.Run(context.Background(), drivers.Call{Args: []string{"network", "ls", "--quiet"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.TrimSpace(string(out)), "spwn-"+env.Slug; got != want {
+		t.Errorf("networks after the build = %q, want only the live env's %q", got, want)
+	}
+	creates, rms := 0, 0
+	for _, c := range f.Commands() {
+		switch {
+		case strings.HasPrefix(c, "network create"):
+			creates++
+		case strings.HasPrefix(c, "network rm"):
+			rms++
+		}
+	}
+	if creates != 2 || rms != 1 {
+		t.Errorf("network create/rm calls = %d/%d, want 2/1 (the build's network removed, the env's kept)", creates, rms)
+	}
+}

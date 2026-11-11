@@ -165,3 +165,7 @@ Manual run on APFS: `spwn snapshot` of a 190.7 MB entry paused its owners for 66
   implementation could delete the version it had just built when older ones were in use.
 - **Decision (2026-11-08):** an entry with no recorded base (its env failed before the data existed) resets to its
   `source`: the golden snapshot, built if needed, or empty.
+- **Fix (2026-11-11, found running the listmonk world):** a golden build with container services left its env
+  network behind (`spwn doctor` reported `spwn-<slug>` as orphaned after every build): the build's stop removed the
+  containers but, unlike `down`, never the network. The build now removes its containers and network the way
+  `down` does, after the clean stop and on every failure path (`engine.TestGoldenBuildRemovesItsNetwork`).
