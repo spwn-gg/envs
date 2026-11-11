@@ -1,9 +1,9 @@
 # 011: spwn init
 
-**Status:** Draft
+**Status:** In progress
 **Priority:** P0
 **Owner:** Mark
-**Last updated:** 2026-11-08
+**Last updated:** 2026-11-11
 **Requirements:** R13 (`spwn init` drafts a `spwn.toml` from an existing Compose file)
 **Related:** [spec](../spec/spwn-toml-v1.md) "Compose interop", "Data, snapshots and forking"; [design §0, §9
 `scaffold`](../../design/001-architecture.md); depends on [010](010-compose-driver.md) (the drafted file uses the
@@ -124,6 +124,10 @@ next: spwn up
 
 ## Open questions / decisions
 
+- **Decision (2026-11-11, user):** build now. The user asked for `spwn init` on 2026-11-11, which is the sign-off
+  this PRD needed; status moved from Draft to In progress. The Compose runtime driver (010) stays out of scope: the
+  draft uses `compose = "<name>"` and `[compose].files`, which `internal/config` already accepts, so the draft passes
+  `spwn check` before 010 lands; `spwn up` on it waits for 010.
 - **Decision (proposed):** keep stateful services as Compose services rather than converting them to `image`
   services: the user's Compose file stays the source of truth for images and settings, which is the adoption
   story R4 and R13 promise.
