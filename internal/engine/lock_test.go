@@ -800,3 +800,76 @@ func TestLockStatusOverCap(t *testing.T) {
 		t.Errorf("an env over the lowered cap started")
 	}
 }
+
+func TestLockEndedSessionLeavesTheQueue(t *testing.T) {
+	w := newLockWorld(t)
+	_, spec1 := w.worktree(1)
+	_, spec2 := w.worktree(1)
+	ctx := context.Background()
+	w.up(spec1, &LockRequest{NoWait: true})
+	e2 := w.up(spec2, &LockRequest{NoWait: true}).Env()
+	w.e.AttachSession("s2")
+	if _, err := w.e.Lock(ctx, LockOptions{Caller: caller(spec2.Root), Target: Target{ID: e2.ID},
+		Session: &registry.LockSession{ID: "s2", PID: os.Getpid()}}); err != nil {
+		t.Fatal(err)
+	}
+	w.e.EndSession(ctx, "s2")
+	if w.lock().Position(e2.ID) != 0 {
+		t.Errorf("an ended session's request is still queued")
+	}
+}
+
+func TestLockSecretsResolvedOnResumeNeverOnDisk(t *testing.T) {
+	w := newLockWorld(t)
+	_, spec1 := w.worktree(1)
+	root2, spec2 := w.worktree(1)
+	web := spec2.Services["web"]
+	web.Env["SECRET_TOKEN"] = "{{ secrets.TOKEN }}"
+	web.Secrets = true
+	spec2.Secrets.Refs = map[string]string{"TOKEN": "MY_TOKEN"}
+	ctx := context.Background()
+	e1 := w.up(spec1, &LockRequest{NoWait: true}).Env()
+	s2, err := w.e.Up(ctx, UpOptions{Caller: caller(root2, "MY_TOKEN=first-s3cr3t"), Spec: spec2, Lock: &LockRequest{NoWait: true}})
+	if err != nil || !s2.Parked() {
+		t.Fatalf("up: %v", err)
+	}
+	e2 := s2.Env()
+	t.Cleanup(func() {
+		_ = w.e.Release(ctx, e2.ID, true)
+		_ = w.e.Down(ctx, DownOptions{Caller: caller(root2), ID: e2.ID, Spec: spec2, Force: true})
+	})
+	// The waiting lock call carries the caller's environment; the resume resolves the secret from it.
+	done := make(chan error, 1)
+	go func() {
+		_, err := w.e.Lock(ctx, LockOptions{Caller: caller(root2, "MY_TOKEN=second-s3cr3t"), Target: Target{ID: e2.ID}, Wait: true,
+			Timeout: 20 * time.Second})
+		done <- err
+	}()
+	waitFor(t, "env2 waiting", func() bool { return len(w.e.waitersOf(e2.ID)) == 1 })
+	if _, err := w.e.Unlock(ctx, UnlockOptions{Caller: caller(spec1.Root), Target: Target{ID: e1.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := httpGet(t, e2.Ports["web"]); got != e2.Slug+" second-s3cr3t" {
+		t.Errorf("resumed web sees %q", got)
+	}
+	// Park it again: no file under the state dir or the worktree holds a secret.
+	if _, err := w.e.Unlock(ctx, UnlockOptions{Caller: caller(root2), Target: Target{ID: e2.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	w.assertParked(e2)
+	for _, dir := range []string{w.state, root2} {
+		_ = filepath.Walk(dir, func(p string, fi os.FileInfo, err error) error {
+			if err != nil || fi.IsDir() {
+				return nil
+			}
+			b, _ := os.ReadFile(p)
+			if strings.Contains(string(b), "s3cr3t") {
+				t.Errorf("%s holds a secret value", p)
+			}
+			return nil
+		})
+	}
+}

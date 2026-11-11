@@ -986,15 +986,25 @@ func (e *Engine) EndSession(ctx context.Context, id string) {
 		return
 	}
 	delete(e.lk.attached, id)
+	var queued []string
 	for k, s := range e.lk.sessions {
 		if s.ID == id {
 			delete(e.lk.sessions, k)
+			queued = append(queued, strings.TrimPrefix(k, "env:"))
 		}
 	}
 	e.lk.mu.Unlock()
 	locks, err := e.deps.Store.ListLocks(ctx)
 	if err != nil {
 		return
+	}
+	// A request the session left in the queue goes with it: nobody is left to use the env.
+	for _, l := range locks {
+		for _, envID := range queued {
+			if l.Position(envID) > 0 && l.Holder(envID) == nil {
+				_ = e.leaveQueue(ctx, &registry.Env{ID: envID, Project: l.Project})
+			}
+		}
 	}
 	for _, l := range locks {
 		for _, h := range l.Holders {
