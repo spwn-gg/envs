@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -72,7 +73,18 @@ type daemon struct {
 
 	stop     chan string // "" for shutdown, a binary path for re-exec
 	stopOnce sync.Once
+	// quit closes when the daemon stops, ending held MCP session streams without releasing their locks: the next
+	// daemon keeps them while their processes live (PRD 013 NFR-3).
+	quit chan struct{}
+	// sessions counts open MCP session streams; an open one keeps the daemon from idling out.
+	sessions atomic.Int64
+
+	touchMu sync.Mutex
+	touched map[string]time.Time // env slug → last proxy-request lease renewal
 }
+
+// LockTickInterval is how often the daemon expires leases and grants free slots of the env lock (PRD 013 FR-6).
+const LockTickInterval = time.Second
 
 // Serve runs the daemon until ctx is done, it is idle, or a client asks it to stop or re-exec (PRD 007).
 func Serve(ctx context.Context, opts Options) error {
@@ -102,10 +114,10 @@ func Serve(ctx context.Context, opts Options) error {
 	eng := engine.New(engine.Deps{
 		Store: store, PortRange: ports.Range{Low: opts.User.PortLow, High: opts.User.PortHigh}, Self: self,
 		ProxyListen: opts.User.ProxyListen, DataRoot: opts.Dirs.DataRoot, Runtime: opts.Runtime,
-		NetworkPool: opts.User.NetworkPool,
+		NetworkPool: opts.User.NetworkPool, Daemon: true,
 	})
 	d := &daemon{opts: opts, eng: eng, store: store, jobs: job.NewTable(), started: time.Now(), self: self,
-		stop: make(chan string, 1)}
+		stop: make(chan string, 1), quit: make(chan struct{}), touched: map[string]time.Time{}}
 
 	ln, err := listen(opts.Dirs.Socket)
 	if err != nil {
@@ -115,6 +127,7 @@ func Serve(ctx context.Context, opts Options) error {
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	eng.SetJobRunner(d.jobRunner(runCtx))
 	d.startProxy(runCtx)
 	// daemon.log is this process's stderr, opened in append mode by the client that started it.
 	go logrotate.Loop(runCtx, logrotate.DefaultInterval, logrotate.DefaultMax, func() []string {
@@ -125,6 +138,9 @@ func Serve(ctx context.Context, opts Options) error {
 	if err := eng.AdoptOrphans(runCtx, engine.Caller{Environ: os.Environ()}, opts.Log); err != nil {
 		logf(opts.Log, "adoption: %v", err)
 	}
+	// The env lock is rebuilt from the registry: holders and queue as recorded, leases with their expiry, and
+	// anything a crash left half handed over is reconciled on the first tick (PRD 013 NFR-3).
+	go d.lockLoop(runCtx)
 
 	srv := &http.Server{Handler: d.mux(), ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
@@ -136,6 +152,7 @@ func Serve(ctx context.Context, opts Options) error {
 	case reexec = <-d.stop:
 	}
 	logf(opts.Log, "daemon %d stopping", self.PID)
+	close(d.quit)
 	sctx, scancel := context.WithTimeout(context.Background(), 5*time.Second)
 	_ = srv.Shutdown(sctx)
 	scancel()
@@ -181,7 +198,7 @@ func listen(path string) (net.Listener, error) {
 
 func (d *daemon) startProxy(ctx context.Context) {
 	addr := "127.0.0.1:" + strconv.Itoa(d.opts.User.ProxyListen)
-	d.prx = proxy.New(proxy.Options{Addr: addr})
+	d.prx = proxy.New(proxy.Options{Addr: addr, OnRequest: func(rt proxy.Route) { d.touchBySlug(rt.Env) }})
 	d.setProxy(addr, true)
 	go func() {
 		err := d.prx.ListenAndServe(ctx)
@@ -265,7 +282,7 @@ func (d *daemon) idle(ctx context.Context) {
 			return
 		case <-t.C:
 		}
-		if len(d.eng.Supervised()) > 0 || d.jobs.Active() > 0 {
+		if len(d.eng.Supervised()) > 0 || d.jobs.Active() > 0 || d.sessions.Load() > 0 {
 			last = time.Now()
 			continue
 		}
@@ -306,6 +323,18 @@ func (d *daemon) mux() http.Handler {
 		}
 		writeJSON(w, map[string]bool{"ok": true})
 	})
+	m.HandleFunc("POST /v1/sessions", d.handleSession)
+	m.HandleFunc("POST /v1/touch", func(w http.ResponseWriter, r *http.Request) {
+		var t api.Target
+		if err := json.NewDecoder(r.Body).Decode(&t); err != nil {
+			writeError(w, http.StatusBadRequest, api.CodeUsage, "bad request: "+err.Error())
+			return
+		}
+		if env, err := d.lookup(r.Context(), t); err == nil {
+			d.eng.TouchLock(r.Context(), env.ID)
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+	})
 	m.HandleFunc("POST /v1/shutdown", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]bool{"ok": true})
 		go d.requestStop("")
@@ -324,6 +353,86 @@ func (d *daemon) mux() http.Handler {
 		go d.requestStop(a.Binary)
 	})
 	return m
+}
+
+// handleSession holds an MCP server's session open for as long as its stdio transport is (PRD 013 FR-6): when the
+// stream closes, the locks only that session held are released. A daemon that stops leaves them for the next one.
+func (d *daemon) handleSession(w http.ResponseWriter, r *http.Request) {
+	var s api.Session
+	if err := json.NewDecoder(r.Body).Decode(&s); err != nil || s.ID == "" {
+		writeError(w, http.StatusBadRequest, api.CodeUsage, "a session needs an id")
+		return
+	}
+	d.sessions.Add(1)
+	defer d.sessions.Add(-1)
+	d.eng.AttachSession(s.ID)
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	select {
+	case <-r.Context().Done():
+		d.eng.EndSession(context.WithoutCancel(r.Context()), s.ID)
+	case <-d.quit:
+	}
+}
+
+// lockLoop runs the env lock's reconciliation now and every LockTickInterval.
+func (d *daemon) lockLoop(ctx context.Context) {
+	t := time.NewTicker(LockTickInterval)
+	defer t.Stop()
+	for {
+		if err := d.eng.LockTick(ctx); err != nil && ctx.Err() == nil {
+			logf(d.opts.Log, "env lock: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// jobRunner runs the engine's own lock work (resumes, releases) as jobs, serialized with clients' jobs on the
+// same env and visible in `spwn job list`.
+func (d *daemon) jobRunner(ctx context.Context) engine.JobRunner {
+	return func(verb, envID string, fn engine.JobFunc) func(context.Context) error {
+		var mu sync.Mutex
+		var ferr error
+		id, err := d.jobs.Start(ctx, verb, envID, func(jctx context.Context, log func(string)) (any, error) {
+			e := fn(jctx, lineWriter(log))
+			d.refreshRoutes(context.WithoutCancel(jctx), true)
+			mu.Lock()
+			ferr = e
+			mu.Unlock()
+			return nil, e
+		})
+		return func(wctx context.Context) error {
+			if err != nil {
+				return err
+			}
+			if err := d.jobs.Wait(wctx, id); err != nil {
+				return err
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			return ferr
+		}
+	}
+}
+
+// touchBySlug renews the lease of the env a proxy request reached, at most once a second per env (PRD 013 FR-6).
+func (d *daemon) touchBySlug(slug string) {
+	d.touchMu.Lock()
+	if time.Since(d.touched[slug]) < time.Second {
+		d.touchMu.Unlock()
+		return
+	}
+	d.touched[slug] = time.Now()
+	d.touchMu.Unlock()
+	go d.eng.TouchLock(context.Background(), slug)
 }
 
 func (d *daemon) handleStart(w http.ResponseWriter, r *http.Request) {
@@ -412,12 +521,19 @@ func (d *daemon) jobFor(ctx context.Context, req api.Request) (job.Func, string,
 		if err != nil {
 			return nil, "", err
 		}
+		timeout, err := parseTimeout(a.Timeout)
+		if err != nil {
+			return nil, "", err
+		}
 		return func(ctx context.Context, log func(string)) (any, error) {
-			sess, err := d.eng.Up(ctx, engine.UpOptions{Caller: caller, Spec: spec, Profile: a.Profile, Log: lineWriter(log)})
+			sess, err := d.eng.Up(ctx, engine.UpOptions{Caller: caller, Spec: spec, Profile: a.Profile, Log: lineWriter(log),
+				Lock: &engine.LockRequest{NoWait: a.NoWait, Timeout: timeout}})
 			if err != nil {
 				return nil, err
 			}
-			d.eng.Keep(sess)
+			if !sess.Parked() {
+				d.eng.Keep(sess)
+			}
 			return d.eng.Status(ctx, sess.Env().ID, "", spec)
 		}, key(api.Target{Worktree: spec.Root}), nil
 	case api.VerbFork:
@@ -430,12 +546,15 @@ func (d *daemon) jobFor(ctx context.Context, req api.Request) (job.Func, string,
 			return nil, "", err
 		}
 		return func(ctx context.Context, log func(string)) (any, error) {
+			d.touch(ctx, a.Target)
 			sess, res, err := d.eng.Fork(ctx, engine.ForkOptions{Caller: caller, Spec: spec, Label: a.Label, Worktree: a.Mode,
 				Parent: engine.Target{ID: a.ID, Worktree: a.Target.Worktree}, Log: lineWriter(log)})
 			if err != nil {
 				return nil, err
 			}
-			d.eng.Keep(sess)
+			if sess != nil { // nil: a fork of a parked env is created parked (PRD 013 FR-10)
+				d.eng.Keep(sess)
+			}
 			return res, nil
 		}, key(a.Target), nil
 	case api.VerbReset:
@@ -448,10 +567,14 @@ func (d *daemon) jobFor(ctx context.Context, req api.Request) (job.Func, string,
 			return nil, "", err
 		}
 		return func(ctx context.Context, log func(string)) (any, error) {
+			d.touch(ctx, a.Target)
 			sess, err := d.eng.Reset(ctx, engine.ResetOptions{Caller: caller, Spec: spec, To: a.To,
 				Target: engine.Target{ID: a.ID, Worktree: a.Target.Worktree}, Log: lineWriter(log)})
 			if err != nil {
 				return nil, err
+			}
+			if sess == nil { // a parked env's reset acts on data only (PRD 013 FR-10)
+				return d.eng.Status(ctx, a.ID, a.Target.Worktree, spec)
 			}
 			d.eng.Keep(sess)
 			return d.eng.Status(ctx, sess.Env().ID, "", spec)
@@ -466,6 +589,7 @@ func (d *daemon) jobFor(ctx context.Context, req api.Request) (job.Func, string,
 			return nil, "", err
 		}
 		return func(ctx context.Context, log func(string)) (any, error) {
+			d.touch(ctx, a.Target)
 			return d.eng.Save(ctx, engine.SaveOptions{Caller: caller, Spec: spec, Name: a.Name,
 				Target: engine.Target{ID: a.ID, Worktree: a.Target.Worktree}, Log: lineWriter(log)})
 		}, key(a.Target), nil
@@ -482,6 +606,38 @@ func (d *daemon) jobFor(ctx context.Context, req api.Request) (job.Func, string,
 				return nil, err
 			}
 			return map[string]bool{"ok": true}, nil
+		}, key(a.Target), nil
+	case api.VerbLock:
+		var a api.LockArgs
+		if err := json.Unmarshal(req.Args, &a); err != nil {
+			return nil, "", err
+		}
+		spec, err := loadSpec(a.Spec)
+		if err != nil {
+			return nil, "", err
+		}
+		timeout, err := parseTimeout(a.Timeout)
+		if err != nil {
+			return nil, "", err
+		}
+		var sess *registry.LockSession
+		if a.Session != nil {
+			sess = &registry.LockSession{ID: a.Session.ID, PID: a.Session.PID, StartTime: a.Session.StartTime}
+		}
+		// Waiting for a slot must not hold up other jobs on the env (down leaves the queue, FR-10), so lock jobs
+		// have their own key; the resume they lead to runs as a job on the env.
+		return func(ctx context.Context, log func(string)) (any, error) {
+			return d.eng.Lock(ctx, engine.LockOptions{Caller: caller, Spec: spec, Session: sess, Wait: !a.NoWait,
+				Timeout: timeout, Target: engine.Target{ID: a.ID, Worktree: a.Target.Worktree}, Log: lineWriter(log)})
+		}, "lock:" + key(a.Target), nil
+	case api.VerbUnlock:
+		var a api.UnlockArgs
+		if err := json.Unmarshal(req.Args, &a); err != nil {
+			return nil, "", err
+		}
+		return func(ctx context.Context, log func(string)) (any, error) {
+			return d.eng.Unlock(ctx, engine.UnlockOptions{Caller: caller, KeepRunning: a.KeepRunning, Force: a.Force,
+				Target: engine.Target{ID: a.ID, Worktree: a.Target.Worktree}, Log: lineWriter(log)})
 		}, key(a.Target), nil
 	case api.VerbDoctorFix:
 		var a api.DoctorFixArgs
@@ -502,6 +658,25 @@ func (d *daemon) jobFor(ctx context.Context, req api.Request) (job.Func, string,
 		}, "doctor", nil
 	}
 	return nil, "", fmt.Errorf("unknown verb %q", req.Verb)
+}
+
+// touch renews the lease of the env lock the target uses: any verb on an env is activity (PRD 013 FR-6).
+func (d *daemon) touch(ctx context.Context, t api.Target) {
+	if env, err := d.lookup(ctx, t); err == nil {
+		d.eng.TouchLock(ctx, env.ID)
+	}
+}
+
+// parseTimeout reads a Go duration; empty is the default.
+func parseTimeout(s string) (time.Duration, error) {
+	if s == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("timeout %q: want a positive duration such as 10m", s)
+	}
+	return d, nil
 }
 
 func (d *daemon) lookup(ctx context.Context, t api.Target) (*registry.Env, error) {
@@ -552,6 +727,10 @@ type doctorEngine struct {
 
 func (de doctorEngine) Adopt(ctx context.Context, envID string) error {
 	return de.eng.Adopt(ctx, envID, de.caller, de.log)
+}
+
+func (de doctorEngine) Park(ctx context.Context, envID string) error {
+	return de.eng.Park(ctx, envID, de.caller, de.log)
 }
 
 func (de doctorEngine) BringDown(ctx context.Context, envID string) error {

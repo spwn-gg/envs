@@ -45,12 +45,18 @@ type Route struct {
 	Port    string `json:"port"`
 	// Default marks the env's short URL, <slug>.<domain>.
 	Default bool `json:"default,omitempty"`
+	// Parked marks an env parked by the env lock: its host answers 503 with how to activate it, and the proxy never
+	// activates it (PRD 013 FR-11). Upstream is empty.
+	Parked bool `json:"parked,omitempty"`
 }
 
 // Options configures a Server.
 type Options struct {
 	// Addr must be a loopback address; default DefaultAddr.
 	Addr string
+	// OnRequest, when set, is called for every request that matches a route, before it is answered: activity that
+	// renews the env lock's lease (PRD 013 FR-6). It must not block.
+	OnRequest func(Route)
 }
 
 // Server is the machine's preview proxy.
@@ -136,6 +142,13 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		notFound(w, r, t.sorted)
 		return
 	}
+	if s.opts.OnRequest != nil {
+		s.opts.OnRequest(route)
+	}
+	if route.Parked {
+		parked(w, route)
+		return
+	}
 	s.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), routeKey{}, route)))
 }
 
@@ -162,6 +175,13 @@ func notFound(w http.ResponseWriter, r *http.Request, routes []Route) {
 		}
 	}
 	plainText(w, http.StatusNotFound, b.String())
+}
+
+// parked answers a request for a parked env with how to activate it (PRD 013 FR-11).
+func parked(w http.ResponseWriter, route Route) {
+	plainText(w, http.StatusServiceUnavailable, fmt.Sprintf(
+		"spwn preview proxy: env %s is parked (another env holds the env lock); activate it with `spwn lock --env %s`\n",
+		route.Env, route.Env))
 }
 
 // badGateway answers a request whose upstream did not respond, naming what should have (PRD 008 FR-4).

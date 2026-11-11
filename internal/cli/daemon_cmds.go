@@ -510,7 +510,11 @@ func runProxy(ctx context.Context, args []string, asJSON bool, stdout, stderr io
 		if r.Default {
 			def = " (default)"
 		}
-		fmt.Fprintf(tw, "%s\t-> %s\t%s\t%s%s\n", r.Host, r.Upstream, r.Env, r.Port, def)
+		up := r.Upstream
+		if r.Parked {
+			up = "parked (503)"
+		}
+		fmt.Fprintf(tw, "%s\t-> %s\t%s\t%s%s\n", r.Host, up, r.Env, r.Port, def)
 	}
 	tw.Flush()
 	return ExitOK

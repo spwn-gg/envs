@@ -1281,7 +1281,9 @@ func (e *Engine) LockStatus(ctx context.Context, project string, spec *config.Sp
 // carries on from there.
 func (e *Engine) gateUp(ctx context.Context, s *Session, req LockRequest, caller Caller) error {
 	env := s.Env()
-	active, w, lk, err := e.acquire(ctx, &env, s.spec, req.Session, caller, !req.NoWait, true)
+	// A waiter is registered even with NoWait, so a grant that lands before the env is parked wakes this call
+	// instead of starting a resume that would race it.
+	active, w, lk, err := e.acquire(ctx, &env, s.spec, req.Session, caller, true, true)
 	if err != nil {
 		return &StepError{Step: "lock", Err: err}
 	}
@@ -1290,7 +1292,12 @@ func (e *Engine) gateUp(ctx context.Context, s *Session, req LockRequest, caller
 	}
 	s.parkAtGate(ctx)
 	logf(s.log, "waiting: slot held by %s, position %d of %d", holderDesc(lk, e.deps.Clock.Now()), lk.Position(env.ID), len(lk.Queue))
-	if w == nil {
+	if req.NoWait {
+		if e.dropWaiter(env.ID, w) == "granted" {
+			s.claim(ctx)
+			logf(s.log, "granted: %s gets the lock", env.Slug)
+			return nil
+		}
 		logf(s.log, "parked   %s until it gets the lock (`spwn lock` waits for it)", env.Slug)
 		return nil
 	}

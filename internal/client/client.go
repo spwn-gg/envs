@@ -304,3 +304,70 @@ func Dial(ctx context.Context, socket string) (*Client, error) {
 	}
 	return c, nil
 }
+
+// Touch renews the env lock's lease of the env t selects: activity that is not a job, such as an MCP status call
+// (PRD 013 FR-6).
+func (c *Client) Touch(ctx context.Context, t api.Target) error {
+	return c.do(ctx, http.MethodPost, "/v1/touch", t, nil)
+}
+
+// SessionStream is an open MCP session (PRD 013 FR-6): locks taken with its id are held until Close, or until
+// this process dies.
+type SessionStream struct {
+	body   io.Closer
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// OpenSession opens a session stream for s and returns once the daemon has attached it. Closing it, or the daemon
+// seeing the connection drop, releases the locks only this session holds.
+func (c *Client) OpenSession(ctx context.Context, s api.Session) (*SessionStream, error) {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return nil, err
+	}
+	sctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	req, err := http.NewRequestWithContext(sctx, http.MethodPost, "http://spwn/v1/sessions", bytes.NewReader(b))
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("%w: %v", ErrNoDaemon, err)
+	}
+	if resp.StatusCode >= 300 {
+		defer resp.Body.Close()
+		cancel()
+		var r api.Response
+		_ = json.NewDecoder(resp.Body).Decode(&r)
+		if r.Error != nil {
+			return nil, &Error{Err: *r.Error}
+		}
+		return nil, fmt.Errorf("daemon: %s", resp.Status)
+	}
+	var ok map[string]bool
+	if err := json.NewDecoder(resp.Body).Decode(&ok); err != nil {
+		resp.Body.Close()
+		cancel()
+		return nil, fmt.Errorf("opening session: %w", err)
+	}
+	st := &SessionStream{body: resp.Body, cancel: cancel, done: make(chan struct{})}
+	go func() {
+		defer close(st.done)
+		_, _ = io.Copy(io.Discard, resp.Body)
+	}()
+	return st, nil
+}
+
+// Done is closed when the daemon ends the stream (it stopped); the caller should open a new one.
+func (s *SessionStream) Done() <-chan struct{} { return s.done }
+
+// Close ends the session.
+func (s *SessionStream) Close() error {
+	s.cancel()
+	err := s.body.Close()
+	<-s.done
+	return err
+}

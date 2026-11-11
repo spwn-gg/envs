@@ -351,7 +351,8 @@ func (e *Engine) cachedSpec(ctx context.Context, env *registry.Env) (*config.Spe
 }
 
 // Routes is the preview proxy's route table: one route per routed http port of every running or degraded env, and
-// one short route per env to its first (PRD 008 FR-2, FR-3).
+// one short route per env to its first (PRD 008 FR-2, FR-3). A parked env keeps its hosts as parked routes, which
+// answer 503 with how to activate it (PRD 013 FR-11).
 func (e *Engine) Routes(ctx context.Context) []proxy.Route {
 	all, err := e.deps.Store.List(ctx)
 	if err != nil {
@@ -359,7 +360,8 @@ func (e *Engine) Routes(ctx context.Context) []proxy.Route {
 	}
 	var out []proxy.Route
 	for _, env := range all {
-		if (env.State != registry.StateRunning && env.State != registry.StateDegraded) || strings.HasPrefix(env.Label, "build ") {
+		parked := env.Parked()
+		if (env.State != registry.StateRunning && env.State != registry.StateDegraded && !parked) || strings.HasPrefix(env.Label, "build ") {
 			continue
 		}
 		spec, err := e.cachedSpec(ctx, env)
@@ -376,10 +378,14 @@ func (e *Engine) Routes(ctx context.Context) []proxy.Route {
 				continue
 			}
 			up := "127.0.0.1:" + strconv.Itoa(port)
-			out = append(out, proxy.Route{Host: e.routeHost(spec, p.Route, env.Slug), Upstream: up, Env: env.Slug, Port: p.Name})
+			if parked {
+				up = ""
+			}
+			out = append(out, proxy.Route{Host: e.routeHost(spec, p.Route, env.Slug), Upstream: up, Env: env.Slug, Port: p.Name,
+				Parked: parked})
 			if first {
 				out = append(out, proxy.Route{Host: strings.ToLower(env.Slug + "." + spec.Proxy.Domain), Upstream: up,
-					Env: env.Slug, Port: p.Name, Default: true})
+					Env: env.Slug, Port: p.Name, Default: true, Parked: parked})
 				first = false
 			}
 		}
