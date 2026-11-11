@@ -280,7 +280,8 @@ decision 18).
 ## 7. Agent surface
 
 `spwn mcp` serves the spec's tools (`env_status`, `env_logs`, `env_exec`, `env_reset`, `env_snapshot`, `env_fork`;
-`env_destroy` off by default) over stdio with the official MCP Go SDK, and forwards to the daemon as a client.
+`env_destroy` off by default; `env_lock` and `env_unlock` when `[limits] active ≥ 1`, PRD 013) over stdio (MCP's
+JSON-RPC framing; decision 21 for why not the SDK yet), and forwards to the daemon as a client.
 It resolves its env in this order: `SPWN_ENV_ID` in its environment → `.spwn/env` in its cwd → the MCP client's
 `roots/list` → the only env registered for this repo → otherwise every tool returns an error that says how to
 scope it. It refuses any env that is not its own or a descendant of its own. Secret *values* never cross the MCP
@@ -304,7 +305,8 @@ From the current Claude Code hooks, worktrees and MCP documentation:
   tree. `spwn install` therefore registers `spwn worktree create`, which runs `git worktree add` under
   `worktree_root` (default `$XDG_STATE_HOME/spwn/worktrees/<project>/<name>`), runs `spwn up`, and prints the path.
 - `WorktreeRemove` receives `{worktree_path}`; exit 0 means "removed" and nothing else is read, so the hook must
-  delete the directory itself: `spwn worktree remove` = `spwn down` + `git worktree remove`.
+  delete the directory itself: `spwn worktree remove` = `spwn down` + `git worktree remove`. Neither worktree hook
+  is registered until these two verbs exist (decision 21).
 - `SessionStart` (matcher `startup|resume`) runs `spwn up --no-wait --json` as well. It is idempotent, so resumed
   sessions bring idle envs back and worktrees created without the hook still get an env; `--no-wait` (also on
   `spwn worktree create`) parks the env when another session holds the env lock, so the session starts at once
@@ -349,8 +351,8 @@ All application code is under `internal/`; `pkg/` stays empty until something mu
 | `proxy` | `httputil.ReverseProxy`, `<route>.<slug>.<domain>` host parsing, route table | `Server` | bind beyond 127.0.0.1 |
 | `client` | Client side of the socket API, auto-start of the daemon, job streaming | `Client` | — |
 | `cli` | stdlib `flag` subcommands, `--json`, exit codes | `Run` | hold business logic |
-| `mcp` | Spec tools over stdio; env scoping | `Server` | act outside its env and descendants; return secret values |
-| `agentctx` | `.spwn/env`, `.spwn/AGENT.md`, `include_in` import lines | `Write` | include secrets unless `include_secrets` |
+| `mcp` | Spec tools over stdio (JSON-RPC 2.0, stdlib; decision 21); env scoping; holds the env lock's session stream | `Server` | act outside its env and descendants; return secret values |
+| `agentctx` | `.spwn/env`, `.spwn/AGENT.md` (opens with the env lock rule when `active ≥ 1`), `include_in` import lines | `Write` | include secrets unless `include_secrets` |
 | `logtail` | Tail and grep `.spwn/logs` | `Tail` | — |
 | `scaffold` | `spwn init`: draft `spwn.toml` from a Compose file | `Draft` | overwrite an existing `spwn.toml` |
 | `install` | Claude Code hooks and `.mcp.json`, Herdr, Cursor; idempotent edits | `Install` | clobber unrelated settings |
@@ -445,6 +447,12 @@ Recorded here and in the spec's "Decisions" section.
     session stream (`POST /v1/sessions`), and a restarted daemon keeps a session while its process lives. Waiters
     are streamed jobs on their own job key; resumes run as jobs on the env, with the waiting caller's environment
     for secrets. A fork by a holder shares its slot (bounded by `max_forks`). `up --foreground` ignores the lock.
+21. **`spwn mcp` speaks MCP's stdio framing with the standard library** (2026-11-11, PRD 013): newline-delimited
+    JSON-RPC 2.0 with `initialize`, `ping`, `tools/list` and `tools/call`. The official Go SDK (§7, §9.1) was not
+    vendored and brings modules not reviewed here; the transport is one file and can be swapped for the SDK
+    without touching the tools. `spwn install` registers the SessionStart and SessionEnd hooks and `.mcp.json` now,
+    and the worktree hooks only once `spwn worktree create` exists (R11), because `WorktreeCreate` replaces Claude
+    Code's own worktree creation.
 
 ## 11. Build order (P0)
 

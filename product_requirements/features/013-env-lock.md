@@ -193,9 +193,9 @@ parked   api-main    since 14:02
       port block and URL exist. (`engine` test with fakes)
 - [ ] `spwn lock` on the parked env parks the first and resumes the second; a parked env has no live process group
       and no running container (`doctor` finds nothing). (integration, `integration_docker` for containers)
-- [ ] An `env_lock` from an MCP server on the waiting env blocks until the holder calls `env_unlock`, then returns
+- [x] An `env_lock` from an MCP server on the waiting env blocks until the holder calls `env_unlock`, then returns
       ports and URLs; `env_status` on the former holder reports `parked`.
-- [ ] Closing the holder's MCP transport releases the lock and resumes the head of the queue within one daemon tick.
+- [x] Closing the holder's MCP transport releases the lock and resumes the head of the queue within one daemon tick.
 - [x] A CLI lock with no activity for `lock_idle` is released; the holder's next verb fails with the FR-6 error
       naming the new holder.
 - [x] `spwn unlock --keep-running` with no waiter leaves the env running; with a waiter it parks and hands over.
@@ -205,9 +205,9 @@ parked   api-main    since 14:02
       status, and `doctor` reports no finding.
 - [x] `spwn unlock --force` on another env's lock parks it and hands over; the former holder gets the FR-6 error.
 - [x] A request to a parked env's `*.localhost` URL returns `503` with the activation hint.
-- [ ] `spwn install` writes the `--no-wait` and `SessionEnd` hook entries idempotently; with `active = 0` they are
+- [x] `spwn install` writes the `--no-wait` and `SessionEnd` hook entries idempotently; with `active = 0` they are
       no-ops.
-- [ ] `AGENT.md` of an env in a locked repo opens with the lock rule; `env_lock` and `env_unlock` are hidden when
+- [x] `AGENT.md` of an env in a locked repo opens with the lock rule; `env_lock` and `env_unlock` are hidden when
       `active = 0`.
 - [x] Resuming a parked env resolves secrets again from the caller's environment; none are on disk while parked.
 
@@ -245,18 +245,18 @@ parked   api-main    since 14:02
 
 Approved as drafted on 2026-11-11 (user). The recommendations below became decisions on that date.
 
-**Verification (2026-11-11).** Ticked criteria are covered by tests: `internal/engine/lock_test.go` (real local
-processes, fake container runtime and clock), `internal/daemon/lock_test.go` (a daemon on a temp socket),
-`internal/proxy` (503), `internal/doctor` (`parked-live`), and `cmd/spwn/lock_e2e_test.go` (the built binary:
-hand-over, a real `kill -9` of the daemon, `--force`, the FR-6 error). Still open:
+**Verification (2026-11-11, updated the same day).** Ticked criteria are covered by tests:
+`internal/engine/lock_test.go` (real local processes, fake container runtime and clock), `internal/daemon/lock_test.go`
+(a daemon on a temp socket), `internal/mcp` (the stdio server against a fake daemon, and against a real daemon for
+criteria 3 and 4), `internal/agentctx` (golden `AGENT.md` for `active` 0 and 1), `internal/install` (install twice
+and diff), `internal/proxy` (503), `internal/doctor` (`parked-live`), and `cmd/spwn/lock_e2e_test.go` (the built
+binary: hand-over, a real `kill -9` of the daemon, `--force`, the FR-6 error, and a `spwn mcp` process whose stdin
+closes releasing its lock). Still open:
 - criterion 2, containers: `TestDockerLockParksContainers` (`-tags integration_docker`) is written and compiles but
-  was not run here, since it starts real containers; the process half is verified (no live group, doctor clean);
-- criteria 3, 4, 12, 13 need the MCP stdio server (R9), the `AGENT.md` writer (R10) and `spwn install` (R11), which
-  are still `NotImplemented` stubs with no PRD of their own. What they will call is built and tested: the daemon's
-  session stream (`POST /v1/sessions`, `client.OpenSession`) that releases a lock when it closes (verified against
-  a daemon, criterion 4's mechanism), the `env_lock`/`env_unlock` calls and tool table (`mcp.Tools`, hidden at
-  `active = 0`), `agentctx.LockRule`, and `install.ClaudeCodeHooks` with an idempotent `MergeClaudeSettings`. The
-  status stays `In progress` until those land.
+  was not run, since it starts real containers and needs the user's approval; the process half is verified (no
+  live group, doctor clean). The criterion stays unticked until it runs.
+- FR-8's `WorktreeCreate --no-wait` hook is defined (`install.WorktreeHooks`) but not registered: see the decision
+  below. Criterion 12 covers the SessionStart `--no-wait` and SessionEnd entries, which are.
 
 Implementation decisions (2026-11-11):
 - [x] **Lock record.** One file per repo, `<state>/locks/<hash>.json` (`registry.Lock`): holders with lease expiry,
@@ -291,10 +291,28 @@ Implementation decisions (2026-11-11):
 - [x] **CLI.** `spwn unlock` never starts a daemon (no daemon: nothing holds a lock, so it is a no-op that fits the
       SessionEnd budget); `--force` ignores `--keep-running`. `[agent].tools` lists `env_lock` and `env_unlock` by
       default; the server hides them while `active = 0`.
-- [x] **Hooks** registered by `install` (design §8.1): `WorktreeCreate` → `spwn worktree create --no-wait`,
-      `SessionStart` (`startup|resume`) → `spwn up --no-wait --json`, `SessionEnd` → `spwn unlock --json --detach`.
-      An existing spwn entry is updated in place, other keys keep their order; the file is re-indented with two
-      spaces, so formatting outside spwn's entries can change (values and order do not).
+- [x] **Hooks** registered by `spwn install` in `.claude/settings.json`: `SessionStart` (`startup|resume`) →
+      `spwn up --no-wait --json`, `SessionEnd` → `spwn unlock --json --detach`; `.mcp.json` gets
+      `mcpServers.spwn = {command: "spwn", args: ["mcp"]}`. An existing spwn entry is updated in place, other keys
+      keep their order; files are re-indented with two spaces, so formatting outside spwn's entries can change
+      (values and order do not).
+- [x] **`WorktreeCreate`/`WorktreeRemove` not registered yet.** Claude Code's `WorktreeCreate` replaces its own
+      worktree creation, and `spwn worktree create`/`remove` are still unimplemented (R11), so registering them
+      now would break `claude --worktree`. They are defined with `--no-wait` and get registered with R11.
+- [x] **MCP transport without the SDK.** `spwn mcp` speaks the MCP stdio framing (newline-delimited JSON-RPC 2.0:
+      `initialize`, `ping`, `tools/list`, `tools/call`, notifications) with the standard library instead of
+      `github.com/modelcontextprotocol/go-sdk`: the SDK was not in the module cache and brings transitive modules
+      the design has not reviewed. The server is small and covered by tests; swapping in the SDK later changes only
+      `internal/mcp/mcp.go`. Tool failures are results with `isError` carrying the daemon's message (the lock-lost
+      error names the new holder).
+- [x] **MCP tools served now:** `env_status` (with the lock object; it renews the lease), `env_lock`, `env_unlock`.
+      `env_logs`, `env_exec`, `env_reset`, `env_snapshot` and `env_fork` stay with R9 and are not listed. The
+      server resolves its env from `SPWN_ENV_ID`, else its worktree; unscoped, every tool says how to scope it.
+      Its session stream opens on the first `env_lock` and reopens after a daemon restart.
+- [x] **AGENT.md** is written at `ready` (so every resume refreshes it) to `[agent].context_file`; a shared-worktree
+      child writes its own under `.spwn/forks/<slug>/`. It opens with the lock rule when `active ≥ 1`, then the env,
+      ports and preview URLs, data URLs, the MCP tools it can call, fork and reset guidance and `[agent] notes`;
+      `include_in` files get an import line in a marked block. `.spwn/env` is not written yet (R10).
 
 - [x] **Scope: per repo (decision 2026-11-11).** Memory is machine-wide, but `spwn.toml` is per repo and the design
       has no cross-repo config besides `config.toml`. Per repo matches `max_envs`. A `active_envs` key in the user's
