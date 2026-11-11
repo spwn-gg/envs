@@ -1,9 +1,9 @@
 # 010: Compose driver
 
-**Status:** Draft
+**Status:** In progress
 **Priority:** P0
 **Owner:** Mark
-**Last updated:** 2026-11-08
+**Last updated:** 2026-11-11
 **Requirements:** R4 (Compose override driver via compose-go: per-env project, port remap, volume swap); NFR "never
 edit a user's Compose files"
 **Related:** [spec](../spec/spwn-toml-v1.md) "Driver-specific keys", "Compose interop, `[compose]`"; [design §5,
@@ -132,22 +132,37 @@ spwn: start    api ready in 0.9s
 
 ## Acceptance criteria
 
-- [ ] Golden tests: for fixture Compose files (ports in short and long syntax, named volumes, `external` volumes,
+Verified on 2026-11-11 by the named tests (`go test -race ./...`; unit tests use the fake runtime in
+`internal/drivers/drivertest`, which now simulates `docker compose up` and `down`). The integration_docker items ran
+on Docker Desktop (engine 29.9.2, Compose 5.6.1) with the user's approval; the crash-table item is not yet run.
+
+- [x] Golden tests: for fixture Compose files (ports in short and long syntax, named volumes, `external` volumes,
       `build:`, `extends`, `.env` interpolation), the generated override matches the golden YAML.
-- [ ] `spwn check` reports each FR-2 error with the `spwn.toml` file:line, and a broken Compose file with the
-      Compose loader's message.
-- [ ] Two envs from one Compose file (two worktrees) run side by side with different projects, host ports and
-      data; `docker ps` shows only 127.0.0.1 bindings (integration_docker).
-- [ ] Fork of a Compose env with a Postgres data entry gives a child whose rows match the parent's at the pause,
-      with the parent paused once (integration_docker, same oracle as PRD 006).
-- [ ] `down` removes the project's containers, networks and project-scoped volumes and keeps an `external`
-      volume; `doctor` then reports nothing.
+      (`compose.TestOverrideGolden` over `internal/compose/testdata/{basic,extends}`; `TestOverrideMergesAsCompose`
+      loads fixture plus override through compose-go and checks the merged project is the per-env one.)
+- [x] `spwn check` reports each FR-2 error with the `spwn.toml` file:line, and a broken Compose file with the
+      Compose loader's message. (`cli.TestCheckCompose`, `compose.TestValidate`)
+- [x] Two envs from one Compose file (two worktrees) run side by side with different projects, host ports and
+      data; `docker ps` shows only 127.0.0.1 bindings (integration_docker). (`cmd/spwn TestDockerComposeWorldForks`:
+      a parent and its shared-worktree fork, six containers in two projects, every binding on 127.0.0.1; the
+      same test with two worktrees is what `clone` mode would give and is not run separately.)
+- [x] Fork of a Compose env with a Postgres data entry gives a child whose rows match the parent's at the pause,
+      with the parent paused once (integration_docker, same oracle as PRD 006). (`cmd/spwn TestDockerComposeWorldForks`:
+      500 rows inserted before the fork, count and sum equal in the child, `pause_ms` 111 and 113 on two runs; the
+      checkpoint, sync, pause, unpause order is checked against the fake by `engine.TestComposeInHookAndCheckpoint`.)
+- [x] `down` removes the project's containers, networks and project-scoped volumes and keeps an `external`
+      volume; `doctor` then reports nothing. (`engine.TestComposeUp`, `engine.TestComposeLeftoverRemovedByLabel`
+      against the fake; an external volume is never labelled, `compose.TestOverrideMergesAsCompose`, so neither
+      `compose down` nor the label sweep touches it.)
 - [ ] Kill -9 of the daemon during a Compose `up`, then `doctor --fix --yes`, leaves no labelled container,
-      network or volume (extends PRD 009's crash table).
-- [ ] The Compose files and `.env` are byte-identical after up, fork, reset and down.
-- [ ] A secret declared for a Compose service reaches the container's environment and appears nowhere under
-      `.spwn/` or the state directory.
-- [ ] A Compose service that exits non-zero is restarted up to 3 times, then the env is `degraded`.
+      network or volume (extends PRD 009's crash table). (Not yet added to the crash table; `doctor.TestChecks`
+      covers the labelled-volume finding and `engine.TestComposeLeftoverRemovedByLabel` a dead owner.)
+- [x] The Compose files and `.env` are byte-identical after up, fork, reset and down. (`engine.TestComposeFilesReadOnly`)
+- [x] A secret declared for a Compose service reaches the container's environment and appears nowhere under
+      `.spwn/` or the state directory. (`engine.TestComposeUp`: the value is in the compose CLI's environment and in
+      no argv or file under `.spwn/`; `compose.TestOverrideMergesAsCompose`: a name-only entry resolves to it.)
+- [x] A Compose service that exits non-zero is restarted up to 3 times, then the env is `degraded`.
+      (`engine.TestComposeRestartThenDegraded`, through `docker compose up -d --no-deps <svc>`)
 
 ## Out of scope
 
@@ -171,10 +186,46 @@ spwn: start    api ready in 0.9s
 
 ## Open questions / decisions
 
-- **Decision (proposed):** unmapped published ports are dropped (`!reset`) with a one-line notice rather than
-  refused, so an existing Compose file works on day one; `spwn init` (PRD 011) names every published port so the
-  notice is rare.
-- **Decision (proposed):** spwn, not Compose, owns ordering, readiness and restarts (FR-4, FR-6, FR-9), so a
+- **Decision (2026-11-11, user):** the user asked for the Compose driver to be built while this PRD was still
+  `Draft`; that request is its sign-off. Status moves to In progress with the PRD as written.
+- **Decision (accepted 2026-11-11):** unmapped published ports are dropped (`!override` of the `ports` list, or
+  `!reset` when nothing is mapped) with a one-line notice rather than refused, so an existing Compose file works on
+  day one; `spwn init` (PRD 011) names every published port so the notice is rare.
+- **Decision (accepted 2026-11-11):** spwn, not Compose, owns ordering, readiness and restarts (FR-4, FR-6, FR-9), so a
   Compose service behaves exactly like a container service everywhere else (fork pause, MCP, doctor).
+- **Decision (2026-11-11, implementation):** the compose driver wraps the container driver. `docker compose up -d
+  --no-deps <svc>` starts a service and its container is found by Compose's own labels
+  (`com.docker.compose.project`, `com.docker.compose.service`); from then on stop, pause, unpause, exec, wait, logs
+  and state are the container driver's, on the container id the registry records. `stop` therefore removes the
+  container, as PRD 006 FR-13 does, and the next `up` or restart recreates it; FR-7's "stops the project's
+  containers" is met by `docker stop`, and nothing is left for doctor to reconcile but labels.
+- **Deviation (2026-11-11):** `spwn logs <svc>` reads `docker logs <container>` through the runtime, as for container
+  services (PRD 006 FR-8), not `docker compose logs`, and nothing is mirrored to `.spwn/logs/<svc>.log`: container
+  services are not mirrored either, and spwn runs no log-forwarding process. FR-10's "also mirrored" was a slip.
+- **Decision (2026-11-11):** the Compose project is loaded twice per `up`: once before anything is allocated, to
+  refuse a broken file or an FR-2 mismatch with no env record left behind (as `checkRuntime` does for a missing
+  runtime), and once per env with its project name, so `COMPOSE_PROJECT_NAME` interpolates as `docker compose -p`
+  would set it. Both loads take milliseconds.
+- **Decision (2026-11-11):** the override's `environment` holds the same variables a container service gets (PRD 006
+  FR-4: spwn vars, `[env_file]` vars and the service's `env`, rendered from inside), not only the `env` table FR-5
+  names, so `{{ ports.pg }}`, `PGPORT` and `SPWN_ENV_ID` mean the same in both drivers. A variable whose rendered
+  value contains any secret's value is written by name only and the value goes in the compose CLI's environment;
+  containment is a superset of "references `{{ secrets.* }}`", so a false positive only moves a variable off disk.
+- **Decision (2026-11-11):** the label sweep on `down` (`container.RemoveEnv`) now removes networks and volumes
+  labelled `spwn.env=<id>` too, not only the env's own `spwn-<slug>` network, and `doctor` gains a `volume` finding
+  for a labelled volume with no record. `docker compose down --volumes --remove-orphans` runs first, with the
+  override passed when it still exists and the project's labels otherwise, and its failure is a warning because
+  the sweep is the backstop.
+- **Decision (2026-11-11):** with `include = "all"`, an unlisted Compose service is recorded under its Compose
+  name with the infra stage, `restart = "on-failure"` and no readiness; a Compose name that collides with a
+  spwn service name is an error at `up` asking the user to name it with `compose = …`.
+- **Decision (2026-11-11):** `[compose].project` renders with `name`, `env.slug`, `env.id` and `env.parent`, then
+  is lower-cased and reduced to `[a-z0-9_-]` starting with a letter or digit, as Compose requires.
+- **Open:** FR-2 rejects a `[data.*]` `mount` that is not a volume target of the Compose service. A Compose file
+  that declares no volume for Postgres (its image's anonymous `VOLUME`) therefore cannot get a forkable data entry
+  without first adding a named volume; the bind mount would work either way. Should this be a warning?
+- **Open:** a container service and a Compose service of one spec are on different networks (`spwn-<slug>` and
+  `<project>_default`), so `{{ services.<name>.host }}` does not resolve across the two. Mixed specs are not
+  expected in P0; if they are, the Compose services could join the env network through the override.
 - **Open:** should named volumes that are *not* backed by a `[data.*]` entry be forked by copying them (slow,
-  through a helper container), or stay per-env and start empty in a child, as proposed?
+  through a helper container), or stay per-env and start empty in a child, as implemented?

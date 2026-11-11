@@ -193,6 +193,9 @@ func checkLocal(path string) ([]Diagnostic, error) {
 	return d.diags, nil
 }
 
+// SortDiagnostics orders diagnostics by file and position, as Load returns them.
+func SortDiagnostics(diags []Diagnostic) { sortDiagnostics(diags) }
+
 func sortDiagnostics(diags []Diagnostic) {
 	sort.SliceStable(diags, func(i, j int) bool {
 		a, b := diags[i].Position, diags[j].Position

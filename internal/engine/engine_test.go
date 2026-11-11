@@ -543,6 +543,22 @@ func TestHookOnFail(t *testing.T) {
 	}
 }
 
+// A compose service whose Compose file does not load is refused before anything is allocated (PRD 010 FR-1).
+func TestComposeBrokenRefusedBeforeAllocation(t *testing.T) {
+	e := newTestEngine(t, t.TempDir())
+	root := t.TempDir()
+	spec := testSpec(root)
+	spec.Compose = config.Compose{Files: []string{"docker-compose.yml"}, Project: "{{ name }}-{{ env.slug }}", Include: "listed"}
+	spec.Services["pg"] = &config.Service{Name: "pg", Driver: config.DriverCompose, ComposeService: "postgres", Stage: config.StageInfra}
+	_, err := e.Up(context.Background(), UpOptions{Caller: caller(root), Spec: spec})
+	if !errors.Is(err, ErrCompose) || !strings.Contains(err.Error(), "docker-compose.yml") {
+		t.Fatalf("err = %v, want ErrCompose naming the file", err)
+	}
+	if all, _ := e.deps.Store.List(context.Background()); len(all) != 0 {
+		t.Errorf("%d envs registered, want none", len(all))
+	}
+}
+
 func TestUnsupportedRefusedBeforeAllocation(t *testing.T) {
 	stateDir := t.TempDir()
 	e := newTestEngine(t, stateDir)
@@ -550,9 +566,6 @@ func TestUnsupportedRefusedBeforeAllocation(t *testing.T) {
 		req string
 		mut func(*config.Spec)
 	}{
-		"compose": {"R4", func(s *config.Spec) {
-			s.Services["pg"] = &config.Service{Name: "pg", Driver: config.DriverCompose}
-		}},
 		"sqlite": {"R18", func(s *config.Spec) {
 			s.Data["cache"] = &config.Data{Name: "cache", Kind: config.DataSQLite}
 		}},

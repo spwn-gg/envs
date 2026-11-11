@@ -412,6 +412,18 @@ func TestChecks(t *testing.T) {
 				}
 			}
 		}},
+		{name: "unrecorded volume", kind: KindVolume, destructive: true, setup: func(h *harness) func() {
+			h.fake.AddVolume("orders-p2xd_pgdata", map[string]string{container.LabelEnv: "01GONE"})
+			h.fake.AddVolume("theirs", nil)
+			return func() {
+				if got, _ := h.driver.Volumes(h.ctx, nil); len(got) != 0 {
+					h.t.Errorf("labelled volumes left: %+v", got)
+				}
+				if got := h.fake.Volumes(); len(got) != 1 || got[0] != "theirs" {
+					h.t.Errorf("volumes = %v, want only the unlabelled one", got)
+				}
+			}
+		}},
 		{name: "unrecorded env data root", kind: KindDataRoot, destructive: true, setup: func(h *harness) func() {
 			p := filepath.Join(h.dirs.DataRoot, "envs", "01GONE")
 			h.mkfile(filepath.Join(p, "pg", "base", "1"), strings.Repeat("x", 4096))
@@ -552,7 +564,7 @@ func TestChecks(t *testing.T) {
 				if f.Message == "" {
 					t.Errorf("finding %+v has no message", f)
 				}
-				if f.Destructive && f.Kind != KindContainer && f.Size <= 0 {
+				if f.Destructive && f.Kind != KindContainer && f.Kind != KindVolume && f.Size <= 0 {
 					t.Errorf("destructive finding %+v has no size", f)
 				}
 			}
@@ -810,7 +822,7 @@ func TestCheckChangesNothing(t *testing.T) {
 		t.Error("Check changed the containers or networks")
 	}
 	for _, c := range h.fake.Commands()[calls:] {
-		if !strings.HasPrefix(c, "ps ") && !strings.HasPrefix(c, "network ls ") {
+		if !strings.HasPrefix(c, "ps ") && !strings.HasPrefix(c, "network ls ") && !strings.HasPrefix(c, "volume ls ") {
 			t.Errorf("Check ran a container command that is not a listing: %s", c)
 		}
 	}

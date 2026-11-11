@@ -29,6 +29,7 @@ const (
 	KindFrozen      Kind = "frozen"       // FR-3: SIGSTOPped process or paused container
 	KindContainer   Kind = "container"    // FR-4: labelled container with no record
 	KindNetwork     Kind = "network"      // FR-4: labelled network with no record
+	KindVolume      Kind = "volume"       // FR-4, PRD 010: labelled Compose volume with no record
 	KindDataRoot    Kind = "data-root"    // FR-5: data root with no record
 	KindForkPoint   Kind = "fork-point"   // FR-5: fork@<id> whose env is gone
 	KindStaging     Kind = "staging"      // FR-6: snapshot staging whose creator is gone
@@ -70,6 +71,11 @@ type Engine interface {
 	Park(ctx context.Context, envID string) error
 }
 
+// ComposeChecker reports whether docker compose is available; drivers/compose.Driver implements it.
+type ComposeChecker interface {
+	Available(ctx context.Context, cliEnv []string) error
+}
+
 // Store is the registry as doctor uses it; registry.FileStore implements it.
 type Store interface {
 	Get(ctx context.Context, id string) (*registry.Env, error)
@@ -89,6 +95,8 @@ type Options struct {
 	Containers *container.Driver
 	// CLIEnv is the environment the container CLI runs with (nil: the current process's).
 	CLIEnv []string
+	// Compose, when set, is asked whether docker compose answers, for the host check (PRD 010 NFR-3).
+	Compose ComposeChecker
 	// Engine performs adopt and bring-down fixes; nil makes those fixes report "needs the engine".
 	Engine Engine
 	// DaemonAlive reports whether a daemon answers on Dirs.Socket (for daemon-file checks); nil means "no".

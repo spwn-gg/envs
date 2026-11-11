@@ -21,6 +21,7 @@ import (
 	"github.com/spwn-gg/envs/internal/data"
 	"github.com/spwn-gg/envs/internal/doctor"
 	"github.com/spwn-gg/envs/internal/drivers"
+	composedrv "github.com/spwn-gg/envs/internal/drivers/compose"
 	"github.com/spwn-gg/envs/internal/drivers/container"
 	"github.com/spwn-gg/envs/internal/engine"
 	"github.com/spwn-gg/envs/internal/paths"
@@ -556,7 +557,7 @@ func runDoctor(ctx context.Context, args []string, asJSON bool, stdout, stderr i
 	}
 	cl := client.New(c.dirs.Socket)
 	opts := doctor.Options{Dirs: c.dirs, Store: registry.Open(c.dirs.State), Containers: container.New(drivers.DockerCLI{}),
-		CLIEnv: c.caller.Environ, ProxyAddr: fmt.Sprintf("127.0.0.1:%d", c.user.ProxyListen), Engine: daemonOnly{},
+		Compose: composedrv.New(drivers.DockerCLI{}), CLIEnv: c.caller.Environ, ProxyAddr: fmt.Sprintf("127.0.0.1:%d", c.user.ProxyListen), Engine: daemonOnly{},
 		DaemonAlive: func(ctx context.Context) bool { _, err := cl.Status(ctx); return err == nil }}
 	report, err := doctor.Check(ctx, opts)
 	if err != nil {

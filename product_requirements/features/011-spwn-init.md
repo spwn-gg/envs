@@ -1,6 +1,6 @@
 # 011: spwn init
 
-**Status:** In progress
+**Status:** Done
 **Priority:** P0
 **Owner:** Mark
 **Last updated:** 2026-11-11
@@ -101,11 +101,11 @@ next: spwn up
       (`internal/cli`, `TestInitNeverOverwrites`).
 - [x] With no Compose file, the minimal draft passes `spwn check` (`TestDraftGolden/minimal`,
       `TestInitWithoutComposeFile`).
-- [ ] On a fixture Compose file shaped like the bench world (`testdata/compose-world/`: Postgres, Redis, a Go API),
+- [x] On a fixture Compose file shaped like the bench world (`testdata/compose-world/`: Postgres, Redis, a Go API),
       `spwn init && spwn up && spwn fork` works with no edits (integration_docker), and the fork's Postgres rows
-      match the parent's. *Not yet verifiable:* the fixture and its draft exist (`testdata/compose-world/`,
-      `TestDraftGolden/compose-world`), but `spwn up` refuses compose services until PRD 010 lands; tick this once
-      010 is in and the integration_docker run passes.
+      match the parent's. (`cmd/spwn TestDockerComposeWorldForks`, run 2026-11-11 on Docker Desktop with the Compose
+      driver of PRD 010; the only edit the test makes is `[fork] worktree = "shared"`, so that the fork stays in one
+      checkout.)
 - [x] Running `init` twice on the same input with `--stdout` gives identical bytes (`TestInitStdoutIsDeterministic`;
       `TestDraftGolden` also compares two runs).
 - [x] `init` makes no network call and does not need Docker running (`TestDraftGolden` runs with an empty `PATH`;

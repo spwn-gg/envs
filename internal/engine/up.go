@@ -36,7 +36,8 @@ type Session struct {
 
 	mu      sync.Mutex
 	env     *registry.Env
-	started []string // service names in start order
+	compose *composeState // the env's Compose project, once prepared (PRD 010)
+	started []string      // service names in start order
 	svcs    map[string]drivers.Service
 	// held services were stopped on purpose; their channel closes when they are started again.
 	held map[string]chan struct{}
@@ -68,12 +69,6 @@ func (s *Session) URLs() map[string]string { return urls(s.spec, s.env, s.e) }
 func CheckSupported(spec *config.Spec, profile string) error {
 	if profile != "" {
 		return fmt.Errorf("--profile: %w (arrives with R22)", ErrUnsupported)
-	}
-	for _, name := range spec.ServiceNames() {
-		switch spec.Services[name].Driver {
-		case config.DriverCompose:
-			return fmt.Errorf("services.%s: compose services %w (arrive with R4)", name, ErrUnsupported)
-		}
 	}
 	for _, name := range sortedKeys(spec.Data) {
 		d := spec.Data[name]
@@ -164,13 +159,23 @@ func (s *Session) run(ctx context.Context, caller Caller, lc lifecycle) error {
 }
 
 // checkRuntime fails before anything is allocated when the spec needs a container runtime and none answers
-// (PRD 006 FR-17).
+// (PRD 006 FR-17), or compose services and docker compose does not answer (PRD 010 NFR-3).
 func (e *Engine) checkRuntime(ctx context.Context, spec *config.Spec, caller Caller) error {
 	if !hasContainers(spec) {
 		return nil
 	}
 	if err := e.containers.Available(ctx, caller.Environ); err != nil {
 		return fmt.Errorf("%w: %v", ErrNoRuntime, err)
+	}
+	if hasCompose(spec) {
+		if err := e.compose.Available(ctx, caller.Environ); err != nil {
+			return fmt.Errorf("%w: %v", ErrNoRuntime, err)
+		}
+		// A Compose file that does not load, or disagrees with spwn.toml, is refused before anything is allocated
+		// (PRD 010 FR-1, FR-2); the env's own load, named for it, happens in prepareCompose.
+		if _, err := loadCompose(ctx, spec, caller, ""); err != nil {
+			return fmt.Errorf("%w: %v", ErrCompose, err)
+		}
 	}
 	return nil
 }
@@ -338,6 +343,9 @@ func (s *Session) bringUp(ctx context.Context, caller Caller, lc lifecycle) erro
 	s.wc = wc
 	if err := wc.writeContextFile(); err != nil {
 		return &StepError{Step: "allocate", Err: err}
+	}
+	if err := s.prepareCompose(ctx); err != nil {
+		return &StepError{Step: "compose", Err: err}
 	}
 
 	s.setState(ctx, registry.StateCreating)
@@ -545,7 +553,7 @@ func (s *Session) startStage(ctx context.Context, stage config.Stage) error {
 	pending := map[string]*config.Service{}
 	for _, name := range s.spec.ServiceNames() {
 		svc := s.spec.Services[name]
-		if svc.Stage == stage && (svc.Driver == config.DriverProcess || svc.Driver == config.DriverContainer) {
+		if svc.Stage == stage && svc.Driver != config.DriverExternal {
 			pending[name] = svc
 		}
 	}
@@ -555,6 +563,14 @@ func (s *Session) startStage(ctx context.Context, stage config.Stage) error {
 			ready[name] = true // earlier stages are ready by now; external services are never started
 		}
 	}
+	// Compose services started only because include = "all" join the infra stage (PRD 010 FR-4).
+	s.mu.Lock()
+	if s.compose != nil && stage == config.StageInfra {
+		for name, svc := range s.compose.extra {
+			pending[name] = svc
+		}
+	}
+	s.mu.Unlock()
 	for len(pending) > 0 {
 		var batch []*config.Service
 		for _, name := range sortedKeys(pending) {
@@ -597,6 +613,9 @@ func (s *Session) startStage(ctx context.Context, stage config.Stage) error {
 
 // buildService renders a service into a driver service.
 func (s *Session) buildService(svc *config.Service) (drivers.Service, error) {
+	if isCompose(svc) {
+		return s.buildComposeService(svc)
+	}
 	if isContainer(svc) {
 		return s.buildContainerService(svc)
 	}
@@ -832,7 +851,7 @@ func (s *Session) Watch(ctx context.Context) {
 }
 
 func (s *Session) watch(ctx context.Context, name string) {
-	svc := s.spec.Services[name]
+	svc := s.service(name)
 	for {
 		s.mu.Lock()
 		ds := s.svcs[name]

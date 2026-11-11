@@ -12,8 +12,16 @@ import (
 	"strings"
 
 	"github.com/spwn-gg/envs/internal/api"
+	"github.com/spwn-gg/envs/internal/compose"
 	"github.com/spwn-gg/envs/internal/config"
+	"github.com/spwn-gg/envs/internal/drivers"
+	composedrv "github.com/spwn-gg/envs/internal/drivers/compose"
 )
+
+// composeChecker answers whether docker compose is available; the tests swap it for a fake.
+var composeChecker interface {
+	Available(ctx context.Context, env []string) error
+} = composedrv.New(drivers.DockerCLI{})
 
 // checkReport is the --json output of spwn check (PRD 001 FR-14).
 type checkReport struct {
@@ -57,9 +65,13 @@ func runCheck(ctx context.Context, args []string, asJSON bool, stdout, stderr io
 		return failCheck(stdout, stderr, asJSON, apiCode, code, msg)
 	}
 
-	_, diags, err := config.Load(ctx, path, config.LoadOptions{LocalOverrides: true})
+	spec, diags, err := config.Load(ctx, path, config.LoadOptions{LocalOverrides: true})
 	if err != nil {
 		return failCheck(stdout, stderr, asJSON, api.CodeInternal, ExitError, err.Error())
+	}
+	if spec != nil {
+		diags = append(diags, checkCompose(ctx, spec)...)
+		config.SortDiagnostics(diags)
 	}
 	ok := !config.HasErrors(diags)
 
@@ -97,6 +109,36 @@ func runCheck(ctx context.Context, args []string, asJSON bool, stdout, stderr io
 		return ExitError
 	}
 	return ExitOK
+}
+
+// checkCompose validates a spec's compose services against its Compose project (PRD 010 FR-1, FR-2): a project that
+// does not load is an error at [compose].files with the Compose loader's message, each mismatch an error at its
+// spwn.toml key, and a missing docker compose a warning (NFR-3).
+func checkCompose(ctx context.Context, spec *config.Spec) []config.Diagnostic {
+	hasCompose := false
+	for _, svc := range spec.Services {
+		if svc.Driver == config.DriverCompose {
+			hasCompose = true
+		}
+	}
+	if !hasCompose {
+		return nil
+	}
+	var diags []config.Diagnostic
+	p, err := compose.Load(ctx, compose.Options{Worktree: spec.Root, Files: spec.Compose.Files, Env: os.Environ()})
+	if err != nil {
+		return []config.Diagnostic{{Severity: config.SeverityError, Key: "compose.files", Message: err.Error(),
+			Position: spec.Position("compose.files")}}
+	}
+	for _, pr := range compose.Validate(p, spec) {
+		diags = append(diags, config.Diagnostic{Severity: config.SeverityError, Key: pr.Key, Message: pr.Message,
+			Position: spec.Position(pr.Key)})
+	}
+	if err := composeChecker.Available(ctx, os.Environ()); err != nil {
+		diags = append(diags, config.Diagnostic{Severity: config.SeverityWarning, Key: "compose", Position: spec.Position("compose"),
+			Message: "spwn up will fail: " + err.Error()})
+	}
+	return diags
 }
 
 // resolveCheckPath picks the file to check. A path argument may name the file or a directory holding spwn.toml;

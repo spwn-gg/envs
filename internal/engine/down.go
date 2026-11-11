@@ -221,7 +221,9 @@ func (e *Engine) stopRecorded(ctx context.Context, spec *config.Spec, env *regis
 			errs = append(errs, fmt.Errorf("stopping %s: %w", name, err))
 		}
 	}
-	// Containers are found by label too, so one left by a crashed spwn is removed with its network (PRD 006 FR-16).
+	// A Compose project goes down as one (PRD 010 FR-7), then containers, networks and volumes are found by label
+	// too, so one left by a crashed spwn is removed with its network (PRD 006 FR-16).
+	e.composeDown(ctx, spec, env, cliEnv, logw)
 	if envHasContainers(env, spec) {
 		if err := e.containers.RemoveEnv(ctx, cliEnv, env.ID, networkName(env)); err != nil {
 			errs = append(errs, fmt.Errorf("removing containers: %w", err))
