@@ -155,8 +155,14 @@ on Docker Desktop (engine 29.9.2, Compose 5.6.1) with the user's approval; the c
       against the fake; an external volume is never labelled, `compose.TestOverrideMergesAsCompose`, so neither
       `compose down` nor the label sweep touches it.)
 - [ ] Kill -9 of the daemon during a Compose `up`, then `doctor --fix --yes`, leaves no labelled container,
-      network or volume (extends PRD 009's crash table). (Not yet added to the crash table; `doctor.TestChecks`
-      covers the labelled-volume finding and `engine.TestComposeLeftoverRemovedByLabel` a dead owner.)
+      network or volume (extends PRD 009's crash table). (`cmd/spwn TestDockerKill9ComposeUpThenDoctorFix`,
+      integration_docker, two cases: record kept, where doctor adopts the env and `down` removes the project; record
+      lost, where doctor itself removes the labelled resources. A first run on 2026-11-11 crashed at the provision
+      hook: the kept case passed, and the lost case removed the containers and network and left nothing labelled,
+      but no volume existed yet at that point, since Compose creates the api's volume only when the api starts, so
+      the volume removal was not exercised. The test now crashes at the ready hook, after every service is up, and
+      asserts a labelled volume exists before the fix; that version has not been run yet. `doctor.TestChecks`
+      covers the volume finding against the fake, and `TestDockerComposeWorldForks` the volume sweep on `down`.)
 - [x] The Compose files and `.env` are byte-identical after up, fork, reset and down. (`engine.TestComposeFilesReadOnly`)
 - [x] A secret declared for a Compose service reaches the container's environment and appears nowhere under
       `.spwn/` or the state directory. (`engine.TestComposeUp`: the value is in the compose CLI's environment and in

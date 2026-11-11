@@ -9,8 +9,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/spwn-gg/envs/internal/osproc"
 )
 
 // TestDockerComposeWorldForks is PRD 011's last criterion and PRD 010's fork criterion: `spwn init && spwn up &&
@@ -189,4 +192,117 @@ func hashAll(t *testing.T, paths ...string) string {
 		b.Write(data)
 	}
 	return b.String()
+}
+
+// TestDockerKill9ComposeUpThenDoctorFix extends PRD 009's crash table for Compose envs (PRD 010): kill -9 of the
+// daemon during a Compose up (its ready hook is running, so every service's container, the project network and
+// the volume Compose created for the api exist), then `spwn doctor --fix --yes`. With the record intact doctor adopts the env and down removes everything;
+// with the record lost doctor itself removes every labelled container, network and volume.
+func TestDockerKill9ComposeUpThenDoctorFix(t *testing.T) {
+	if err := exec.Command("docker", "compose", "version", "--short").Run(); err != nil {
+		t.Skip("no docker compose")
+	}
+	for _, loseRecord := range []bool{false, true} {
+		name := "record kept"
+		if loseRecord {
+			name = "record lost"
+		}
+		t.Run(name, func(t *testing.T) {
+			x := newE2E(t)
+			x.daemonMode("2m")
+			src, err := os.ReadFile(filepath.Join("..", "..", "testdata", "compose-world", "docker-compose.yml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = os.Remove(filepath.Join(x.repo, "spwn.toml"))
+			if err := os.WriteFile(filepath.Join(x.repo, "docker-compose.yml"), src, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if out, code := x.run("init"); code != 0 {
+				t.Fatalf("init: %d\n%s", code, out)
+			}
+			marker := filepath.Join(x.dir, "at-ready")
+			x.appendSpec("\n[[hooks.ready]]\nrun = %q\n", waitLoop(marker))
+
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			defer cancel()
+			up, _, stderr := x.start(ctx, "up")
+			waitFile(t, marker, up.Process.Pid, stderr)
+			st := x.status()
+			if st.ID == "" {
+				t.Fatalf("no env while the hook runs:\n%s", stderr.String())
+			}
+			labelled := func(kind ...string) []string {
+				out, _ := exec.Command("docker", append(kind, "--filter", "label=spwn.env="+st.ID)...).Output()
+				return strings.Fields(string(out))
+			}
+			if n := len(labelled("ps", "--all", "--quiet")); n != 3 {
+				t.Fatalf("%d containers for the env during the ready hook, want 3", n)
+			}
+			if len(labelled("volume", "ls", "--quiet")) == 0 {
+				t.Fatal("no labelled volume for the env; the test needs one to remove")
+			}
+			dpid := x.daemonPID()
+			if dpid == 0 {
+				t.Fatal("no daemon to kill")
+			}
+			_ = syscall.Kill(dpid, syscall.SIGKILL)
+			for osproc.PidAlive(dpid) {
+				time.Sleep(20 * time.Millisecond)
+			}
+			_ = up.Wait()
+			_ = os.Remove(marker)
+			if len(labelled("ps", "--quiet")) == 0 {
+				t.Fatal("containers died with the daemon; the test needs them orphaned")
+			}
+			if loseRecord {
+				// The crash happened before the record survived: doctor sees labelled resources for no env.
+				if err := os.Remove(filepath.Join(x.dir, "state", "spwn", "envs", st.ID+".json")); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			before, _ := x.run("doctor")
+			t.Logf("doctor before the fix:\n%s", before)
+			want := "orphan-env"
+			if loseRecord {
+				want = "volume"
+			}
+			if !strings.Contains(before, want) {
+				t.Errorf("doctor did not report %s:\n%s", want, before)
+			}
+			out, code := x.run("doctor", "--fix", "--yes")
+			t.Logf("doctor --fix --yes:\n%s", out)
+			if code != 0 {
+				t.Errorf("doctor --fix --yes: %d\n%s", code, out)
+			}
+			if out, code := x.run("doctor"); code != 0 {
+				t.Errorf("doctor after the fix: %d\n%s", code, out)
+			}
+			if loseRecord {
+				for _, kind := range [][]string{{"ps", "--all", "--quiet"}, {"network", "ls", "--quiet"}, {"volume", "ls", "--quiet"}} {
+					if left := labelled(kind...); len(left) != 0 {
+						t.Errorf("%s left after doctor --fix --yes: %v", kind[0], left)
+					}
+				}
+			} else {
+				// Adopted under a new daemon with its containers kept, then down removes the project.
+				if after := x.status(); after.ID != st.ID || len(labelled("ps", "--quiet")) != 3 {
+					t.Errorf("after the fix: env %q, %d running containers", after.ID, len(labelled("ps", "--quiet")))
+				}
+			}
+			x.downAll()
+			if out, _ := x.run("list", "--json"); strings.TrimSpace(out) != "[]" {
+				t.Errorf("list after down = %s", out)
+			}
+			for _, kind := range [][]string{{"ps", "--all", "--quiet"}, {"network", "ls", "--quiet"}, {"volume", "ls", "--quiet"}} {
+				if left := labelled(kind...); len(left) != 0 {
+					t.Errorf("%s left after down: %v", kind[0], left)
+				}
+			}
+			if out, code := x.run("doctor"); code != 0 {
+				t.Errorf("doctor after down: %d\n%s", code, out)
+			}
+		})
+	}
 }
