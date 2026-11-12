@@ -1,9 +1,9 @@
 # 010: Compose driver
 
-**Status:** In progress
+**Status:** Done
 **Priority:** P0
 **Owner:** Mark
-**Last updated:** 2026-11-11
+**Last updated:** 2026-11-12
 **Requirements:** R4 (Compose override driver via compose-go: per-env project, port remap, volume swap); NFR "never
 edit a user's Compose files"
 **Related:** [spec](../spec/spwn-toml-v1.md) "Driver-specific keys", "Compose interop, `[compose]`"; [design §5,
@@ -134,7 +134,7 @@ spwn: start    api ready in 0.9s
 
 Verified on 2026-11-11 by the named tests (`go test -race ./...`; unit tests use the fake runtime in
 `internal/drivers/drivertest`, which now simulates `docker compose up` and `down`). The integration_docker items ran
-on Docker Desktop (engine 29.9.2, Compose 5.6.1) with the user's approval; the crash-table item is not yet run.
+on Docker Desktop (engine 29.9.2, Compose 5.6.1) with the user's approval, the crash-table item on 2026-11-12.
 
 - [x] Golden tests: for fixture Compose files (ports in short and long syntax, named volumes, `external` volumes,
       `build:`, `extends`, `.env` interpolation), the generated override matches the golden YAML.
@@ -154,15 +154,14 @@ on Docker Desktop (engine 29.9.2, Compose 5.6.1) with the user's approval; the c
       volume; `doctor` then reports nothing. (`engine.TestComposeUp`, `engine.TestComposeLeftoverRemovedByLabel`
       against the fake; an external volume is never labelled, `compose.TestOverrideMergesAsCompose`, so neither
       `compose down` nor the label sweep touches it.)
-- [ ] Kill -9 of the daemon during a Compose `up`, then `doctor --fix --yes`, leaves no labelled container,
+- [x] Kill -9 of the daemon during a Compose `up`, then `doctor --fix --yes`, leaves no labelled container,
       network or volume (extends PRD 009's crash table). (`cmd/spwn TestDockerKill9ComposeUpThenDoctorFix`,
-      integration_docker, two cases: record kept, where doctor adopts the env and `down` removes the project; record
-      lost, where doctor itself removes the labelled resources. A first run on 2026-11-11 crashed at the provision
-      hook: the kept case passed, and the lost case removed the containers and network and left nothing labelled,
-      but no volume existed yet at that point, since Compose creates the api's volume only when the api starts, so
-      the volume removal was not exercised. The test now crashes at the ready hook, after every service is up, and
-      asserts a labelled volume exists before the fix; that version has not been run yet. `doctor.TestChecks`
-      covers the volume finding against the fake, and `TestDockerComposeWorldForks` the volume sweep on `down`.)
+      integration_docker, passed 2026-11-12 on Docker Desktop with the user's approval. The daemon is killed at the
+      ready hook, when every service's container, the project network and the api's volume exist. Record kept: doctor
+      reports the orphan env, `--fix --yes` adopts it with its containers untouched, `down` removes the project.
+      Record lost: doctor reports the labelled containers, network and volume, `--fix --yes` removes them all, and
+      nothing labelled remains. A first run at the provision hook had no volume to remove yet, because Compose
+      creates the api's volume only when the api starts.)
 - [x] The Compose files and `.env` are byte-identical after up, fork, reset and down. (`engine.TestComposeFilesReadOnly`)
 - [x] A secret declared for a Compose service reaches the container's environment and appears nowhere under
       `.spwn/` or the state directory. (`engine.TestComposeUp`: the value is in the compose CLI's environment and in
