@@ -367,7 +367,7 @@ func (e *Engine) Save(ctx context.Context, opts SaveOptions) (data.Meta, error) 
 	if err != nil {
 		return data.Meta{}, err
 	}
-	if list, err := e.renderHooks(spec, wc, config.HookPreSnapshot); err != nil {
+	if list, err := e.renderHooks(spec, wc, config.HookPreSnapshot, spec.Hooks[config.HookPreSnapshot]...); err != nil {
 		return data.Meta{}, err
 	} else if len(list) > 0 {
 		if err := e.execHooks(ctx, spec, wc, config.HookPreSnapshot, list, opts.Log); err != nil {

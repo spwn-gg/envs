@@ -361,18 +361,7 @@ func (s *Session) bringUp(ctx context.Context, caller Caller, lc lifecycle) erro
 			return err
 		}
 	}
-	// Services a provision hook depends on start first; every other service waits for provisioning (PRD 014
-	// FR-14, the two-phase form; the full graph walk arrives with the start-order commit).
-	infra := s.spec.StartGraph().Infra
-	if err := s.startServices(ctx, "infra", func(name string) bool { return infra[name] }); err != nil {
-		return err
-	}
-	s.setState(ctx, registry.StateProvisioning)
-	if err := s.runHooks(ctx, config.HookProvision); err != nil {
-		return err
-	}
-	s.setState(ctx, registry.StateStarting)
-	if err := s.startServices(ctx, "app", func(name string) bool { return !infra[name] }); err != nil {
+	if err := s.startWorld(ctx); err != nil {
 		return err
 	}
 	if lc.postReset {
@@ -442,7 +431,7 @@ func (s *Session) fail(err error) {
 
 // runHooks runs every hook at point with rendered fields and the env's environment.
 func (s *Session) runHooks(ctx context.Context, point config.HookPoint) error {
-	list, err := s.e.renderHooks(s.spec, s.wc, point)
+	list, err := s.e.renderHooks(s.spec, s.wc, point, s.spec.Hooks[point]...)
 	if err != nil {
 		return &StepError{Step: string(point), Err: err}
 	}
@@ -452,9 +441,10 @@ func (s *Session) runHooks(ctx context.Context, point config.HookPoint) error {
 	return s.e.execHooks(ctx, s.spec, s.wc, point, list, s.log)
 }
 
-func (e *Engine) renderHooks(spec *config.Spec, wc *worldContext, point config.HookPoint) ([]hooks.Hook, error) {
+// renderHooks renders the given hooks of point (all of them, for most callers) into runnable hooks.
+func (e *Engine) renderHooks(spec *config.Spec, wc *worldContext, point config.HookPoint, list ...config.Hook) ([]hooks.Hook, error) {
 	var out []hooks.Hook
-	for _, h := range spec.Hooks[point] {
+	for _, h := range list {
 		if h.Disabled {
 			continue
 		}
@@ -533,63 +523,92 @@ func (e *Engine) execHooks(ctx context.Context, spec *config.Spec, wc *worldCont
 	return nil
 }
 
-// startServices starts every process and container service pick selects, honouring depends_on, and waits for
-// readiness. Services whose dependencies are ready start together.
-func (s *Session) startServices(ctx context.Context, stage string, pick func(name string) bool) error {
-	pending := map[string]*config.Service{}
-	for _, name := range s.spec.ServiceNames() {
-		svc := s.spec.Services[name]
-		if pick(name) && (svc.Driver == config.DriverProcess || svc.Driver == config.DriverContainer) {
-			pending[name] = svc
+// startWorld starts the env's services and runs its provision hooks in one dependency graph (PRD 014 FR-14): a
+// node starts as soon as every node it depends on is done, independent nodes run together, a service is done once
+// its health check has passed. The env is provisioning from the first provision hook to the last.
+func (s *Session) startWorld(ctx context.Context) error {
+	g := s.spec.StartGraph()
+	type result struct {
+		node string
+		err  error
+	}
+	results := make(chan result)
+	pending := map[string]bool{}
+	done := map[string]bool{}
+	hooksLeft := 0
+	for _, n := range g.Nodes {
+		pending[n] = true
+		if config.IsHook(n) {
+			hooksLeft++
 		}
 	}
-	ready := map[string]bool{}
-	for name, svc := range s.spec.Services {
-		if !pick(name) || svc.Driver == config.DriverExternal {
-			ready[name] = true // earlier phases are ready by now; external services are never started
-		}
-	}
-	for _, h := range s.spec.Hooks[config.HookProvision] {
-		ready[h.Name] = true // a hook named in depends_on has run, or runs between the phases
-	}
-	for len(pending) > 0 {
-		var batch []*config.Service
-		for _, name := range sortedKeys(pending) {
-			svc := pending[name]
-			ok := true
-			for _, dep := range svc.DependsOn {
-				if !ready[dep] {
-					ok = false
+	s.setState(ctx, registry.StateStarting)
+	running := 0
+	provisioning := false
+	var firstErr error
+	for len(pending) > 0 || running > 0 {
+		if firstErr == nil {
+			for _, n := range g.Nodes {
+				if !pending[n] {
+					continue
 				}
+				ready := true
+				for _, d := range g.Deps[n] {
+					if !done[d] {
+						ready = false
+						break
+					}
+				}
+				if !ready {
+					continue
+				}
+				delete(pending, n)
+				running++
+				if i := config.HookIndex(n); i >= 0 {
+					if !provisioning {
+						provisioning = true
+						s.setState(ctx, registry.StateProvisioning)
+					}
+					go func() { results <- result{n, s.runProvisionHook(ctx, i)} }()
+					continue
+				}
+				svc := s.spec.Services[n]
+				go func() { results <- result{n, s.startService(ctx, svc)} }()
 			}
-			if ok {
-				batch = append(batch, svc)
+			if running == 0 && len(pending) > 0 {
+				return &StepError{Step: "start", Err: errors.New("depends_on cycle or unknown dependency")}
 			}
 		}
-		if len(batch) == 0 {
-			return &StepError{Step: "start " + stage, Err: errors.New("depends_on cycle or unknown dependency")}
+		if running == 0 {
+			break
 		}
-		errs := make([]error, len(batch))
-		var wg sync.WaitGroup
-		for i, svc := range batch {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				errs[i] = s.startService(ctx, svc)
-			}()
+		r := <-results
+		running--
+		done[r.node] = true
+		if r.err != nil && firstErr == nil {
+			firstErr = r.err
 		}
-		wg.Wait()
-		for _, err := range errs {
-			if err != nil {
-				return err
+		if config.IsHook(r.node) {
+			if hooksLeft--; hooksLeft == 0 && firstErr == nil {
+				provisioning = false
+				s.setState(ctx, registry.StateStarting)
 			}
-		}
-		for _, svc := range batch {
-			ready[svc.Name] = true
-			delete(pending, svc.Name)
 		}
 	}
-	return nil
+	return firstErr
+}
+
+// runProvisionHook runs the i-th provision hook (skipping a disabled one) with the point's hashing and logging.
+func (s *Session) runProvisionHook(ctx context.Context, i int) error {
+	h := s.spec.Hooks[config.HookProvision][i]
+	if h.Disabled {
+		return nil
+	}
+	list, err := s.e.renderHooks(s.spec, s.wc, config.HookProvision, h)
+	if err != nil {
+		return &StepError{Step: string(config.HookProvision), Err: err}
+	}
+	return s.e.execHooks(ctx, s.spec, s.wc, config.HookProvision, list, s.log)
 }
 
 // buildService renders a service into a driver service.
@@ -987,36 +1006,39 @@ func tailFile(path string, n int) []string {
 	return lines
 }
 
-// sortServicesReverseDeps orders names so that dependents come before their dependencies.
+// sortServicesReverseDeps orders the spec's services for stopping: the reverse of the start order (PRD 014 FR-14),
+// so dependents stop before what they depend on.
 func sortServicesReverseDeps(spec *config.Spec) []string {
+	g := spec.StartGraph()
+	batches, ok := g.Order()
 	var order []string
-	seen := map[string]bool{}
-	var visit func(string)
-	visit = func(n string) {
-		if seen[n] {
-			return
+	if ok {
+		for _, batch := range batches {
+			for _, n := range batch {
+				if !config.IsHook(n) {
+					order = append(order, n)
+				}
+			}
 		}
-		seen[n] = true
-		svc, ok := spec.Services[n]
-		if !ok {
-			return
+	} else {
+		// A cycle (which spwn check refuses): a depth-first order over depends_on still stops dependents first.
+		seen := map[string]bool{}
+		var visit func(string)
+		visit = func(n string) {
+			if seen[n] {
+				return
+			}
+			seen[n] = true
+			if svc, ok := spec.Services[n]; ok {
+				for _, d := range svc.DependsOn {
+					visit(d)
+				}
+				order = append(order, n)
+			}
 		}
-		for _, d := range svc.DependsOn {
-			visit(d)
+		for _, n := range spec.ServiceNames() {
+			visit(n)
 		}
-		order = append(order, n)
-	}
-	isInfra := spec.StartGraph().Infra
-	infra, app := []string{}, []string{}
-	for _, n := range spec.ServiceNames() {
-		if isInfra[n] {
-			infra = append(infra, n)
-		} else {
-			app = append(app, n)
-		}
-	}
-	for _, n := range append(infra, app...) {
-		visit(n)
 	}
 	for i, j := 0, len(order)-1; i < j; i, j = i+1, j-1 {
 		order[i], order[j] = order[j], order[i]

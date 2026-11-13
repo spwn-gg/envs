@@ -64,7 +64,7 @@ func (e *Engine) downOne(ctx context.Context, env *registry.Env, spec *config.Sp
 		if err != nil {
 			return &StepError{Step: "teardown", Err: err}
 		}
-		list, err := e.renderHooks(spec, wc, config.HookTeardown)
+		list, err := e.renderHooks(spec, wc, config.HookTeardown, spec.Hooks[config.HookTeardown]...)
 		if err != nil {
 			return &StepError{Step: "teardown", Err: err}
 		}

@@ -85,7 +85,7 @@ func (e *Engine) Fork(ctx context.Context, opts ForkOptions) (*Session, *ForkRes
 	if err != nil {
 		return nil, nil, &StepError{Step: "fork", Err: err}
 	}
-	if list, err := e.renderHooks(pspec, pwc, config.HookPreFork); err != nil {
+	if list, err := e.renderHooks(pspec, pwc, config.HookPreFork, pspec.Hooks[config.HookPreFork]...); err != nil {
 		return nil, nil, &StepError{Step: "pre_fork", Err: err}
 	} else if len(list) > 0 {
 		if err := e.execHooks(ctx, pspec, pwc, config.HookPreFork, list, opts.Log); err != nil {

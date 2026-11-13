@@ -9,10 +9,12 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -60,6 +62,16 @@ func runHelper(mode string) {
 		os.Exit(code)
 	case "sleep":
 		fmt.Println("sleeping")
+		if f := os.Getenv("HELPER_STOPLOG"); f != "" {
+			// Record the stop order: append the name on SIGTERM, then exit.
+			sig := make(chan os.Signal, 1)
+			signal.Notify(sig, syscall.SIGTERM)
+			<-sig
+			fh, _ := os.OpenFile(f, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+			fmt.Fprintf(fh, "%d %s\n", time.Now().UnixNano(), os.Getenv("HELPER_NAME"))
+			fh.Close()
+			os.Exit(0)
+		}
 		time.Sleep(time.Hour)
 	case "writer":
 		// Writes an increasing counter to each file in HELPER_FILES, in order, every 2ms; each write is atomic.
@@ -402,40 +414,116 @@ func TestReUpReusesIDAndBlock(t *testing.T) {
 	_ = e.Down(ctx, DownOptions{Caller: caller(root), Worktree: root, Spec: spec})
 }
 
-func TestStageAndDependsOnOrder(t *testing.T) {
+// namesIn reads a start or stop log: one "<nanos> <name>" line per event, in order.
+func namesIn(t *testing.T, path string) []string {
+	t.Helper()
+	names, _ := eventsIn(t, path)
+	return names
+}
+
+// eventsIn reads a start or stop log into names and their timestamps.
+func eventsIn(t *testing.T, path string) ([]string, map[string]time.Time) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading %s: %v", path, err)
+	}
+	var names []string
+	at := map[string]time.Time{}
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		f := strings.Fields(line)
+		name := f[len(f)-1]
+		names = append(names, name)
+		if ns, err := strconv.ParseInt(f[0], 10, 64); err == nil {
+			at[name] = time.Unix(0, ns)
+		}
+	}
+	return names, at
+}
+
+func positions(names []string) map[string]int {
+	pos := map[string]int{}
+	for i, n := range names {
+		pos[n] = i
+	}
+	return pos
+}
+
+// TestProvisionOrder is PRD 014 FR-14: a service a provision hook depends on starts before the hook; services no
+// hook depends on start after every provision hook, in depends_on order; down stops in reverse.
+func TestProvisionOrder(t *testing.T) {
 	root := t.TempDir()
 	e := newTestEngine(t, t.TempDir())
 	spec := testSpec(root)
 	startlog := filepath.Join(root, "starts.log")
-	common := map[string]string{"HELPER_STARTLOG": startlog}
-	infra := addService(spec, "db", "sleep", common)
-	infra.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
-	api := addService(spec, "api", "sleep", common)
-	api.DependsOn = []string{"cache"}
-	api.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
-	cache := addService(spec, "cache", "sleep", map[string]string{"HELPER_STARTLOG": startlog, "HELPER_DELAY": "300ms"})
-	cache.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
-	addHook(spec, config.HookProvision, "mark", `echo "$(date +%s%N 2>/dev/null || echo 0) provision" >> `+startlog).DependsOn = []string{"db"}
+	stoplog := filepath.Join(root, "stops.log")
+	common := map[string]string{"HELPER_STARTLOG": startlog, "HELPER_STOPLOG": stoplog}
+	for _, name := range []string{"db", "api", "worker"} {
+		svc := addService(spec, name, "sleep", common)
+		svc.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
+		svc.StopGracePeriod = 5 * time.Second
+	}
+	spec.Services["worker"].DependsOn = []string{"api"}
+	// The hook writes "provision" to the start log once db is up; a 300ms delay on api shows worker really waits.
+	spec.Services["api"].Environment["HELPER_DELAY"] = "300ms"
+	addHook(spec, config.HookProvision, "migrate", `echo "$(date +%s%N 2>/dev/null || echo 0) provision" >> `+startlog).DependsOn = []string{"db"}
 
 	ctx := context.Background()
 	sess, err := e.Up(ctx, UpOptions{Caller: caller(root), Spec: spec})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = sess.Stop(ctx); _ = e.Down(ctx, DownOptions{Caller: caller(root), Worktree: root}) }()
+	env := sess.Env()
+	names := namesIn(t, startlog)
+	pos := positions(names)
+	if !(pos["db"] < pos["provision"] && pos["provision"] < pos["api"] && pos["api"] < pos["worker"]) {
+		t.Errorf("start order = %v, want db < provision < api < worker", names)
+	}
+	if env.State != registry.StateRunning {
+		t.Errorf("state = %s", env.State)
+	}
+	if err := e.Down(ctx, DownOptions{Caller: caller(root), Worktree: root, Spec: spec}); err != nil {
+		t.Fatal(err)
+	}
+	// The foreground owner (this test) is alive, so down signals it; it then stops its own services in reverse
+	// start order.
+	_ = sess.Stop(ctx)
+	stops := positions(namesIn(t, stoplog))
+	if !(stops["worker"] < stops["api"] && stops["api"] < stops["db"]) {
+		t.Errorf("stop order = %v, want worker < api < db", namesIn(t, stoplog))
+	}
+	assertGone(t, e, env)
+}
 
-	b, _ := os.ReadFile(startlog)
-	var names []string
-	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
-		f := strings.Fields(line)
-		names = append(names, f[len(f)-1])
+// Without provision hooks the graph is depends_on alone: independent services start together, dependents after.
+func TestDependsOnOrderWithoutHooks(t *testing.T) {
+	root := t.TempDir()
+	e := newTestEngine(t, t.TempDir())
+	spec := testSpec(root)
+	startlog := filepath.Join(root, "starts.log")
+	for _, name := range []string{"a", "b", "c"} {
+		svc := addService(spec, name, "sleep", map[string]string{"HELPER_STARTLOG": startlog})
+		svc.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
 	}
-	pos := map[string]int{}
-	for i, n := range names {
-		pos[n] = i
+	spec.Services["a"].Environment["HELPER_DELAY"] = "300ms"
+	spec.Services["b"].DependsOn = []string{"a"}
+	ctx := context.Background()
+	sess, err := e.Up(ctx, UpOptions{Caller: caller(root), Spec: spec})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !(pos["db"] < pos["provision"] && pos["provision"] < pos["cache"] && pos["cache"] < pos["api"]) {
-		t.Errorf("start order = %v, want db < provision < cache < api", names)
+	defer func() { _ = sess.Stop(ctx); _ = e.Down(ctx, DownOptions{Caller: caller(root), Worktree: root}) }()
+	names, at := eventsIn(t, startlog)
+	pos := positions(names)
+	if !(pos["a"] < pos["b"] && pos["c"] < pos["b"]) {
+		t.Errorf("start order = %v, want a and c before b", names)
+	}
+	// c is independent of a, so it started alongside a, not after a's 300ms readiness delay.
+	if gap := at["b"].Sub(at["c"]); gap < 250*time.Millisecond {
+		t.Errorf("c started only %v before b; it waited for a", gap)
+	}
+	if sess.Env().State != registry.StateRunning {
+		t.Errorf("state = %s", sess.Env().State)
 	}
 }
 
