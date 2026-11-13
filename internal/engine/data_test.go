@@ -224,6 +224,26 @@ func TestGoldenHashInputs(t *testing.T) {
 	if hash() == prev {
 		t.Errorf("a provision hook change kept the hash")
 	}
+	// PRD 014 FR-19: a provision hook's depends_on and the post_start entries of a captured volume's owner count.
+	prev = hash()
+	spec.Hooks[config.HookProvision][0].DependsOn = nil
+	if hash() == prev {
+		t.Errorf("a provision depends_on change kept the hash")
+	}
+	prev = hash()
+	spec.Services["db"].PostStart = []config.ServiceHook{{Service: "db", Kind: config.PostStart, Name: "seed", Command: "seed"}}
+	if hash() == prev {
+		t.Errorf("a post_start entry on the volume's owner kept the hash")
+	}
+	prev = hash()
+	spec.Services["db"].PostStart[0].Command = "seed --more"
+	cur := hash()
+	if cur == prev {
+		t.Errorf("a post_start command change kept the hash")
+	}
+	if hash() != cur {
+		t.Errorf("the hash is not stable")
+	}
 }
 
 func TestGoldenRebuildStaleAndRetention(t *testing.T) {

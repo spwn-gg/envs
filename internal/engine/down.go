@@ -58,8 +58,9 @@ func (e *Engine) Down(ctx context.Context, opts DownOptions) error {
 }
 
 func (e *Engine) downOne(ctx context.Context, env *registry.Env, spec *config.Spec, opts DownOptions) error {
-	// 1. teardown hooks run while services are still up (spec: "before services stop on down").
-	if spec != nil && !opts.Force && len(spec.Hooks[config.HookTeardown]) > 0 {
+	// 1. teardown hooks run while services are still up (spec: "before services stop on down"), then each
+	// container's pre_stop entries, dependents first (PRD 014 FR-15).
+	if spec != nil && !opts.Force && (len(spec.Hooks[config.HookTeardown]) > 0 || hasPreStop(spec)) {
 		wc, err := e.newWorldContext(ctx, spec, env, opts.Caller)
 		if err != nil {
 			return &StepError{Step: "teardown", Err: err}
@@ -70,6 +71,23 @@ func (e *Engine) downOne(ctx context.Context, env *registry.Env, spec *config.Sp
 		}
 		if err := e.execHooks(ctx, spec, wc, config.HookTeardown, list, opts.Log); err != nil {
 			return fmt.Errorf("%w (env left running; fix the hook or use down --force)", err)
+		}
+		for _, name := range sortServicesReverseDeps(spec) {
+			svc := spec.Services[name]
+			rec, ok := env.Services[name]
+			if len(svc.PreStop) == 0 || !ok || rec.ContainerID == "" {
+				continue
+			}
+			if running, _ := e.containerState(ctx, opts.Caller.Environ, rec.ContainerID); !running {
+				continue
+			}
+			list, err := e.serviceHooks(wc, svc, config.PreStop, opts.Caller)
+			if err != nil {
+				return &StepError{Step: "pre_stop", Err: err}
+			}
+			if err := e.execHooks(ctx, spec, wc, preStopPoint, list, opts.Log); err != nil {
+				return fmt.Errorf("%w (env left running; fix the hook or use down --force)", err)
+			}
 		}
 	}
 
@@ -155,6 +173,16 @@ func (e *Engine) downOne(ctx context.Context, env *registry.Env, spec *config.Sp
 	_ = os.Remove(filepath.Join(stateDirOf(env), "context.json"))
 	logf(opts.Log, "down     %s (ports %d-%d freed)", env.Slug, env.PortBase, env.PortBase+env.PortCount-1)
 	return nil
+}
+
+// hasPreStop reports whether any service declares pre_stop entries.
+func hasPreStop(spec *config.Spec) bool {
+	for _, svc := range spec.Services {
+		if len(svc.PreStop) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) stopRecorded(ctx context.Context, spec *config.Spec, env *registry.Env, cliEnv []string, logw io.Writer) error {

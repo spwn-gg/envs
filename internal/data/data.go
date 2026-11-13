@@ -261,9 +261,10 @@ func (s Store) Lock(ctx context.Context, name string) (release func() error, err
 	}
 }
 
-// GoldenHash computes a golden snapshot's content hash (PRD 004 FR-1): the files its inputs match, its own
-// definition, the definitions of the volumes it captures, every provision hook, and its base's id. The result is
-// the first 6 hex characters of a sha256.
+// GoldenHash computes a golden snapshot's content hash (PRD 004 FR-1, PRD 014 FR-19): the files its inputs match,
+// its own definition, the definitions of the volumes it captures, the post_start entries of the snapshot's
+// services, every provision hook with its depends_on, and its base's id. The result is the first 6 hex characters
+// of a sha256.
 func GoldenHash(spec *config.Spec, name, fromID string) (string, error) {
 	snap, ok := spec.Snapshots[name]
 	if !ok {
@@ -281,10 +282,52 @@ func GoldenHash(spec *config.Spec, name, fromID string) (string, error) {
 		v := spec.Volumes[e]
 		fmt.Fprintf(h, "entry %s kind %s service %s mount %s\n", e, v.Kind, v.Service, v.Mount)
 	}
+	for _, name := range buildServices(spec, snap, Captured(spec, name)) {
+		svc := spec.Services[name]
+		if svc == nil {
+			continue
+		}
+		for _, ps := range svc.PostStart {
+			fmt.Fprintf(h, "post_start %s %q %q %q\n", name, ps.Name, ps.Command, ps.Inputs)
+		}
+	}
 	for _, hk := range spec.Hooks[config.HookProvision] {
-		fmt.Fprintf(h, "provision %q %q %q\n", hk.Name, hk.Run, hk.Inputs)
+		fmt.Fprintf(h, "provision %q %q %q %q\n", hk.Name, hk.Run, hk.Inputs, hk.DependsOn)
 	}
 	return hex.EncodeToString(h.Sum(nil))[:6], nil
+}
+
+// buildServices are the services a golden build of snap starts: its services list, else the owners of the captured
+// volumes and, transitively, what they depend on (the parser's default for snapshots.*.services).
+func buildServices(spec *config.Spec, snap *config.Snapshot, captured []string) []string {
+	if len(snap.Services) > 0 {
+		out := append([]string(nil), snap.Services...)
+		sort.Strings(out)
+		return out
+	}
+	want := map[string]bool{}
+	var visit func(n string)
+	visit = func(n string) {
+		svc, ok := spec.Services[n]
+		if !ok || want[n] {
+			return
+		}
+		want[n] = true
+		for _, d := range svc.DependsOn {
+			visit(d)
+		}
+	}
+	for _, n := range captured {
+		if v := spec.Volumes[n]; v != nil && v.Service != "" {
+			visit(v.Service)
+		}
+	}
+	out := make([]string, 0, len(want))
+	for n := range want {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // Captured returns the volumes snapshot name captures: its volumes list, or every volume.

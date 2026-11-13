@@ -473,10 +473,11 @@ func (e *Engine) renderHooks(spec *config.Spec, wc *worldContext, point config.H
 	return out, nil
 }
 
-// hashDir is where a hook point's inputs hashes live: provision hashes describe the data, so they live in the
-// env's data root and travel with it (PRD 003 decision); the rest live in the env's state directory.
+// hashDir is where a hook point's inputs hashes live: provision and post_start hashes describe the data, so they
+// live in the env's data root and travel with it (PRD 003 decision, PRD 014 FR-15); the rest live in the env's
+// state directory.
 func hashDir(env *registry.Env, point config.HookPoint) string {
-	if point == config.HookProvision && env.DataRoot != "" {
+	if (point == config.HookProvision || point == postStartPoint) && env.DataRoot != "" {
 		return filepath.Join(env.DataRoot, ".hooks")
 	}
 	return filepath.Join(stateDirOf(env), "hooks")
@@ -676,6 +677,14 @@ func (s *Session) startService(ctx context.Context, svc *config.Service) error {
 	s.mu.Unlock()
 	_ = s.persist(ctx, false)
 	logf(s.log, "start    %s ready in %s", svc.Name, time.Since(begin).Round(100*time.Millisecond))
+	// post_start runs inside the service once it is healthy; dependents wait for it (PRD 014 FR-15).
+	if err := s.runServiceHooks(ctx, svc, config.PostStart); err != nil {
+		var se *StepError
+		if errors.As(err, &se) {
+			return err
+		}
+		return &StepError{Step: step, Err: err}
+	}
 	return nil
 }
 

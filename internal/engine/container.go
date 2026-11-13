@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/spwn-gg/envs/internal/config"
 	"github.com/spwn-gg/envs/internal/drivers"
 	"github.com/spwn-gg/envs/internal/drivers/container"
+	"github.com/spwn-gg/envs/internal/hooks"
 	"github.com/spwn-gg/envs/internal/probe"
 	"github.com/spwn-gg/envs/internal/registry"
 )
@@ -200,6 +202,62 @@ func recordedContainer(env *registry.Env, name string, rec registry.ServiceRecor
 		}
 	}
 	return ds
+}
+
+// Pseudo hook points for a service's lifecycle hooks: post_start hashes live with the data (hashDir), pre_stop
+// hashes in the state directory.
+const (
+	postStartPoint config.HookPoint = "post_start"
+	preStopPoint   config.HookPoint = "pre_stop"
+)
+
+// serviceHooks renders a service's post_start or pre_stop entries into hooks that exec inside its container
+// (PRD 014 FR-15): templates and environment are the container's view, SPWN_PHASE names the kind.
+func (e *Engine) serviceHooks(wc *worldContext, svc *config.Service, kind config.ServiceHookKind, caller Caller) ([]hooks.Hook, error) {
+	list := svc.PostStart
+	if kind == config.PreStop {
+		list = svc.PreStop
+	}
+	if len(list) == 0 {
+		return nil, nil
+	}
+	rec, ok := wc.env.Services[svc.Name]
+	if !ok || rec.ContainerID == "" {
+		return nil, fmt.Errorf("%s of %s: the service has no running container", kind, svc.Name)
+	}
+	ds := recordedContainer(wc.env, svc.Name, rec, caller.Environ, wc.spec)
+	var out []hooks.Hook
+	for _, h := range list {
+		cmd, err := wc.renderInside(h.Command, h.Secrets)
+		if err != nil {
+			return nil, fmt.Errorf("%s %q of %s: command: %w", kind, h.Name, svc.Name, err)
+		}
+		env, err := wc.insideEnviron(svc.Name, h.Environment, h.Secrets)
+		if err != nil {
+			return nil, fmt.Errorf("%s %q of %s: %w", kind, h.Name, svc.Name, err)
+		}
+		env = append(env, "SPWN_PHASE="+string(kind))
+		out = append(out, hooks.Hook{
+			Name: svc.Name + "/" + h.Name, Run: cmd, HashKey: h.Command, Inputs: h.Inputs, Timeout: h.Timeout,
+			OnFail: hooks.OnFail(h.OnFail), Secrets: len(h.Secrets) > 0,
+			Exec: func(ctx context.Context, out io.Writer) (int, error) {
+				return e.containers.Exec(ctx, ds, drivers.ExecRequest{Argv: []string{"sh", "-c", cmd}, Env: env, Stdout: out, Stderr: out})
+			},
+		})
+	}
+	return out, nil
+}
+
+// runServiceHooks runs a service's post_start (after its health check) or pre_stop (before it stops) entries.
+func (s *Session) runServiceHooks(ctx context.Context, svc *config.Service, kind config.ServiceHookKind) error {
+	list, err := s.e.serviceHooks(s.wc, svc, kind, s.caller)
+	if err != nil {
+		return err
+	}
+	if len(list) == 0 {
+		return nil
+	}
+	return s.e.execHooks(ctx, s.spec, s.wc, config.HookPoint(kind), list, s.log)
 }
 
 // checkpointInContainer runs CHECKPOINT with the container's own psql (PRD 006 FR-12).

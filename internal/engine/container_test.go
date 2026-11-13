@@ -192,6 +192,140 @@ func TestContainerNoRuntimeRefusedBeforeAllocation(t *testing.T) {
 	}
 }
 
+// TestPostStartAndPreStop is PRD 014 FR-15: post_start runs through the driver's exec after the health check and
+// before a dependent starts, skips when its inputs hash is unchanged, and its hash travels with a fork; pre_stop
+// runs before the container stops on down; a failing post_start fails the env.
+func TestPostStartAndPreStop(t *testing.T) {
+	e, f := containerEngine(t)
+	root := t.TempDir()
+	gitRepo(t, root)
+	spec := fullishSpec(root)
+	spec.Fork = config.Fork{Worktree: "shared", Branch: "spwn/{{ env.slug }}"}
+	pg := spec.Services["postgres"]
+	pg.PostStart = []config.ServiceHook{{Service: "postgres", Kind: config.PostStart, Name: "schema",
+		Command: `psql -p {{ ports.pg }} -c 'create table t' # schema`, Inputs: []string{"spwn.toml"},
+		Timeout: time.Minute, OnFail: config.OnFailAbort, Environment: map[string]string{"PGUSER": "app"}}}
+	pg.PreStop = []config.ServiceHook{{Service: "postgres", Kind: config.PreStop, Name: "flush",
+		Command: "psql -c CHECKPOINT # flush", Timeout: time.Minute, OnFail: config.OnFailAbort}}
+	spec.Services["redis"].DependsOn = []string{"postgres"}
+	if err := os.WriteFile(filepath.Join(root, "spwn.toml"), []byte("version = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	s, err := e.Up(ctx, UpOptions{Caller: caller(root, "MY_STRIPE=x"), Spec: spec})
+	if err != nil {
+		t.Fatalf("up: %v", err)
+	}
+	env := s.Env()
+	pgID := env.Services["postgres"].ContainerID
+
+	var schema drivertest.Call
+	schemaAt, readyAt, redisAt := -1, -1, -1
+	for i, c := range f.Calls {
+		a := strings.Join(c.Args, " ")
+		switch {
+		case strings.Contains(a, "# schema"):
+			schema, schemaAt = c, i
+		case strings.Contains(a, "pg_isready"):
+			readyAt = i
+		case c.Args[0] == "run" && strings.Contains(a, "redis:7"):
+			redisAt = i
+		}
+	}
+	if got := strings.Join(schema.Args, " "); got != "exec --env-file /dev/stdin "+pgID+" sh -c psql -p 5432 -c 'create table t' # schema" {
+		t.Errorf("post_start call = %q", got)
+	}
+	for _, want := range []string{"SPWN_PHASE=post_start", "PGUSER=app", "PGPORT=5432", "SPWN_ENV_ID=" + env.ID} {
+		if !hasLine(schema.Stdin, want) {
+			t.Errorf("post_start env lacks %q", want)
+		}
+	}
+	if !(readyAt < schemaAt && schemaAt < redisAt) {
+		t.Errorf("call order: ready %d, post_start %d, dependent run %d; want ready < post_start < dependent", readyAt, schemaAt, redisAt)
+	}
+	hashes, _ := filepath.Glob(filepath.Join(env.DataRoot, ".hooks", "post_start.*.hash"))
+	if len(hashes) != 1 {
+		t.Errorf("post_start hashes in the data root = %v, want one", hashes)
+	}
+	countSchema := func() int {
+		n := 0
+		for _, c := range f.Calls {
+			if strings.Contains(strings.Join(c.Args, " "), "# schema") {
+				n++
+			}
+		}
+		return n
+	}
+	// Re-up with unchanged inputs skips it; a fork's copy of the data carries the hash, so the child skips it too.
+	_ = s.Stop(ctx)
+	s, err = e.Up(ctx, UpOptions{Caller: caller(root, "MY_STRIPE=x"), Spec: spec})
+	if err != nil {
+		t.Fatalf("re-up: %v", err)
+	}
+	if n := countSchema(); n != 1 {
+		t.Errorf("post_start ran %d times after a re-up, want 1", n)
+	}
+	child, _, err := e.Fork(ctx, ForkOptions{Caller: caller(root, "MY_STRIPE=x"), Spec: spec, Parent: Target{ID: env.ID}})
+	if err != nil {
+		t.Fatalf("fork: %v", err)
+	}
+	if n := countSchema(); n != 1 {
+		t.Errorf("post_start ran %d times after a fork, want 1 (its hash travels with the data)", n)
+	}
+	_ = child.Stop(ctx)
+	// down resolves the spec's secrets for its hooks, so the caller brings them like up does.
+	if err := e.Down(ctx, DownOptions{Caller: caller(root, "MY_STRIPE=x"), ID: child.Env().ID, Spec: spec}); err != nil {
+		t.Fatalf("down child: %v", err)
+	}
+
+	// down: pre_stop runs inside the still-running container before it is stopped.
+	env = s.Env()
+	pgID = env.Services["postgres"].ContainerID
+	before := len(f.Calls)
+	if err := e.Down(ctx, DownOptions{Caller: caller(root, "MY_STRIPE=x"), Worktree: root, Spec: spec}); err != nil {
+		t.Fatalf("down: %v", err)
+	}
+	flushAt, stopAt := -1, -1
+	for i, c := range f.Calls[before:] {
+		a := strings.Join(c.Args, " ")
+		switch {
+		case strings.Contains(a, "# flush"):
+			flushAt = i
+			if !strings.HasPrefix(a, "exec --env-file /dev/stdin "+pgID+" sh -c ") || !hasLine(c.Stdin, "SPWN_PHASE=pre_stop") {
+				t.Errorf("pre_stop call = %q", a)
+			}
+		case a == "stop --time 10 "+pgID || strings.HasPrefix(a, "rm ") && strings.Contains(a, pgID):
+			if stopAt < 0 {
+				stopAt = i
+			}
+		}
+	}
+	if flushAt < 0 || stopAt < 0 || flushAt > stopAt {
+		t.Errorf("pre_stop at %d, stop at %d; want pre_stop before the container stops", flushAt, stopAt)
+	}
+	assertDoctorClean(t, e)
+}
+
+func TestPostStartFailureFailsTheEnv(t *testing.T) {
+	e, f := containerEngine(t)
+	f.ExecExit = func(_ string, argv []string) int {
+		if strings.Contains(strings.Join(argv, " "), "# schema") {
+			return 4
+		}
+		return 0
+	}
+	root := t.TempDir()
+	spec := fullishSpec(root)
+	spec.Services["postgres"].PostStart = []config.ServiceHook{{Service: "postgres", Kind: config.PostStart, Name: "schema",
+		Command: "psql -c x # schema", Timeout: time.Minute, OnFail: config.OnFailAbort}}
+	s, err := e.Up(context.Background(), UpOptions{Caller: caller(root, "MY_STRIPE=x"), Spec: spec})
+	defer func() { _ = s.Stop(context.Background()) }()
+	var se *StepError
+	if !errors.As(err, &se) || s.Env().State != registry.StateFailed || !strings.Contains(err.Error(), "schema") {
+		t.Errorf("a failing post_start did not fail the env: %v", err)
+	}
+}
+
 func TestContainerRestartThenDegraded(t *testing.T) {
 	e, f := containerEngine(t)
 	f.OnRun = func(name string) (int, bool) {
