@@ -370,11 +370,15 @@ Verified by `go test -race ./...` (names below are the tests to add or change) o
 - [x] `status`, `status --json`, `.spwn/AGENT.md` and MCP `env_status` say "volumes"; an env recorded by the
       previous binary (registry fixture with `"data"`) is read, adopted and torn down. (`cli.TestStatusVolumes`,
       `engine.TestAdoptLegacyRecord`)
-- [ ] The migrated bench-world comes up, forks and resets against real Docker.
-      (manual: `go test -tags integration_docker ./internal/engine -run 'TestDockerPostgresRedis|TestDockerForkConsistency'`
-      on Docker Desktop, plus one `spwn up` / `spwn fork` / `spwn down` of `testdata/bench-world` by hand. Not run on
-      2026-11-12: the build session was not to start containers without asking; the integration tests compile under
-      `go vet -tags integration_docker`.)
+- [x] The migrated bench-world comes up, forks and resets against real Docker.
+      (manual, 2026-11-12, Docker 29.9.2, branch `claude/prd-014-compose-schema-ad3581` at `f4811e0`:
+      `go test -tags integration_docker ./internal/engine -run 'TestDockerPostgresRedis|TestDockerForkConsistency' -count=1`
+      passed both (3.85 s and 18.31 s, fork pause 167 ms); `BENCH_SCALE=5 testdata/bench-world/bench.sh 1` built the
+      golden snapshot and completed one fork with `pause_ms` 283 in 5.56 s, and `spwn down --remove-worktree` left no
+      containers; on a scratch bench-world repo `spwn up` ran the `post_start` entries during the golden build, a
+      probe table was created in the bench database, `spwn reset --json` restored `pgdata` and `uploads` to
+      `seeded@237526` and `redisdata` to empty with all three `post_start` entries skipped as "inputs unchanged" and
+      the probe table gone, and `spwn down` freed the port block with no containers left.)
 - [x] No fixture or PRD outside 012 and this PRD's diagnostics table still uses the earlier shape. (manual:
       `grep -rnE '^\[(ports|data|profiles|compose)[.\]]|^(stage|ready|cwd|stop_timeout|in|include_secrets|vars) *=|secrets *= *true' testdata internal cmd product_requirements/features/00*.md design` prints nothing
       besides the diagnostics table's own fixtures: `internal/config/testdata/legacy_full.toml` and the two FR-13
