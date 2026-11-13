@@ -711,24 +711,173 @@ depends_on = ["db"]
 	}
 }
 
-func TestLoadOptions(t *testing.T) {
-	t.Run("local file checked and not applied", func(t *testing.T) {
-		path := writeSpec(t, "version = 1\n")
-		local := filepath.Join(filepath.Dir(path), LocalFileName)
-		if err := os.WriteFile(local, []byte("[services.api]\nrun = \"x\"\n[bogus]\n"), 0o644); err != nil {
+func writeFiles(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, src := range files {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		_, diags, err := Load(context.Background(), path, LoadOptions{LocalOverrides: true})
+		if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// TestIncludeMerge is PRD 014 FR-8 and decision 1: a .toml base merges before the file that includes it, tables
+// merge key by key, arrays of tables append, spwn.local.toml merges last and may disable a service.
+func TestIncludeMerge(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		"spwn.base.toml": `
+[[hooks.create]]
+run = "base deps"
+
+[services.db]
+image = "postgres:17"
+ports = ["pg:5432/tcp"]
+volumes = ["pgdata:/var/lib/postgresql/data"]
+
+[services.worker]
+run = "work"
+
+[limits]
+max_envs = 3
+idle = "3h"
+`,
+		"spwn.toml": `version = 1
+include = ["spwn.base.toml"]
+
+[[hooks.create]]
+run = "main deps"
+
+[services.api]
+run = "api"
+ports = ["api"]
+environment = { A = "main" }
+
+[limits]
+idle = "1h"
+`,
+		"spwn.local.toml": `
+[services]
+worker = false
+
+[services.api]
+environment = { A = "local", B = "local" }
+
+[[services.api.ports]]
+name = "debug"
+`,
+	})
+	s, diags, err := Load(context.Background(), filepath.Join(dir, FileName), LoadOptions{LocalOverrides: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s == nil || len(diags) != 0 {
+		t.Fatalf("want a clean spec, got:%s", dump(diags))
+	}
+	check := func(name string, got, want any) {
+		t.Helper()
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s = %#v, want %#v", name, got, want)
+		}
+	}
+	check("include", s.Include, []string{"spwn.base.toml"})
+	var runs []string
+	for _, h := range s.Hooks[HookCreate] {
+		runs = append(runs, h.Run)
+	}
+	check("hooks appended in layer order", runs, []string{"base deps", "main deps"})
+	check("services", s.ServiceNames(), []string{"api", "db"})
+	check("db from the base", s.Services["db"].Image, "postgres:17")
+	check("api environment merged, later wins", s.Services["api"].Environment, map[string]string{"A": "local", "B": "local"})
+	var portNames []string
+	for _, p := range s.PortsOf("api") {
+		portNames = append(portNames, p.Name)
+	}
+	check("ports appended", portNames, []string{"api", "debug"})
+	check("limits merged", s.Limits.MaxEnvs, 3)
+	check("limits later wins", s.Limits.Idle, time.Hour)
+	check("origin of db.image", s.Origin["services.db.image"].File, filepath.Join(dir, "spwn.base.toml"))
+	check("origin of api.environment.A", s.Origin["services.api.environment.A"].File, filepath.Join(dir, LocalFileName))
+	check("origin of hooks.create[1].run", s.Origin["hooks.create[1].run"], Position{File: filepath.Join(dir, FileName), Line: 5, Column: 1})
+}
+
+// TestIncludeDiagnosticsNameTheLayer: a problem with a value set in a base, or in spwn.local.toml, is reported at
+// that file and line; include cycles and missing includes are errors.
+func TestIncludeDiagnosticsNameTheLayer(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		"base/spwn.base.toml": "[services.db]\nimage = \"postgres:17\"\nports = [\"pg\"]\n",
+		"spwn.toml":           "version = 1\ninclude = [\"base/spwn.base.toml\"]\n[[hooks.create]]\nrun = \"x\"\n",
+		"spwn.local.toml":     "[[hooks.create]]\nrun = \"y\"\ntimeout = \"soon\"\n",
+	})
+	_, diags, err := Load(context.Background(), filepath.Join(dir, FileName), LoadOptions{LocalOverrides: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]Position{
+		"services.db.ports":       {File: filepath.Join(dir, "base", "spwn.base.toml"), Line: 3, Column: 10},
+		"hooks.create[1].timeout": {File: filepath.Join(dir, LocalFileName), Line: 3, Column: 1},
+	}
+	for key, pos := range want {
+		found := false
+		for _, d := range diags {
+			if d.Key == key && d.Position == pos {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("no diagnostic for %s at %s:%d:%d; got:%s", key, pos.File, pos.Line, pos.Column, dump(diags))
+		}
+	}
+	if n := len(errorsOf(diags)); n != 2 {
+		t.Errorf("got %d errors, want 2:%s", n, dump(diags))
+	}
+
+	t.Run("cycle", func(t *testing.T) {
+		dir := writeFiles(t, map[string]string{
+			"a.toml":    "include = [\"b.toml\"]\n",
+			"b.toml":    "include = [\"a.toml\"]\n",
+			"spwn.toml": "version = 1\ninclude = [\"a.toml\"]\n",
+		})
+		_, diags, err := Load(context.Background(), filepath.Join(dir, FileName), LoadOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		var sawUnknown, sawWarning bool
+		found := false
 		for _, d := range diags {
-			sawUnknown = sawUnknown || (d.Key == "bogus" && d.Position.File == local && d.Position.Line == 3)
-			sawWarning = sawWarning || (d.Severity == SeverityWarning && strings.Contains(d.Message, "not applied yet"))
+			if d.Key == "include[0]" && d.Position.File == filepath.Join(dir, "b.toml") && strings.Contains(d.Message, "include cycle: a.toml -> b.toml -> a.toml") {
+				found = true
+			}
 		}
-		if !sawUnknown || !sawWarning {
-			t.Fatalf("want an unknown-key error and a not-applied warning:%s", dump(diags))
+		if !found {
+			t.Errorf("no cycle diagnostic in b.toml; got:%s", dump(diags))
+		}
+	})
+	t.Run("missing include", func(t *testing.T) {
+		_, diags := loadString(t, "version = 1\ninclude = [\"nope.toml\"]\n")
+		if len(errorsOf(diags)) != 1 || !strings.Contains(diags[0].Message, "no such file") {
+			t.Errorf("got:%s", dump(diags))
+		}
+	})
+	t.Run("local file disables without a warning", func(t *testing.T) {
+		dir := writeFiles(t, map[string]string{
+			"spwn.toml":       "version = 1\n[services.api]\nrun = \"x\"\n[services.worker]\nrun = \"y\"\n",
+			"spwn.local.toml": "[services]\nworker = false\n",
+		})
+		s, diags, err := Load(context.Background(), filepath.Join(dir, FileName), LoadOptions{LocalOverrides: true})
+		if err != nil || s == nil || len(diags) != 0 {
+			t.Fatalf("want a clean spec, got %v:%s", err, dump(diags))
+		}
+		if _, ok := s.Services["worker"]; ok {
+			t.Error("worker is still in the spec")
+		}
+		// Without LocalOverrides the local file is ignored.
+		s, _, _ = Load(context.Background(), filepath.Join(dir, FileName), LoadOptions{})
+		if s == nil || s.Services["worker"] == nil {
+			t.Error("worker dropped although spwn.local.toml was not requested")
 		}
 	})
 	t.Run("missing file is an I/O error", func(t *testing.T) {

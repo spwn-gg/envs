@@ -8,14 +8,25 @@ import (
 	"github.com/pelletier/go-toml/v2/unstable"
 )
 
-// positions maps dotted key paths in one TOML document to byte offsets. Paths use the same format as diagnostics:
-// "services.api.ready.http", "hooks.create[0].run", "services.worker.depends_on[1]".
+// positions maps dotted key paths of the merged document to where they were set, across every layer (included
+// bases, the main file, spwn.local.toml). Paths use the same format as diagnostics: "services.api.healthcheck.http",
+// "hooks.create[0].run", "services.worker.depends_on[1]". Offsets are global: each layer's bytes start at its base,
+// so one integer names a file and a place in it (design §9: the side table that lets a diagnostic name the layer
+// that set a value).
 type positions struct {
-	data []byte
-	// keys holds the offset of the first key token that introduced each path, or of the element for array items.
+	layers []*layer
+	// keys holds the offset of the key token that introduced each path in the layer that set it last, or of the
+	// element for array items.
 	keys map[string]int
 	// vals holds the raw token of each scalar value, for placing template errors inside a string.
 	vals map[string]valueToken
+}
+
+// layer is one file of the merged document.
+type layer struct {
+	file string
+	base int
+	data []byte
 }
 
 type valueToken struct {
@@ -23,15 +34,35 @@ type valueToken struct {
 	raw []byte
 }
 
-// indexPositions walks data with the go-toml AST parser. It must only be called on a document that already decoded
-// without error; a parse error simply stops the walk.
-func indexPositions(data []byte) *positions {
-	ps := &positions{data: data, keys: map[string]int{}, vals: map[string]valueToken{}}
+func newPositions() *positions {
+	return &positions{keys: map[string]int{}, vals: map[string]valueToken{}}
+}
+
+// indexPositions indexes a single document, as the layered loader does for each layer.
+func indexPositions(file string, data []byte) *positions {
+	ps := newPositions()
+	ps.addLayer(file, data, nil)
+	return ps
+}
+
+// addLayer walks data with the go-toml AST parser and records its keys over the earlier layers', so the last
+// layer that set a key owns its position. arrayBase, when set, returns how many elements the merged document
+// already holds at an array path this layer appends to, so the layer's elements get their merged indices. The
+// document must already have decoded without error; a parse error simply stops the walk.
+func (ps *positions) addLayer(file string, data []byte, arrayBase func(path string) int) {
+	l := &layer{file: file, data: data}
+	if n := len(ps.layers); n > 0 {
+		prev := ps.layers[n-1]
+		l.base = prev.base + len(prev.data) + 1
+	}
+	ps.layers = append(ps.layers, l)
+	if arrayBase == nil {
+		arrayBase = func(string) int { return 0 }
+	}
+	w := &layerWalk{ps: ps, l: l, keys: map[string]int{}, arrayBase: arrayBase, counts: map[string]int{}, latest: map[string]string{}}
 	var p unstable.Parser
 	p.Reset(data)
 	prefix := ""
-	counts := map[string]int{}    // array-of-tables base path -> elements seen
-	latest := map[string]string{} // array-of-tables base path -> path of its last element
 	for p.NextExpression() {
 		e := p.Expression()
 		switch e.Kind {
@@ -47,47 +78,70 @@ func indexPositions(data []byte) *positions {
 				off := int(k.Raw.Offset)
 				last := i == len(parts)-1
 				if last && e.Kind == unstable.ArrayTable {
-					ps.record(path, off)
-					indexed := path + "[" + strconv.Itoa(counts[path]) + "]"
-					counts[path]++
-					latest[path] = indexed
+					w.record(path, off)
+					indexed := path + "[" + strconv.Itoa(w.count(path)) + "]"
+					w.counts[path]++
+					w.latest[path] = indexed
 					path = indexed
 				}
-				ps.record(path, off)
-				if l, ok := latest[path]; ok && !last {
+				w.record(path, off)
+				if l, ok := w.latest[path]; ok && !last {
 					path = l
 				}
 			}
 			prefix = path
 		case unstable.KeyValue:
-			ps.keyValue(prefix, e)
+			w.keyValue(prefix, e)
 		}
 	}
-	return ps
+	for path, off := range w.keys {
+		ps.keys[path] = off
+	}
 }
 
-func (ps *positions) keyValue(prefix string, kv *unstable.Node) {
+// layerWalk indexes one layer; keys are collected first-wins within the layer and then override earlier layers.
+type layerWalk struct {
+	ps        *positions
+	l         *layer
+	keys      map[string]int
+	arrayBase func(path string) int
+	counts    map[string]int    // array-of-tables base path -> elements seen in this layer
+	latest    map[string]string // array-of-tables base path -> path of its last element
+}
+
+// count is the merged index of the next element of the array at path.
+func (w *layerWalk) count(path string) int {
+	return w.arrayBase(path) + w.counts[path]
+}
+
+func (w *layerWalk) record(path string, off int) {
+	if _, ok := w.keys[path]; !ok {
+		w.keys[path] = w.l.base + off
+	}
+}
+
+func (w *layerWalk) keyValue(prefix string, kv *unstable.Node) {
 	path := prefix
 	it := kv.Key()
 	for it.Next() {
 		k := it.Node()
 		path = joinPath(path, string(k.Data))
-		ps.record(path, int(k.Raw.Offset))
+		w.record(path, int(k.Raw.Offset))
 	}
-	ps.value(path, kv.Value())
+	w.value(path, kv.Value())
 }
 
-func (ps *positions) value(path string, v *unstable.Node) {
+func (w *layerWalk) value(path string, v *unstable.Node) {
 	switch v.Kind {
 	case unstable.InlineTable:
 		it := v.Children()
 		for it.Next() {
 			if c := it.Node(); c.Kind == unstable.KeyValue {
-				ps.keyValue(path, c)
+				w.keyValue(path, c)
 			}
 		}
 	case unstable.Array:
-		i := 0
+		i := w.arrayBase(path)
 		it := v.Children()
 		for it.Next() {
 			c := it.Node()
@@ -96,53 +150,89 @@ func (ps *positions) value(path string, v *unstable.Node) {
 			}
 			ep := path + "[" + strconv.Itoa(i) + "]"
 			if c.Raw.Length > 0 {
-				ps.record(ep, int(c.Raw.Offset))
-			} else if off, ok := ps.keys[path]; ok {
-				ps.record(ep, off)
+				w.record(ep, int(c.Raw.Offset))
+			} else if off, ok := w.keys[path]; ok {
+				w.keys[ep] = off
 			}
-			ps.value(ep, c)
+			w.value(ep, c)
 			i++
 		}
 	default:
 		if v.Raw.Length > 0 {
 			off := int(v.Raw.Offset)
-			ps.vals[path] = valueToken{off: off, raw: ps.data[off : off+int(v.Raw.Length)]}
+			w.ps.vals[path] = valueToken{off: w.l.base + off, raw: w.l.data[off : off+int(v.Raw.Length)]}
 		}
 	}
 }
 
-func (ps *positions) record(path string, off int) {
-	if _, ok := ps.keys[path]; !ok {
-		ps.keys[path] = off
+// layerAt returns the layer a global offset falls in.
+func (ps *positions) layerAt(off int) *layer {
+	for i := len(ps.layers) - 1; i >= 0; i-- {
+		if off >= ps.layers[i].base {
+			return ps.layers[i]
+		}
 	}
+	if len(ps.layers) > 0 {
+		return ps.layers[0]
+	}
+	return &layer{}
 }
 
-// lineCol converts a byte offset to a 1-based line and column (columns count bytes, as go-toml does).
-func (ps *positions) lineCol(off int) (int, int) {
-	if off > len(ps.data) {
-		off = len(ps.data)
+// position converts a global offset to a file, line and column (1-based; columns count bytes, as go-toml does).
+func (ps *positions) position(off int) Position {
+	l := ps.layerAt(off)
+	local := off - l.base
+	if local > len(l.data) {
+		local = len(l.data)
 	}
-	before := ps.data[:off]
+	if local < 0 {
+		local = 0
+	}
+	before := l.data[:local]
 	line := 1 + bytes.Count(before, []byte{'\n'})
-	col := off + 1
+	col := local + 1
 	if nl := bytes.LastIndexByte(before, '\n'); nl >= 0 {
-		col = off - nl
+		col = local - nl
 	}
-	return line, col
+	return Position{File: l.file, Line: line, Column: col}
+}
+
+// fileOf returns the file that set path (or its nearest ancestor); "" when nothing did.
+func (ps *positions) fileOf(path string) string {
+	for p := path; ; p = parentPath(p) {
+		if off, ok := ps.keys[p]; ok {
+			return ps.layerAt(off).file
+		}
+		if p == "" {
+			return ""
+		}
+	}
 }
 
 // keyOffset returns the offset for path, falling back to the nearest ancestor that has one, then to the start of
-// the document.
+// the main document.
 func (ps *positions) keyOffset(path string) int {
 	for p := path; ; p = parentPath(p) {
 		if off, ok := ps.keys[p]; ok {
 			return off
 		}
 		if p == "" {
-			return 0
+			return ps.mainBase()
 		}
 	}
 }
+
+// mainBase is the offset of the main file's first byte: the last layer that is not spwn.local.toml, else the last.
+func (ps *positions) mainBase() int {
+	for i := len(ps.layers) - 1; i >= 0; i-- {
+		if !ps.layers[i].local() {
+			return ps.layers[i].base
+		}
+	}
+	return 0
+}
+
+func (l *layer) local() bool { return strings.HasSuffix(l.file, LocalFileName) }
 
 // templateOffset places the placeholder that starts at byte start of the decoded value at path. It counts the "{{"
 // occurrences before start in the decoded value and finds the same occurrence in the raw token, which survives

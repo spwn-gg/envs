@@ -53,8 +53,8 @@ type LoadOptions struct {
 	// Profiles are the selected profiles (spwn up --profile, SPWN_PROFILE). A service whose profiles list names
 	// none of them is dropped from the spec, as in Compose (PRD 014 FR-9).
 	Profiles []string
-	// LocalOverrides reads spwn.local.toml next to spwn.toml when it exists. Until it is merged, the file is only
-	// checked for known top-level keys and a warning says it is not applied.
+	// LocalOverrides merges spwn.local.toml next to spwn.toml, when it exists, as the last layer: the machine's
+	// overrides, playing the role of compose.override.yml (PRD 014 FR-8, decision 1).
 	LocalOverrides bool
 }
 
@@ -80,16 +80,16 @@ func Find(ctx context.Context, dir string) (string, error) {
 	return path, nil
 }
 
-// Load reads the spwn.toml at path, validates it and returns the spec with every default applied, together with
-// every diagnostic sorted by file and position. The error is reserved for I/O failures; validation problems are
-// diagnostics. When any diagnostic is an error the returned spec is nil. Positions report path as given, so pass a
-// path relative to the user's directory to get short messages.
+// Load reads the spwn.toml at path with the .toml bases its include lists and, with opts.LocalOverrides,
+// spwn.local.toml next to it (PRD 014 FR-8), validates the merged document and returns the spec with every default
+// applied, together with every diagnostic sorted by file and position. The error is reserved for I/O failures;
+// validation problems are diagnostics. When any diagnostic is an error the returned spec is nil. Positions report
+// path as given, so pass a path relative to the user's directory to get short messages.
 func Load(ctx context.Context, path string, opts LoadOptions) (*Spec, []Diagnostic, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
+	if _, err := os.Stat(path); err != nil {
 		return nil, nil, fmt.Errorf("reading %s: %w", path, err)
 	}
 	abs, err := filepath.Abs(path)
@@ -97,20 +97,20 @@ func Load(ctx context.Context, path string, opts LoadOptions) (*Spec, []Diagnost
 		return nil, nil, fmt.Errorf("resolving %s: %w", path, err)
 	}
 	root := filepath.Dir(abs)
-	spec, diags := parse(path, root, data)
+	doc, err := loadDocument(path, path, opts.LocalOverrides)
+	if err != nil {
+		return nil, nil, err
+	}
+	diags := doc.diags
+	var spec *Spec
+	if !doc.broken {
+		var more []Diagnostic
+		spec, more = parse(path, root, doc, opts)
+		diags = append(diags, more...)
+	}
 	if spec != nil {
 		spec.File = path
 	}
-
-	if opts.LocalOverrides {
-		local := filepath.Join(filepath.Dir(path), LocalFileName)
-		ldiags, err := checkLocal(local)
-		if err != nil {
-			return nil, nil, err
-		}
-		diags = append(diags, ldiags...)
-	}
-
 	sortDiagnostics(diags)
 	if HasErrors(diags) {
 		return nil, diags, nil
@@ -118,18 +118,15 @@ func Load(ctx context.Context, path string, opts LoadOptions) (*Spec, []Diagnost
 	return spec, diags, nil
 }
 
-// parse decodes and validates one spwn.toml document.
-func parse(file, root string, data []byte) (*Spec, []Diagnostic) {
-	raw := map[string]any{}
-	if err := toml.Unmarshal(data, &raw); err != nil {
-		return nil, []Diagnostic{syntaxDiagnostic(file, err)}
-	}
-	d := &decoder{file: file, pos: indexPositions(data)}
-	s := d.decodeSpec(raw, root)
+// parse decodes and validates the merged document.
+func parse(file, root string, doc *document, opts LoadOptions) (*Spec, []Diagnostic) {
+	d := &decoder{file: file, pos: doc.pos, profiles: opts.Profiles}
+	s := d.decodeSpec(doc.raw, root)
 	if s != nil {
+		s.Include = doc.include
 		s.Origin = make(map[string]Position, len(d.pos.keys))
 		for k, off := range d.pos.keys {
-			s.Origin[k] = d.position(off)
+			s.Origin[k] = d.pos.position(off)
 		}
 	}
 	return s, d.diags
@@ -145,37 +142,6 @@ func syntaxDiagnostic(file string, err error) Diagnostic {
 	}
 	diag.Message = strings.TrimPrefix(err.Error(), "toml: ")
 	return diag
-}
-
-// checkLocal checks spwn.local.toml, when present, for syntax and known top-level keys. It is not merged yet.
-func checkLocal(path string) ([]Diagnostic, error) {
-	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("reading %s: %w", path, err)
-	}
-	raw := map[string]any{}
-	if err := toml.Unmarshal(data, &raw); err != nil {
-		return []Diagnostic{syntaxDiagnostic(path, err)}, nil
-	}
-	d := &decoder{file: path, pos: indexPositions(data)}
-	allowed := make([]string, 0, len(topLevelKeys))
-	for _, k := range topLevelKeys {
-		if k != "version" && k != "include" {
-			allowed = append(allowed, k)
-		}
-	}
-	keys := sortedKeys(raw)
-	d.sortByPosition("", keys)
-	for _, k := range keys {
-		if !contains(allowed, k) {
-			d.errorf(k, "unknown key %q in %s%s", k, LocalFileName, suggest(k, allowed))
-		}
-	}
-	d.add(SeverityWarning, "", Position{File: path, Line: 1, Column: 1}, "%s is not applied yet; it is merged once include lands (PRD 014 FR-8)", LocalFileName)
-	return d.diags, nil
 }
 
 func sortDiagnostics(diags []Diagnostic) {

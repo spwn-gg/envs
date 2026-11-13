@@ -104,7 +104,7 @@ func (c *envCtx) loadSpec(ctx context.Context) (*config.Spec, int, bool) {
 		}
 		return nil, c.errorOut(api.CodeUsage, ExitUsage, err.Error(), nil), false
 	}
-	spec, diags, err := config.Load(ctx, path, config.LoadOptions{})
+	spec, diags, err := config.Load(ctx, path, config.LoadOptions{LocalOverrides: true})
 	if err != nil {
 		return nil, c.errorOut(api.CodeInternal, ExitError, err.Error(), nil), false
 	}
@@ -205,7 +205,7 @@ func (c *envCtx) optionalSpec(ctx context.Context) *config.Spec {
 	if err != nil {
 		return nil
 	}
-	s, diags, err := config.Load(ctx, path, config.LoadOptions{})
+	s, diags, err := config.Load(ctx, path, config.LoadOptions{LocalOverrides: true})
 	if err != nil || config.HasErrors(diags) {
 		return nil
 	}

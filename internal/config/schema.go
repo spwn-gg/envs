@@ -77,10 +77,7 @@ func (d *decoder) decodeSpec(raw map[string]any, root string) *Spec {
 	} else if !nameRE.MatchString(s.Name) {
 		d.errorf("name", "%q must be lowercase letters, digits and dashes, since it is used in URLs and Compose project names", s.Name)
 	}
-	s.Include = top.list("include")
-	for i, inc := range s.Include {
-		d.checkInclude(elem("include", i), inc)
-	}
+	top.declare("include") // consumed by the loader (merge.go); Load records the main file's list on the Spec
 	s.Shell = strings.Fields(top.str("shell", "sh -c"))
 	if len(s.Shell) == 0 {
 		d.errorf("shell", "must not be empty")
@@ -106,18 +103,6 @@ func (d *decoder) decodeSpec(raw map[string]any, root string) *Spec {
 	d.validate(s, disabled)
 	d.checkTemplates(s, raw)
 	return s
-}
-
-// checkInclude checks one include entry. Compose files arrive with PRD 010; .toml bases are merged by Load.
-func (d *decoder) checkInclude(path, inc string) {
-	switch strings.ToLower(filepath.Ext(inc)) {
-	case ".yml", ".yaml":
-		d.errorf(path, "Compose includes arrive with PRD 010 (R4)")
-	case ".toml":
-		d.errorf(path, "including .toml bases is not merged yet (PRD 014 FR-8)")
-	default:
-		d.errorf(path, "%q must be a .toml base or a Compose file (.yml, .yaml)", inc)
-	}
 }
 
 // defaultName derives a project name from the worktree directory.
@@ -204,7 +189,9 @@ func (d *decoder) decodeHooks(ht *tbl, s *Spec) {
 		}
 		v := ht.m[point]
 		if b, ok := v.(bool); ok && !b {
-			d.warnf(path, "hooks.%s = false only makes sense in %s; these hooks are disabled", point, LocalFileName)
+			if d.setInMain(path) {
+				d.warnf(path, "hooks.%s = false only makes sense in %s; these hooks are disabled", point, LocalFileName)
+			}
 			continue
 		}
 		arr, ok := v.([]any)
@@ -288,7 +275,9 @@ func (d *decoder) decodeServices(st *tbl, s *Spec, volumeOrder *[]string) (map[s
 			if b {
 				d.errorf(path, "must be a table or false")
 			} else {
-				d.warnf(path, "services.%s = false only makes sense in %s; the service is disabled", name, LocalFileName)
+				if d.setInMain(path) {
+					d.warnf(path, "services.%s = false only makes sense in %s; the service is disabled", name, LocalFileName)
+				}
 				disabled[name] = true
 			}
 			continue

@@ -13,6 +13,14 @@
 // tables are shared or env-wide things. Spec keeps flat Ports and Volumes with
 // their owning service so the engine and drivers read one place.
 //
+// Layering (merge.go): the .toml bases a file's include lists merge before it,
+// depth first; spwn.local.toml merges last when LoadOptions.LocalOverrides is
+// set. Tables merge key by key, arrays of tables (hooks, ports, post_start,
+// pre_stop) append, other values are replaced, and services.<name> = false
+// disables a service. Every key keeps the file and line of the layer that set
+// it, so diagnostics name that layer. Compose files in include arrive with
+// PRD 010.
+//
 // Invariants:
 //   - Unknown keys are errors, not warnings.
 //   - Load is pure with respect to the machine: it reads only the files it is

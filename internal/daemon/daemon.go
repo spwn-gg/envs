@@ -496,7 +496,7 @@ func (d *daemon) jobFor(ctx context.Context, req api.Request) (job.Func, string,
 		if path == "" {
 			return nil, nil
 		}
-		spec, diags, err := config.Load(ctx, path, config.LoadOptions{})
+		spec, diags, err := config.Load(ctx, path, config.LoadOptions{LocalOverrides: true})
 		if err != nil {
 			return nil, err
 		}
