@@ -1,14 +1,17 @@
-// Package config loads and validates spwn.toml (R1, feature PRD 001).
+// Package config loads and validates spwn.toml (R1, feature PRD 001; Compose-shaped since PRD 014).
 //
 // Responsibility: decode spwn.toml with go-toml/v2, index the position of every
 // key with go-toml's AST parser, decode strictly into Spec with every spec
 // default applied, and run the cross-reference, graph and template checks. All
 // problems come back as Diagnostics with the file, line and column that caused
-// them, collected in one pass.
+// them, collected in one pass. Keys of the earlier shape ([ports.*], [data.*],
+// stage, ready, in, one [secrets] table) get a diagnostic that names their
+// replacement (PRD 014 FR-13).
 //
-// Layering: [profiles.X] tables and spwn.local.toml are parsed and checked for
-// known top-level keys only; merging them arrives with R22. extends is
-// reported as unsupported.
+// Shape: anything a service uses is declared on the service (ports, volume
+// mounts, environment, secrets, profiles, post_start and pre_stop); top-level
+// tables are shared or env-wide things. Spec keeps flat Ports and Volumes with
+// their owning service so the engine and drivers read one place.
 //
 // Invariants:
 //   - Unknown keys are errors, not warnings.

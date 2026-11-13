@@ -4,7 +4,6 @@ import (
 	"context"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/spwn-gg/envs/internal/agentctx"
 	"github.com/spwn-gg/envs/internal/config"
@@ -24,10 +23,8 @@ func (s *Session) writeAgentContext(ctx context.Context) error {
 			in.Parent = p.Slug
 		}
 	}
-	for k, v := range s.wc.vars {
-		if strings.HasPrefix(k, "data.") && strings.HasSuffix(k, ".url") {
-			in.DataURLs[strings.TrimSuffix(strings.TrimPrefix(k, "data."), ".url")] = v
-		}
+	for k, v := range dataURLs(s.wc) {
+		in.DataURLs[k] = v
 	}
 	if env.ForkMode != "shared" {
 		in.Path = s.spec.Agent.ContextFile

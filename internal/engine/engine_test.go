@@ -103,17 +103,18 @@ func testSpec(root string) *config.Spec {
 		Proxy:     config.Proxy{Enabled: true, Domain: "localhost", Host: "{{ route }}.{{ env.slug }}.{{ domain }}", Listen: 8642},
 		Hooks:     map[config.HookPoint][]config.Hook{},
 		Services:  map[string]*config.Service{},
-		Secrets:   config.Secrets{Provider: "env", Required: true},
+		Secrets:   map[string]*config.Secret{},
 		EnvFile:   config.EnvFile{Path: ".spwn/env", Format: "dotenv"},
-		Data:      map[string]*config.Data{},
+		Volumes:   map[string]*config.Volume{},
 		Snapshots: map[string]*config.Snapshot{},
 		Limits:    config.Limits{MaxEnvs: 8},
 		Agent:     config.Agent{MaxForks: 4},
 	}
 }
 
-func addPort(s *config.Spec, name string, proto config.Protocol) {
-	p := config.Port{Name: name, Env: strings.ToUpper(name) + "_PORT", Offset: len(s.Ports), Protocol: proto}
+// addPort declares a port owned by service (which may not exist yet; addContainer fills in the container port).
+func addPort(s *config.Spec, service, name string, proto config.Protocol) {
+	p := config.Port{Name: name, Service: service, Env: strings.ToUpper(name) + "_PORT", Offset: len(s.Ports), Protocol: proto}
 	if proto == config.ProtocolHTTP {
 		p.Route = name
 	}
@@ -126,20 +127,25 @@ func addService(s *config.Spec, name, mode string, env map[string]string) *confi
 		e[k] = v
 	}
 	svc := &config.Service{
-		Name: name, Driver: config.DriverProcess, Stage: config.StageApp, Restart: config.RestartOnFailure,
-		Run: helperBin, Cwd: "{{ worktree.path }}", StopSignal: "SIGTERM", StopTimeout: 5 * time.Second, Env: e,
+		Name: name, Driver: config.DriverProcess, Restart: config.RestartOnFailure, PortMap: map[int]string{},
+		Run: helperBin, WorkingDir: "{{ worktree.path }}", StopSignal: "SIGTERM", StopGracePeriod: 5 * time.Second, Environment: e,
 	}
 	s.Services[name] = svc
 	return svc
 }
 
 func addHook(s *config.Spec, point config.HookPoint, name, run string) *config.Hook {
-	h := config.Hook{Point: point, Name: name, Run: run, Cwd: "{{ worktree.path }}", Timeout: time.Minute, OnFail: config.OnFailAbort}
+	h := config.Hook{Point: point, Name: name, Run: run, WorkingDir: "{{ worktree.path }}", Timeout: time.Minute, OnFail: config.OnFailAbort}
 	s.Hooks[point] = append(s.Hooks[point], h)
 	return &s.Hooks[point][len(s.Hooks[point])-1]
 }
 
-func ready(r config.Ready) *config.Ready {
+// addSecret declares a secret read from the caller's variable from.
+func addSecret(s *config.Spec, name, from string) {
+	s.Secrets[name] = &config.Secret{Name: name, Environment: from, Required: true}
+}
+
+func healthcheck(r config.Healthcheck) *config.Healthcheck {
 	if r.Timeout == 0 {
 		r.Timeout = 10 * time.Second
 	}
@@ -220,13 +226,13 @@ func TestUpServeStatusDown(t *testing.T) {
 	root := t.TempDir()
 	e := newTestEngine(t, t.TempDir())
 	spec := testSpec(root)
-	addPort(spec, "web", config.ProtocolHTTP)
-	addPort(spec, "pg", config.ProtocolTCP)
+	addPort(spec, "web", "web", config.ProtocolHTTP)
+	addPort(spec, "", "pg", config.ProtocolTCP)
 	web := addService(spec, "web", "serve", map[string]string{"HELPER_PORTVAR": "WEB_PORT", "SECRET_TOKEN": "{{ secrets.TOKEN }}"})
-	web.Secrets = true
-	web.Ready = ready(config.Ready{HTTP: "/", Log: "listening on"})
-	spec.Secrets.Refs = map[string]string{"TOKEN": "MY_TOKEN"}
-	spec.EnvFile.Vars = map[string]string{"API_URL": "http://127.0.0.1:{{ ports.web }}"}
+	web.Secrets = []string{"TOKEN"}
+	web.Healthcheck = healthcheck(config.Healthcheck{HTTP: "/", Log: "listening on"})
+	addSecret(spec, "TOKEN", "MY_TOKEN")
+	spec.EnvFile.Environment = map[string]string{"API_URL": "http://127.0.0.1:{{ ports.web }}"}
 	addHook(spec, config.HookCreate, "create", `printenv > {{ state.dir }}/create.env`)
 	addHook(spec, config.HookProvision, "provision", `echo provision >> {{ state.dir }}/order.txt`)
 	addHook(spec, config.HookReady, "ready", `echo ready >> {{ state.dir }}/order.txt`)
@@ -265,7 +271,7 @@ func TestUpServeStatusDown(t *testing.T) {
 	}
 	for _, line := range strings.Split(string(created), "\n") {
 		if strings.HasPrefix(line, "TOKEN=") {
-			t.Errorf("secret TOKEN injected into a hook without secrets = true")
+			t.Errorf("secret TOKEN injected into a hook that does not list it")
 		}
 	}
 	order, _ := os.ReadFile(filepath.Join(root, ".spwn", "order.txt"))
@@ -325,9 +331,9 @@ func TestFourConcurrentEnvsGetDisjointBlocks(t *testing.T) {
 			defer wg.Done()
 			root := t.TempDir()
 			spec := testSpec(root)
-			addPort(spec, "web", config.ProtocolHTTP)
+			addPort(spec, "web", "web", config.ProtocolHTTP)
 			svc := addService(spec, "web", "serve", map[string]string{"HELPER_PORTVAR": "WEB_PORT"})
-			svc.Ready = ready(config.Ready{HTTP: "/"})
+			svc.Healthcheck = healthcheck(config.Healthcheck{HTTP: "/"})
 			results[i].sess, results[i].err = e.Up(ctx, UpOptions{Caller: caller(root), Spec: spec})
 		}()
 	}
@@ -360,8 +366,8 @@ func TestReUpReusesIDAndBlock(t *testing.T) {
 	root := t.TempDir()
 	e := newTestEngine(t, t.TempDir())
 	spec := testSpec(root)
-	addPort(spec, "web", config.ProtocolHTTP)
-	addService(spec, "web", "serve", map[string]string{"HELPER_PORTVAR": "WEB_PORT"}).Ready = ready(config.Ready{HTTP: "/"})
+	addPort(spec, "web", "web", config.ProtocolHTTP)
+	addService(spec, "web", "serve", map[string]string{"HELPER_PORTVAR": "WEB_PORT"}).Healthcheck = healthcheck(config.Healthcheck{HTTP: "/"})
 	ctx := context.Background()
 
 	s1, err := e.Up(ctx, UpOptions{Caller: caller(root), Spec: spec})
@@ -403,14 +409,13 @@ func TestStageAndDependsOnOrder(t *testing.T) {
 	startlog := filepath.Join(root, "starts.log")
 	common := map[string]string{"HELPER_STARTLOG": startlog}
 	infra := addService(spec, "db", "sleep", common)
-	infra.Stage = config.StageInfra
-	infra.Ready = ready(config.Ready{Log: "sleeping"})
+	infra.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
 	api := addService(spec, "api", "sleep", common)
 	api.DependsOn = []string{"cache"}
-	api.Ready = ready(config.Ready{Log: "sleeping"})
+	api.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
 	cache := addService(spec, "cache", "sleep", map[string]string{"HELPER_STARTLOG": startlog, "HELPER_DELAY": "300ms"})
-	cache.Ready = ready(config.Ready{Log: "sleeping"})
-	addHook(spec, config.HookProvision, "mark", `echo "$(date +%s%N 2>/dev/null || echo 0) provision" >> `+startlog)
+	cache.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
+	addHook(spec, config.HookProvision, "mark", `echo "$(date +%s%N 2>/dev/null || echo 0) provision" >> `+startlog).DependsOn = []string{"db"}
 
 	ctx := context.Background()
 	sess, err := e.Up(ctx, UpOptions{Caller: caller(root), Spec: spec})
@@ -440,7 +445,7 @@ func TestRestartThenDegraded(t *testing.T) {
 	spec := testSpec(root)
 	addService(spec, "flaky", "exit", map[string]string{"HELPER_CODE": "1", "HELPER_DELAY": "200ms"})
 	steady := addService(spec, "steady", "sleep", nil)
-	steady.Ready = ready(config.Ready{Log: "sleeping"})
+	steady.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -554,11 +559,13 @@ func TestUnsupportedRefusedBeforeAllocation(t *testing.T) {
 			s.Services["pg"] = &config.Service{Name: "pg", Driver: config.DriverCompose}
 		}},
 		"sqlite": {"R18", func(s *config.Spec) {
-			s.Data["cache"] = &config.Data{Name: "cache", Kind: config.DataSQLite}
+			s.Volumes["cache"] = &config.Volume{Name: "cache", Kind: config.VolumeSQLite}
 		}},
 		"secrets": {"R20", func(s *config.Spec) {
-			s.Secrets.Provider = "1password"
-			s.Secrets.Refs = map[string]string{"A": "op://x"}
+			s.Secrets["A"] = &config.Secret{Name: "A", Ref: "op://x", Required: true}
+		}},
+		"file secrets": {"R20", func(s *config.Spec) {
+			s.Secrets["B"] = &config.Secret{Name: "B", File: ".env.secrets", Required: true}
 		}},
 		"profile": {"R22", func(s *config.Spec) {}},
 	} {
@@ -589,7 +596,7 @@ func TestFailureAtEachStepThenDown(t *testing.T) {
 			root := t.TempDir()
 			e := newTestEngine(t, t.TempDir())
 			spec := testSpec(root)
-			addPort(spec, "web", config.ProtocolHTTP)
+			addPort(spec, "web", "web", config.ProtocolHTTP)
 			hook := func(point config.HookPoint) string {
 				if string(point) == failAt {
 					return "exit 1"
@@ -599,23 +606,22 @@ func TestFailureAtEachStepThenDown(t *testing.T) {
 			addHook(spec, config.HookCreate, "c", hook(config.HookCreate))
 			addHook(spec, config.HookProvision, "p", hook(config.HookProvision))
 			addHook(spec, config.HookReady, "r", hook(config.HookReady))
+			spec.Hooks[config.HookProvision][0].DependsOn = []string{"db"}
 			db := addService(spec, "db", "sleep", nil)
-			db.Stage = config.StageInfra
-			db.Ready = ready(config.Ready{Log: "sleeping"})
+			db.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
 			if failAt == "infra" {
-				db.Ready = ready(config.Ready{Log: "never printed", Timeout: 300 * time.Millisecond})
+				db.Healthcheck = healthcheck(config.Healthcheck{Log: "never printed", Timeout: 300 * time.Millisecond})
 			}
 			web := addService(spec, "web", "serve", map[string]string{"HELPER_PORTVAR": "WEB_PORT"})
-			web.Ready = ready(config.Ready{HTTP: "/"})
-			// A data entry, so teardown is checked to remove the data root too (PRD 003).
+			web.Healthcheck = healthcheck(config.Healthcheck{HTTP: "/"})
+			// A volume, so teardown is checked to remove the data root too (PRD 003).
 			src := "empty"
 			if failAt == "data" {
 				src = "snapshot:missing" // no such [snapshots] table: materialization fails
 			}
-			spec.Data["store"] = &config.Data{Name: "store", Kind: config.DataDir, Service: "db",
-				Path: "{{ state.dir }}/data/store", Source: src, Fork: "auto", Quiesce: "auto"}
+			addVolume(spec, "store", "db", src)
 			if failAt == "app" {
-				web.Ready = ready(config.Ready{HTTP: "/", Log: "never printed", Timeout: 300 * time.Millisecond})
+				web.Healthcheck = healthcheck(config.Healthcheck{HTTP: "/", Log: "never printed", Timeout: 300 * time.Millisecond})
 			}
 			ctx := context.Background()
 			s, err := e.Up(ctx, UpOptions{Caller: caller(root), Spec: spec})

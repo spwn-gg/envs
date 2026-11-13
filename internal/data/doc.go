@@ -1,4 +1,4 @@
-// Package data materializes, forks and resets the [data.*] entries of an env
+// Package data materializes, forks and resets the [volumes.*] entries of an env
 // (R5, R6, R7).
 //
 // Responsibility: the snapshot store (golden <name>@<hash>, saves <name>@<n>,

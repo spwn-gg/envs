@@ -28,9 +28,21 @@ func containerEngine(t *testing.T) (*Engine, *drivertest.Fake) {
 	return e, f
 }
 
+// addContainer declares an image service; portMap (container port -> port name) also fills in the owner and
+// target of the matching ports added with addPort.
 func addContainer(s *config.Spec, name, image string, portMap map[int]string) *config.Service {
-	svc := &config.Service{Name: name, Driver: config.DriverContainer, Image: image, Stage: config.StageInfra,
-		Restart: config.RestartOnFailure, StopTimeout: 10 * time.Second, PortMap: portMap, Env: map[string]string{}}
+	if portMap == nil {
+		portMap = map[int]string{}
+	}
+	svc := &config.Service{Name: name, Driver: config.DriverContainer, Image: image,
+		Restart: config.RestartOnFailure, StopGracePeriod: 10 * time.Second, PortMap: portMap, Environment: map[string]string{}}
+	for cport, pname := range portMap {
+		for i := range s.Ports {
+			if s.Ports[i].Name == pname {
+				s.Ports[i].Service, s.Ports[i].Target = name, cport
+			}
+		}
+	}
 	s.Services[name] = svc
 	return svc
 }
@@ -39,24 +51,24 @@ func addContainer(s *config.Spec, name, image string, portMap map[int]string) *c
 func fullishSpec(root string) *config.Spec {
 	spec := testSpec(root)
 	spec.Name = "orders"
-	addPort(spec, "api", config.ProtocolHTTP)
-	addPort(spec, "pg", config.ProtocolTCP)
+	addPort(spec, "api", "api", config.ProtocolHTTP)
+	addPort(spec, "postgres", "pg", config.ProtocolTCP)
 	spec.Ports[1].Env = "PGPORT"
-	addPort(spec, "redis", config.ProtocolTCP)
+	addPort(spec, "redis", "redis", config.ProtocolTCP)
 	pg := addContainer(spec, "postgres", "postgres:17", map[int]string{5432: "pg"})
-	pg.Env = map[string]string{"POSTGRES_PASSWORD": "dev", "POSTGRES_DB": "orders"}
-	pg.Ready = ready(config.Ready{Cmd: "pg_isready -U postgres -p {{ ports.pg }}"})
-	pg.Secrets = true
+	pg.Environment = map[string]string{"POSTGRES_PASSWORD": "dev", "POSTGRES_DB": "orders"}
+	pg.Healthcheck = healthcheck(config.Healthcheck{Cmd: "pg_isready -U postgres -p {{ ports.pg }}"})
+	pg.Secrets = []string{"STRIPE_KEY"}
 	redis := addContainer(spec, "redis", "redis:7", map[int]string{6379: "redis"})
 	redis.Command = `redis-server --save "" --appendonly yes`
-	redis.Ready = ready(config.Ready{Log: "ready to accept"})
-	d := addData(spec, "pgdata", "postgres", "empty")
+	redis.Healthcheck = healthcheck(config.Healthcheck{Log: "ready to accept"})
+	d := addVolume(spec, "pgdata", "postgres", "empty")
 	d.Mount = "/var/lib/postgresql/data"
 	d.URL = "postgres://postgres:dev@{{ services.postgres.host }}:{{ ports.pg }}/orders?sslmode=disable"
 	api := addService(spec, "api", "serve", map[string]string{"HELPER_PORTVAR": "API_PORT"})
-	api.Ready = ready(config.Ready{HTTP: "/"})
-	spec.Secrets.Refs = map[string]string{"STRIPE_KEY": "MY_STRIPE"}
-	spec.EnvFile.Vars = map[string]string{"DATABASE_URL": "{{ data.pgdata.url }}", "PG_HOSTPORT": "{{ ports.pg }}"}
+	api.Healthcheck = healthcheck(config.Healthcheck{HTTP: "/"})
+	addSecret(spec, "STRIPE_KEY", "MY_STRIPE")
+	spec.EnvFile.Environment = map[string]string{"DATABASE_URL": "{{ volumes.pgdata.url }}", "PG_HOSTPORT": "{{ ports.pg }}"}
 	addHook(spec, config.HookCreate, "env", `printenv > {{ state.dir }}/create.env`)
 	return spec
 }
@@ -113,7 +125,7 @@ func TestContainerUp(t *testing.T) {
 		}
 	}
 	if strings.Contains(redisEnv, "sk_test_secret") {
-		t.Errorf("a secret reached a container without secrets = true")
+		t.Errorf("a secret reached a container that does not list it")
 	}
 	if strings.Contains(pgEnv, "MY_STRIPE=") || strings.Contains(pgEnv, "PATH=") {
 		t.Errorf("the caller's environment leaked into a container:\n%s", pgEnv)
@@ -171,51 +183,6 @@ func TestContainerNoRuntimeRefusedBeforeAllocation(t *testing.T) {
 	}
 }
 
-func TestContainerInHook(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		exit int
-	}{{"ok", 0}, {"fails", 4}} {
-		t.Run(tc.name, func(t *testing.T) {
-			e, f := containerEngine(t)
-			f.ExecExit = func(_ string, argv []string) int {
-				if strings.Contains(strings.Join(argv, " "), "migrate") {
-					return tc.exit
-				}
-				return 0
-			}
-			root := t.TempDir()
-			spec := fullishSpec(root)
-			h := addHook(spec, config.HookProvision, "migrate", `psql -c 'select {{ ports.pg }}' # migrate`)
-			h.In = "postgres"
-			s, err := e.Up(context.Background(), UpOptions{Caller: caller(root, "MY_STRIPE=x"), Spec: spec})
-			defer func() { _ = s.Stop(context.Background()) }()
-			var exec drivertest.Call
-			for _, c := range f.Calls {
-				if strings.Contains(strings.Join(c.Args, " "), "migrate") {
-					exec = c
-				}
-			}
-			if got := strings.Join(exec.Args, " "); !strings.HasSuffix(got, "sh -c psql -c 'select 5432' # migrate") ||
-				!strings.HasPrefix(got, "exec --env-file /dev/stdin ") {
-				t.Errorf("in-hook call = %q", got)
-			}
-			if !strings.Contains(exec.Stdin, "SPWN_PHASE=provision\n") {
-				t.Errorf("in-hook env lacks SPWN_PHASE:\n%s", exec.Stdin)
-			}
-			if tc.exit == 0 && err != nil {
-				t.Fatalf("up: %v", err)
-			}
-			if tc.exit != 0 {
-				var se *StepError
-				if !errors.As(err, &se) || s.Env().State != registry.StateFailed {
-					t.Errorf("a failing in-hook did not fail the env: %v", err)
-				}
-			}
-		})
-	}
-}
-
 func TestContainerRestartThenDegraded(t *testing.T) {
 	e, f := containerEngine(t)
 	f.OnRun = func(name string) (int, bool) {
@@ -227,8 +194,7 @@ func TestContainerRestartThenDegraded(t *testing.T) {
 	root := t.TempDir()
 	spec := testSpec(root)
 	addContainer(spec, "flaky", "busybox", nil)
-	steady := addContainer(spec, "steady", "busybox", nil)
-	steady.Stage = config.StageApp
+	addContainer(spec, "steady", "busybox", nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s, err := e.Up(ctx, UpOptions{Caller: caller(root), Spec: spec})
@@ -258,7 +224,7 @@ func TestContainerForkPausesAndCheckpointsInside(t *testing.T) {
 	gitRepo(t, root)
 	spec := fullishSpec(root)
 	spec.Fork = config.Fork{Worktree: "shared", Branch: "spwn/{{ env.slug }}"}
-	spec.Services["postgres"].Env["POSTGRES_USER"] = "app"
+	spec.Services["postgres"].Environment["POSTGRES_USER"] = "app"
 	ctx := context.Background()
 	parent, err := e.Up(ctx, UpOptions{Caller: caller(root, "MY_STRIPE=x"), Spec: spec})
 	if err != nil {
@@ -352,12 +318,12 @@ func TestGoldenBuildRemovesItsNetwork(t *testing.T) {
 	}
 	spec := testSpec(root)
 	spec.Name = "golden"
-	addPort(spec, "pg", config.ProtocolTCP)
+	addPort(spec, "postgres", "pg", config.ProtocolTCP)
 	pg := addContainer(spec, "postgres", "postgres:17", map[int]string{5432: "pg"})
-	pg.Ready = ready(config.Ready{Log: "ready to accept"})
-	d := addData(spec, "pgdata", "postgres", "snapshot:seeded")
+	pg.Healthcheck = healthcheck(config.Healthcheck{Log: "ready to accept"})
+	d := addVolume(spec, "pgdata", "postgres", "snapshot:seeded")
 	d.Mount = "/var/lib/postgresql/data"
-	addSnapshot(spec, "seeded", []string{`echo seeded > {{ data.pgdata.path }}/seed.txt`}, []string{"seed/**"})
+	addSnapshot(spec, "seeded", []string{`echo seeded > {{ volumes.pgdata.path }}/seed.txt`}, []string{"seed/**"})
 
 	s := mustUp(t, e, spec)
 	defer cleanupEnv(t, e, s, spec)

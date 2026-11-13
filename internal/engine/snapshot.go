@@ -120,7 +120,7 @@ func (e *Engine) buildGolden(ctx context.Context, spec *config.Spec, name, id, f
 	if len(snap.Steps) > 0 {
 		var list []hooks.Hook
 		for i, run := range snap.Steps {
-			r, err := s.wc.render(run, false)
+			r, err := s.wc.render(run, nil)
 			if err != nil {
 				cleanup()
 				return &StepError{Step: step, Err: fmt.Errorf("steps[%d]: %w", i, err)}
@@ -204,17 +204,17 @@ func (e *Engine) reapBuilds(ctx context.Context, spec *config.Spec, name string,
 	}
 }
 
-// buildSpec is the spec a golden build runs: only the captured data entries (seeded from the base, never from the
+// buildSpec is the spec a golden build runs: only the captured volumes (seeded from the base, never from the
 // snapshot being built), the snapshot's services, and provision and pre_snapshot hooks.
 func buildSpec(spec *config.Spec, name string, captured []string) *config.Spec {
 	b := *spec
 	snap := spec.Snapshots[name]
-	// Every entry exists in the build env (services may use any of them); only the captured ones are kept.
-	b.Data = map[string]*config.Data{}
-	for n, orig := range spec.Data {
-		d := *orig
-		d.Source = "empty" // the build root is pre-seeded from the base snapshot when there is one
-		b.Data[n] = &d
+	// Every volume exists in the build env (services may use any of them); only the captured ones are kept.
+	b.Volumes = map[string]*config.Volume{}
+	for n, orig := range spec.Volumes {
+		v := *orig
+		v.Source = "empty" // the build root is pre-seeded from the base snapshot when there is one
+		b.Volumes[n] = &v
 	}
 	want := map[string]bool{}
 	if len(snap.Services) > 0 {
@@ -222,11 +222,28 @@ func buildSpec(spec *config.Spec, name string, captured []string) *config.Spec {
 			want[n] = true
 		}
 	} else {
-		for n, svc := range spec.Services {
-			if svc.Stage == config.StageInfra {
-				want[n] = true
+		// The parser fills the default (owners of the captured volumes and their dependencies); a spec built by
+		// hand may leave it empty, so derive the same set here.
+		var visit func(n string)
+		visit = func(n string) {
+			svc, ok := spec.Services[n]
+			if !ok || want[n] {
+				return
+			}
+			want[n] = true
+			for _, d := range svc.DependsOn {
+				visit(d)
 			}
 		}
+		for _, n := range captured {
+			if v := spec.Volumes[n]; v != nil && v.Service != "" {
+				visit(v.Service)
+			}
+		}
+	}
+	hookNames := map[string]bool{}
+	for _, h := range spec.Hooks[config.HookProvision] {
+		hookNames[h.Name] = true
 	}
 	b.Services = map[string]*config.Service{}
 	for n := range want {
@@ -234,7 +251,7 @@ func buildSpec(spec *config.Spec, name string, captured []string) *config.Spec {
 			cp := *svc
 			var deps []string
 			for _, d := range svc.DependsOn {
-				if want[d] {
+				if want[d] || hookNames[d] {
 					deps = append(deps, d)
 				}
 			}
@@ -242,8 +259,19 @@ func buildSpec(spec *config.Spec, name string, captured []string) *config.Spec {
 			b.Services[n] = &cp
 		}
 	}
+	var provision []config.Hook
+	for _, h := range spec.Hooks[config.HookProvision] {
+		cp := h
+		cp.DependsOn = nil
+		for _, d := range h.DependsOn {
+			if want[d] {
+				cp.DependsOn = append(cp.DependsOn, d)
+			}
+		}
+		provision = append(provision, cp)
+	}
 	b.Hooks = map[config.HookPoint][]config.Hook{
-		config.HookProvision:   spec.Hooks[config.HookProvision],
+		config.HookProvision:   provision,
 		config.HookPreSnapshot: spec.Hooks[config.HookPreSnapshot],
 	}
 	return &b
@@ -324,11 +352,11 @@ func (e *Engine) Save(ctx context.Context, opts SaveOptions) (data.Meta, error) 
 	spec := specFor(opts.Spec, env)
 	entries := ownedEntries(env)
 	if len(entries) == 0 {
-		return data.Meta{}, errors.New("this env has no data entries to snapshot")
+		return data.Meta{}, errors.New("this env has no volumes to snapshot")
 	}
 	for _, n := range entries {
 		if !exists(env.Data[n].Path) {
-			return data.Meta{}, fmt.Errorf("env %s is %s and data.%s does not exist yet; bring it up first", env.Slug, env.State, n)
+			return data.Meta{}, fmt.Errorf("env %s is %s and volumes.%s does not exist yet; bring it up first", env.Slug, env.State, n)
 		}
 	}
 	name := opts.Name
@@ -474,8 +502,8 @@ func (e *Engine) Reset(ctx context.Context, opts ResetOptions) (*Session, error)
 			if b == "" {
 				// Never materialized (an up that failed early): its base is its source.
 				b = "empty"
-				if d := spec.Data[n]; d != nil && d.SourceSnapshot() != "" {
-					id, err := e.ensureGolden(ctx, spec, d.SourceSnapshot(), opts.Caller, opts.Log)
+				if v := spec.Volumes[n]; v != nil && v.SourceSnapshot() != "" {
+					id, err := e.ensureGolden(ctx, spec, v.SourceSnapshot(), opts.Caller, opts.Log)
 					if err != nil {
 						return nil, err
 					}
@@ -487,7 +515,7 @@ func (e *Engine) Reset(ctx context.Context, opts ResetOptions) (*Session, error)
 	}
 	for n, rec := range env.Data {
 		if rec.Shared {
-			logf(opts.Log, "warning: data.%s is shared with the parent and is not reset", n)
+			logf(opts.Log, "warning: volumes.%s is shared with the parent and is not reset", n)
 		}
 	}
 	for n, id := range targets {
@@ -495,7 +523,7 @@ func (e *Engine) Reset(ctx context.Context, opts ResetOptions) (*Session, error)
 			continue
 		}
 		if _, err := st.Get(id); err != nil {
-			return nil, fmt.Errorf("data.%s: base %s is gone; choose another with --to (see `spwn snapshot --list`): %w", n, id, err)
+			return nil, fmt.Errorf("volumes.%s: base %s is gone; choose another with --to (see `spwn snapshot --list`): %w", n, id, err)
 		}
 	}
 
@@ -620,7 +648,7 @@ func (e *Engine) takeOver(ctx context.Context, env *registry.Env, wait time.Dura
 	return fmt.Errorf("owner pid %d did not exit within %s", owner.PID, wait)
 }
 
-// ownedEntries are the env's data entries that are its own (not shared with a parent), sorted.
+// ownedEntries are the env's volumes that are its own (not shared with a parent), sorted.
 func ownedEntries(env *registry.Env) []string {
 	var out []string
 	for _, n := range sortedKeys(env.Data) {
@@ -644,11 +672,12 @@ func specFor(spec *config.Spec, env *registry.Env) *config.Spec {
 	return &cp
 }
 
+// dataURLs returns the rendered url of each volume that sets one, by volume name.
 func dataURLs(wc *worldContext) map[string]string {
 	out := map[string]string{}
 	for k, v := range wc.vars {
-		if strings.HasPrefix(k, "data.") && strings.HasSuffix(k, ".url") {
-			out[strings.TrimSuffix(strings.TrimPrefix(k, "data."), ".url")] = v
+		if strings.HasPrefix(k, "volumes.") && strings.HasSuffix(k, ".url") {
+			out[strings.TrimSuffix(strings.TrimPrefix(k, "volumes."), ".url")] = v
 		}
 	}
 	return out

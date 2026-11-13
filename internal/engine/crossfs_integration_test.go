@@ -28,8 +28,8 @@ func TestExplicitPathOnAnotherFilesystemWarns(t *testing.T) {
 	root := t.TempDir()
 	spec := testSpec(root)
 	db := addService(spec, "db", "sleep", nil)
-	db.Ready = ready(config.Ready{Log: "sleeping"})
-	d := addData(spec, "store", "db", "empty")
+	db.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
+	d := addVolume(spec, "store", "db", "empty")
 	d.Path = filepath.Join(other, "store-{{ env.slug }}")
 	var log strings.Builder
 	s, err := e.Up(context.Background(), UpOptions{Caller: caller(root), Spec: spec, Log: &log})

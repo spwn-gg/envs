@@ -262,7 +262,7 @@ func (s Store) Lock(ctx context.Context, name string) (release func() error, err
 }
 
 // GoldenHash computes a golden snapshot's content hash (PRD 004 FR-1): the files its inputs match, its own
-// definition, the definitions of the entries it captures, every provision hook, and its base's id. The result is
+// definition, the definitions of the volumes it captures, every provision hook, and its base's id. The result is
 // the first 6 hex characters of a sha256.
 func GoldenHash(spec *config.Spec, name, fromID string) (string, error) {
 	snap, ok := spec.Snapshots[name]
@@ -278,8 +278,8 @@ func GoldenHash(spec *config.Spec, name, fromID string) (string, error) {
 	fmt.Fprintf(h, "from %s\n", fromID)
 	fmt.Fprintf(h, "data %q services %q steps %q\n", Captured(spec, name), snap.Services, snap.Steps)
 	for _, e := range Captured(spec, name) {
-		d := spec.Data[e]
-		fmt.Fprintf(h, "entry %s kind %s service %s mount %s\n", e, d.Kind, d.Service, d.Mount)
+		v := spec.Volumes[e]
+		fmt.Fprintf(h, "entry %s kind %s service %s mount %s\n", e, v.Kind, v.Service, v.Mount)
 	}
 	for _, hk := range spec.Hooks[config.HookProvision] {
 		fmt.Fprintf(h, "provision %q %q %q\n", hk.Name, hk.Run, hk.Inputs)
@@ -287,20 +287,15 @@ func GoldenHash(spec *config.Spec, name, fromID string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil))[:6], nil
 }
 
-// Captured returns the data entries snapshot name captures: its data list, or every entry.
+// Captured returns the volumes snapshot name captures: its volumes list, or every volume.
 func Captured(spec *config.Spec, name string) []string {
 	snap := spec.Snapshots[name]
-	if snap != nil && len(snap.Data) > 0 {
-		out := append([]string(nil), snap.Data...)
+	if snap != nil && len(snap.Volumes) > 0 {
+		out := append([]string(nil), snap.Volumes...)
 		sort.Strings(out)
 		return out
 	}
-	out := make([]string, 0, len(spec.Data))
-	for n := range spec.Data {
-		out = append(out, n)
-	}
-	sort.Strings(out)
-	return out
+	return spec.VolumeNames()
 }
 
 // Prune deletes versions of a golden snapshot beyond keep, oldest first, never deleting one in inUse (PRD 004

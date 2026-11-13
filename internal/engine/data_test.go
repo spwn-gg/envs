@@ -34,14 +34,12 @@ func backends(t *testing.T, fn func(t *testing.T, newEngine func(t *testing.T) *
 	})
 }
 
-func addData(s *config.Spec, name, owner, source string) *config.Data {
-	d := &config.Data{Name: name, Kind: config.DataDir, Service: owner, Path: "{{ state.dir }}/data/" + name,
+// addVolume declares a named volume owned by service owner (empty: no owner), with every default.
+func addVolume(s *config.Spec, name, owner, source string) *config.Volume {
+	v := &config.Volume{Name: name, Kind: config.VolumeDir, Service: owner, Path: "{{ state.dir }}/data/" + name,
 		Source: source, Fork: "auto", Quiesce: "auto"}
-	s.Data[name] = d
-	if svc, ok := s.Services[owner]; ok {
-		svc.Data = name
-	}
-	return d
+	s.Volumes[name] = v
+	return v
 }
 
 func addSnapshot(s *config.Spec, name string, steps []string, inputs []string) *config.Snapshot {
@@ -91,10 +89,10 @@ func TestDataEntryLifecycle(t *testing.T) {
 		e := newEngine(t)
 		root := t.TempDir()
 		spec := testSpec(root)
-		w := addService(spec, "db", "writer", map[string]string{"HELPER_FILES": "{{ data.store.path }}/n"})
-		w.Ready = ready(config.Ready{Log: "writing"})
-		d := addData(spec, "store", "db", "empty")
-		d.URL = "file://{{ data.store.path }}"
+		w := addService(spec, "db", "writer", map[string]string{"HELPER_FILES": "{{ volumes.store.path }}/n"})
+		w.Healthcheck = healthcheck(config.Healthcheck{Log: "writing"})
+		d := addVolume(spec, "store", "db", "empty")
+		d.URL = "file://{{ volumes.store.path }}"
 		ctx := context.Background()
 
 		s := mustUp(t, e, spec)
@@ -150,14 +148,14 @@ func goldenFixture(t *testing.T, root, counter string) *config.Spec {
 	spec := testSpec(root)
 	spec.Name = "golden"
 	db := addService(spec, "db", "sleep", nil)
-	db.Stage = config.StageInfra
-	db.Ready = ready(config.Ready{Log: "sleeping"})
-	addData(spec, "db", "db", "snapshot:seeded")
+	db.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
+	addVolume(spec, "db", "db", "snapshot:seeded")
 	addSnapshot(spec, "seeded", []string{
-		`cp {{ worktree.path }}/seed/rows.txt {{ data.db.path }}/rows.txt && echo step >> ` + counter,
+		`cp {{ worktree.path }}/seed/rows.txt {{ volumes.db.path }}/rows.txt && echo step >> ` + counter,
 	}, []string{"seed/**"})
-	h := addHook(spec, config.HookProvision, "migrate", `echo migrated >> {{ data.db.path }}/migrations.log`)
+	h := addHook(spec, config.HookProvision, "migrate", `echo migrated >> {{ volumes.db.path }}/migrations.log`)
 	h.Inputs = []string{"seed/**"}
+	h.DependsOn = []string{"db"}
 	return spec
 }
 
@@ -282,8 +280,8 @@ func TestGoldenLayers(t *testing.T) {
 	e := newTestEngine(t, t.TempDir())
 	counter := filepath.Join(t.TempDir(), "steps")
 	spec := goldenFixture(t, t.TempDir(), counter)
-	addSnapshot(spec, "fixtures", []string{`echo fixture > {{ data.db.path }}/fixture.txt`}, []string{"seed/**"}).From = "seeded"
-	spec.Data["db"].Source = "snapshot:fixtures"
+	addSnapshot(spec, "fixtures", []string{`echo fixture > {{ volumes.db.path }}/fixture.txt`}, []string{"seed/**"}).From = "seeded"
+	spec.Volumes["db"].Source = "snapshot:fixtures"
 	s := mustUp(t, e, spec)
 	defer cleanupEnv(t, e, s, spec)
 	p := s.Env().Data["db"].Path
@@ -418,10 +416,10 @@ func TestResetEmptyEntryRerunsProvision(t *testing.T) {
 	e := newTestEngine(t, t.TempDir())
 	root := t.TempDir()
 	spec := testSpec(root)
-	db := addService(spec, "db", "sleep", nil)
-	db.Stage = config.StageInfra
-	addData(spec, "db", "db", "empty")
-	addHook(spec, config.HookProvision, "migrate", `echo migrated >> {{ data.db.path }}/migrations.log`).Inputs = []string{"spwn.toml"}
+	addService(spec, "db", "sleep", nil)
+	addVolume(spec, "db", "db", "empty")
+	h := addHook(spec, config.HookProvision, "migrate", `echo migrated >> {{ volumes.db.path }}/migrations.log`)
+	h.Inputs, h.DependsOn = []string{"spwn.toml"}, []string{"db"}
 	_ = os.WriteFile(filepath.Join(root, "spwn.toml"), []byte("version = 1\n"), 0o644)
 	ctx := context.Background()
 	s := mustUp(t, e, spec)
@@ -473,17 +471,15 @@ func forkFixture(t *testing.T, root string) *config.Spec {
 	spec := testSpec(root)
 	spec.Name = "forky"
 	spec.Fork = config.Fork{Worktree: "clone", Branch: "spwn/{{ env.slug }}"}
-	addPort(spec, "web", config.ProtocolHTTP)
+	addPort(spec, "web", "web", config.ProtocolHTTP)
 	web := addService(spec, "web", "serve", map[string]string{"HELPER_PORTVAR": "WEB_PORT"})
-	web.Ready = ready(config.Ready{HTTP: "/"})
-	wr := addService(spec, "writer", "writer", map[string]string{"HELPER_FILES": "{{ data.a.path }}/n,{{ data.b.path }}/n"})
-	wr.Stage = config.StageInfra
-	wr.Ready = ready(config.Ready{Log: "writing"})
+	web.Healthcheck = healthcheck(config.Healthcheck{HTTP: "/"})
+	wr := addService(spec, "writer", "writer", map[string]string{"HELPER_FILES": "{{ volumes.a.path }}/n,{{ volumes.b.path }}/n"})
+	wr.Healthcheck = healthcheck(config.Healthcheck{Log: "writing"})
 	idle := addService(spec, "idle", "sleep", nil)
-	idle.Stage = config.StageInfra
-	idle.Ready = ready(config.Ready{Log: "sleeping"})
-	addData(spec, "a", "writer", "empty")
-	addData(spec, "b", "idle", "empty")
+	idle.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
+	addVolume(spec, "a", "writer", "empty")
+	addVolume(spec, "b", "idle", "empty")
 	addHook(spec, config.HookCreate, "deps", `echo c >> {{ worktree.path }}/create.count`)
 	addHook(spec, config.HookPreFork, "pre", `echo "$SPWN_ENV_ID" > {{ worktree.path }}/pre_fork.id`)
 	addHook(spec, config.HookPostFork, "post", `echo "$SPWN_ENV_ID $SPWN_PARENT_ID" > {{ worktree.path }}/post_fork.ids`)
@@ -782,7 +778,7 @@ func TestForkRefusesUnsupportedModes(t *testing.T) {
 	if _, _, err := e.Fork(ctx, ForkOptions{Caller: caller(root), Spec: spec, Parent: Target{Worktree: root}, Worktree: "branch"}); !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "R19") {
 		t.Errorf("branch mode: %v", err)
 	}
-	spec.Data["a"].Quiesce = "stop"
+	spec.Volumes["a"].Quiesce = "stop"
 	if _, _, err := e.Fork(ctx, ForkOptions{Caller: caller(root), Spec: spec, Parent: Target{Worktree: root}}); !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "supervised by the daemon") {
 		t.Errorf("quiesce stop: %v", err)
 	}
@@ -819,13 +815,12 @@ func TestGoldenBuildServiceUsesUncapturedEntry(t *testing.T) {
 	root := t.TempDir()
 	spec := testSpec(root)
 	spec.Name = "uncaptured"
-	w := addService(spec, "writer", "writer", map[string]string{"HELPER_FILES": "{{ data.a.path }}/n,{{ data.b.path }}/n"})
-	w.Stage = config.StageInfra
-	w.Ready = ready(config.Ready{Log: "writing"})
-	addData(spec, "a", "writer", "snapshot:seeded")
-	addData(spec, "b", "", "empty")
-	snap := addSnapshot(spec, "seeded", []string{"echo seeded > {{ data.a.path }}/seed"}, nil)
-	snap.Data = []string{"a"}
+	w := addService(spec, "writer", "writer", map[string]string{"HELPER_FILES": "{{ volumes.a.path }}/n,{{ volumes.b.path }}/n"})
+	w.Healthcheck = healthcheck(config.Healthcheck{Log: "writing"})
+	addVolume(spec, "a", "writer", "snapshot:seeded")
+	addVolume(spec, "b", "", "empty")
+	snap := addSnapshot(spec, "seeded", []string{"echo seeded > {{ volumes.a.path }}/seed"}, nil)
+	snap.Volumes = []string{"a"}
 	s := mustUp(t, e, spec)
 	defer cleanupEnv(t, e, s, spec)
 	id := s.Env().Bases["a"]
@@ -848,12 +843,12 @@ func TestSaveWhileWriting(t *testing.T) {
 		root := t.TempDir()
 		spec := testSpec(root)
 		spec.Name = "saves"
-		w := addService(spec, "writer", "writer", map[string]string{"HELPER_FILES": "{{ data.a.path }}/n,{{ data.b.path }}/n"})
-		w.Ready = ready(config.Ready{Log: "writing"})
+		w := addService(spec, "writer", "writer", map[string]string{"HELPER_FILES": "{{ volumes.a.path }}/n,{{ volumes.b.path }}/n"})
+		w.Healthcheck = healthcheck(config.Healthcheck{Log: "writing"})
 		idle := addService(spec, "idle", "sleep", nil)
-		idle.Ready = ready(config.Ready{Log: "sleeping"})
-		addData(spec, "a", "writer", "empty")
-		addData(spec, "b", "idle", "empty")
+		idle.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
+		addVolume(spec, "a", "writer", "empty")
+		addVolume(spec, "b", "idle", "empty")
 		s := mustUp(t, e, spec)
 		defer cleanupEnv(t, e, s, spec)
 		time.Sleep(50 * time.Millisecond)
@@ -884,10 +879,9 @@ func TestGoldenHashesHoldWithAnEmptyCache(t *testing.T) {
 	root := t.TempDir()
 	spec := goldenFixture(t, root, filepath.Join(t.TempDir(), "steps"))
 	cache := addService(spec, "cache", "sleep", nil)
-	cache.Stage = config.StageInfra
-	cache.Ready = ready(config.Ready{Log: "sleeping"})
-	addData(spec, "cache", "cache", "empty")
-	spec.Snapshots["seeded"].Data = []string{"db"}
+	cache.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
+	addVolume(spec, "cache", "cache", "empty")
+	spec.Snapshots["seeded"].Volumes = []string{"db"}
 	ctx := context.Background()
 	s := mustUp(t, e, spec)
 	defer cleanupEnv(t, e, s, spec)

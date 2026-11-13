@@ -17,7 +17,7 @@ import (
 	"github.com/spwn-gg/envs/internal/worktree"
 )
 
-// Fork copies the parent env's whole world (data entries, worktree, new ports and URLs) into a child env and brings
+// Fork copies the parent env's whole world (volumes, worktree, new ports and URLs) into a child env and brings
 // the child up, returning the session this process owns for it (PRD 005).
 func (e *Engine) Fork(ctx context.Context, opts ForkOptions) (*Session, *ForkResult, error) {
 	parent, err := e.lookup(ctx, opts.Parent.ID, opts.Parent.Worktree)
@@ -61,11 +61,11 @@ func (e *Engine) Fork(ctx context.Context, opts ForkOptions) (*Session, *ForkRes
 	default:
 		return nil, nil, fmt.Errorf("--worktree %q: want clone or shared", mode)
 	}
-	for _, n := range sortedKeys(pspec.Data) {
+	for _, n := range pspec.VolumeNames() {
 		// Stopping a service on purpose needs its supervisor's cooperation, which only a session this process
 		// keeps can give (PRD 007 FR-13).
-		if pspec.Data[n].Quiesce == "stop" && e.session(parent.ID) == nil && !parked {
-			return nil, nil, fmt.Errorf("data.%s: quiesce = \"stop\" needs the env to be supervised by the daemon; it is %w for an env a foreground process owns (use \"pause\")", n, ErrUnsupported)
+		if pspec.Volumes[n].Quiesce == "stop" && e.session(parent.ID) == nil && !parked {
+			return nil, nil, fmt.Errorf("volumes.%s: quiesce = \"stop\" needs the env to be supervised by the daemon; it is %w for an env a foreground process owns (use \"pause\")", n, ErrUnsupported)
 		}
 	}
 
@@ -130,10 +130,10 @@ func (e *Engine) Fork(ctx context.Context, opts ForkOptions) (*Session, *ForkRes
 	var copied, emptied []string
 	for _, n := range sortedKeys(parent.Data) {
 		rec := parent.Data[n]
-		d := pspec.Data[n]
+		v := pspec.Volumes[n]
 		strategy := "auto"
-		if d != nil {
-			strategy = d.Fork
+		if v != nil {
+			strategy = v.Fork
 		}
 		switch strategy {
 		case "shared":

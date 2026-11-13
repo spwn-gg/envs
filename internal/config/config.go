@@ -48,12 +48,12 @@ type Diagnostic struct {
 	Position Position
 }
 
-// LoadOptions selects the layers to merge.
+// LoadOptions selects the profiles and layers to apply.
 type LoadOptions struct {
-	// Profile is the [profiles.X] layer to apply. Merging profiles arrives with R22; until then a non-empty Profile
-	// is reported as an error diagnostic.
-	Profile string
-	// LocalOverrides reads spwn.local.toml next to spwn.toml when it exists. Until R22 merges it, the file is only
+	// Profiles are the selected profiles (spwn up --profile, SPWN_PROFILE). A service whose profiles list names
+	// none of them is dropped from the spec, as in Compose (PRD 014 FR-9).
+	Profiles []string
+	// LocalOverrides reads spwn.local.toml next to spwn.toml when it exists. Until it is merged, the file is only
 	// checked for known top-level keys and a warning says it is not applied.
 	LocalOverrides bool
 }
@@ -102,12 +102,6 @@ func Load(ctx context.Context, path string, opts LoadOptions) (*Spec, []Diagnost
 		spec.File = path
 	}
 
-	if opts.Profile != "" {
-		diags = append(diags, Diagnostic{
-			Severity: SeverityError, Key: "profiles." + opts.Profile, Position: Position{File: path, Line: 1, Column: 1},
-			Message: "selecting a profile is not supported yet; it arrives with R22",
-		})
-	}
 	if opts.LocalOverrides {
 		local := filepath.Join(filepath.Dir(path), LocalFileName)
 		ldiags, err := checkLocal(local)
@@ -169,7 +163,7 @@ func checkLocal(path string) ([]Diagnostic, error) {
 	d := &decoder{file: path, pos: indexPositions(data)}
 	allowed := make([]string, 0, len(topLevelKeys))
 	for _, k := range topLevelKeys {
-		if k != "version" && k != "extends" {
+		if k != "version" && k != "include" {
 			allowed = append(allowed, k)
 		}
 	}
@@ -180,7 +174,7 @@ func checkLocal(path string) ([]Diagnostic, error) {
 			d.errorf(k, "unknown key %q in %s%s", k, LocalFileName, suggest(k, allowed))
 		}
 	}
-	d.add(SeverityWarning, "", Position{File: path, Line: 1, Column: 1}, "%s is not applied yet; layering arrives with R22", LocalFileName)
+	d.add(SeverityWarning, "", Position{File: path, Line: 1, Column: 1}, "%s is not applied yet; it is merged once include lands (PRD 014 FR-8)", LocalFileName)
 	return d.diags, nil
 }
 

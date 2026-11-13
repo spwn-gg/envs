@@ -32,11 +32,11 @@ func supervisedSpec(t *testing.T, root string) *config.Spec {
 	t.Helper()
 	spec := testSpec(root)
 	spec.Name = "sup"
-	addPort(spec, "web", config.ProtocolHTTP)
+	addPort(spec, "web", "web", config.ProtocolHTTP)
 	web := addService(spec, "web", "serve", map[string]string{"HELPER_PORTVAR": "WEB_PORT"})
-	web.Ready = ready(config.Ready{HTTP: "/"})
+	web.Healthcheck = healthcheck(config.Healthcheck{HTTP: "/"})
 	worker := addService(spec, "worker", "sleep", nil)
-	worker.Ready = ready(config.Ready{Log: "sleeping"})
+	worker.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
 	return spec
 }
 
@@ -187,7 +187,7 @@ func TestForkQuiesceStop(t *testing.T) {
 	root := t.TempDir()
 	spec := forkFixture(t, root)
 	spec.Hooks[config.HookCreate] = nil
-	spec.Data["a"].Quiesce = "stop"
+	spec.Volumes["a"].Quiesce = "stop"
 	ctx := context.Background()
 	parent, err := e.Up(ctx, UpOptions{Caller: caller(root), Spec: spec})
 	if err != nil {
@@ -222,15 +222,12 @@ func TestRoutes(t *testing.T) {
 	e := newTestEngine(t, t.TempDir())
 	root := t.TempDir()
 	spec := supervisedSpec(t, root)
-	addPort(spec, "admin", config.ProtocolHTTP)
+	addPort(spec, "web", "admin", config.ProtocolHTTP)
 	if err := os.WriteFile(filepath.Join(root, "spwn.toml"), []byte(`version = 1
 name = "sup"
-[ports.web]
-[ports.admin]
-[ports.pg]
-protocol = "tcp"
 [services.web]
 run = "true"
+ports = ["web", "admin", "pg/tcp"]
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -269,13 +266,13 @@ func TestAdoptedServiceRestartsThenDegrades(t *testing.T) {
 	spec.Name = "flaky"
 	addService(spec, "flaky", "exit", map[string]string{"HELPER_CODE": "1", "HELPER_DELAY": "1h"})
 	steady := addService(spec, "steady", "sleep", nil)
-	steady.Ready = ready(config.Ready{Log: "sleeping"})
+	steady.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
 	// After adoption the service fails fast every time it is started.
 	failing := testSpec(root)
 	failing.Name = "flaky"
 	addService(failing, "flaky", "exit", map[string]string{"HELPER_CODE": "1", "HELPER_DELAY": "200ms"})
 	s2 := addService(failing, "steady", "sleep", nil)
-	s2.Ready = ready(config.Ready{Log: "sleeping"})
+	s2.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
 	next.deps.LoadSpec = func(_ context.Context, env *registry.Env) (*config.Spec, error) { return specFor(failing, env), nil }
 
 	ctx := context.Background()

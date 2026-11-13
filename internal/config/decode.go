@@ -15,6 +15,8 @@ type decoder struct {
 	file  string
 	pos   *positions
 	diags []Diagnostic
+	// raw is the decoded document, for diagnostics that look across tables.
+	raw map[string]any
 }
 
 func (d *decoder) position(off int) Position {

@@ -198,7 +198,7 @@ func (e *Engine) stopRecorded(ctx context.Context, spec *config.Spec, env *regis
 		ds := drivers.Service{Name: name, EnvID: env.ID, ID: id, StopSignal: "SIGTERM", StopTimeout: 10 * time.Second}
 		if spec != nil {
 			if svc, ok := spec.Services[name]; ok {
-				ds.StopSignal, ds.StopTimeout = svc.StopSignal, svc.StopTimeout
+				ds.StopSignal, ds.StopTimeout = svc.StopSignal, svc.StopGracePeriod
 			}
 		}
 		alive, _ := osproc.Alive(ctx, id)

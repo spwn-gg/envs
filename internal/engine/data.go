@@ -35,19 +35,19 @@ func (e *Engine) store(project string) data.Store {
 	return data.Store{Root: filepath.Join(e.deps.DataRoot, "snapshots"), Project: project}
 }
 
-// isDefaultPath reports whether an entry uses the spec's default path, which spwn places in the env's data root
+// isDefaultPath reports whether a volume uses the spec's default path, which spwn places in the env's data root
 // (PRD 003 decision).
-func isDefaultPath(d *config.Data) bool {
-	return d.Path == "" || d.Path == "{{ state.dir }}/data/"+d.Name
+func isDefaultPath(v *config.Volume) bool {
+	return v.Path == "" || v.Path == "{{ state.dir }}/data/"+v.Name
 }
 
-// planData decides where each data entry of the env lives, without creating anything (PRD 003 FR-1, FR-4).
+// planData decides where each volume of the env lives, without creating anything (PRD 003 FR-1, FR-4).
 func (s *Session) planData(ctx context.Context) error {
-	if len(s.spec.Data) == 0 {
+	if len(s.spec.Volumes) == 0 {
 		return nil
 	}
 	if s.e.deps.DataRoot == "" || s.env.DataRoot == "" {
-		return errors.New("data entries need a data_root; none is configured")
+		return errors.New("volumes need a data_root; none is configured")
 	}
 	be, err := s.e.backend(ctx, s.e.deps.DataRoot)
 	if err != nil {
@@ -62,26 +62,26 @@ func (s *Session) planData(ctx context.Context) error {
 		"state.dir": stateDirOf(s.env), "worktree.path": s.env.Worktree, "env.id": s.env.ID, "env.slug": s.env.Slug,
 		"env.parent": s.env.Parent, "name": s.spec.Name,
 	}
-	for _, name := range sortedKeys(s.spec.Data) {
+	for _, name := range s.spec.VolumeNames() {
 		if _, ok := s.env.Data[name]; ok {
 			continue
 		}
-		d := s.spec.Data[name]
+		v := s.spec.Volumes[name]
 		rec := registry.DataRecord{Path: filepath.Join(s.env.DataRoot, name), Backend: string(be.Kind())}
-		if !isDefaultPath(d) {
-			p, err := template.Render(d.Path, pre)
+		if !isDefaultPath(v) {
+			p, err := template.Render(v.Path, pre)
 			if err != nil {
-				return fmt.Errorf("data.%s.path: %w", name, err)
+				return fmt.Errorf("volumes.%s.path: %w", name, err)
 			}
 			if !filepath.IsAbs(p) {
 				p = filepath.Join(s.env.Worktree, p)
 			}
 			rec.Path = p
 			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-				return fmt.Errorf("data.%s.path: %w", name, err)
+				return fmt.Errorf("volumes.%s.path: %w", name, err)
 			}
 			if same, err := fs.SameFilesystem(filepath.Dir(p), s.e.deps.DataRoot); err == nil && !same {
-				logf(s.log, "warning: data.%s.path %s is on another filesystem than %s; it can only be copied, not cloned",
+				logf(s.log, "warning: volumes.%s.path %s is on another filesystem than %s; it can only be copied, not cloned",
 					name, p, s.e.deps.DataRoot)
 				rec.Backend = string(fs.KindCopy)
 			}
@@ -91,11 +91,11 @@ func (s *Session) planData(ctx context.Context) error {
 	return nil
 }
 
-// materialize creates every data entry that does not exist yet: empty, or cloned from its golden snapshot. When
-// every entry comes from one snapshot, the whole snapshot root is cloned at once, which also brings its provision
-// hashes along (PRD 003 FR-3, PRD 004 FR-3).
+// materialize creates every volume that does not exist yet: empty, or cloned from its golden snapshot. When every
+// volume comes from one snapshot, the whole snapshot root is cloned at once, which also brings its provision hashes
+// along (PRD 003 FR-3, PRD 004 FR-3).
 func (s *Session) materialize(ctx context.Context, caller Caller) error {
-	if len(s.spec.Data) == 0 {
+	if len(s.spec.Volumes) == 0 {
 		return nil
 	}
 	step := func(err error) error { return &StepError{Step: "data", Err: err} }
@@ -106,8 +106,8 @@ func (s *Session) materialize(ctx context.Context, caller Caller) error {
 	st := s.e.store(s.spec.Name)
 
 	// Resolve each missing entry's source snapshot first (this may build golden snapshots).
-	missing := map[string]string{} // entry -> snapshot id, or "empty"
-	for _, name := range sortedKeys(s.spec.Data) {
+	missing := map[string]string{} // volume -> snapshot id, or "empty"
+	for _, name := range s.spec.VolumeNames() {
 		rec := s.env.Data[name]
 		if rec.Shared {
 			continue
@@ -116,7 +116,7 @@ func (s *Session) materialize(ctx context.Context, caller Caller) error {
 			continue
 		}
 		src := "empty"
-		if snap := s.spec.Data[name].SourceSnapshot(); snap != "" {
+		if snap := s.spec.Volumes[name].SourceSnapshot(); snap != "" {
 			id, err := s.e.ensureGolden(ctx, s.spec, snap, caller, s.log)
 			if err != nil {
 				return err
@@ -132,7 +132,7 @@ func (s *Session) materialize(ctx context.Context, caller Caller) error {
 	rootExists := exists(s.env.DataRoot)
 	// hashSource is the snapshot whose provision hashes are valid for this env, if any (see hooksSourceFor).
 	hashSource := ""
-	if !rootExists && len(missing) == len(s.spec.Data) {
+	if !rootExists && len(missing) == len(s.spec.Volumes) {
 		hashSource = hooksSourceFor(missing, st)
 	}
 	// Clone that snapshot's root whole when every snapshot-sourced entry comes from it and lives in the root: one
@@ -217,9 +217,9 @@ func (s *Session) materialize(ctx context.Context, caller Caller) error {
 	return s.linkData()
 }
 
-// linkData points <state dir>/data/<name> at each entry's real path, so the spec's documented location works.
+// linkData points <state dir>/data/<name> at each volume's real path, so the spec's documented location works.
 func (s *Session) linkData() error {
-	if len(s.spec.Data) == 0 {
+	if len(s.spec.Volumes) == 0 {
 		return nil
 	}
 	dir := filepath.Join(stateDirOf(s.env), "data")
@@ -391,7 +391,7 @@ func (e *Engine) capture(ctx context.Context, c captureSpec) (paused time.Durati
 	var stopNames []string
 	var kept []pauser
 	for _, o := range owners {
-		if d := c.spec.Data[ownedEntry(c, o.service)]; d != nil && d.Quiesce == "stop" {
+		if v := c.spec.Volumes[ownedEntry(c, o.service)]; v != nil && v.Quiesce == "stop" {
 			stopNames = append(stopNames, o.service)
 			continue
 		}
@@ -507,10 +507,10 @@ func pruneRoot(root string, keep []string) error {
 	return nil
 }
 
-// ownedEntry returns the captured entry the service owns.
+// ownedEntry returns the captured volume the service owns.
 func ownedEntry(c captureSpec, service string) string {
 	for _, n := range c.entries {
-		if d := c.spec.Data[n]; d != nil && d.Service == service {
+		if v := c.spec.Volumes[n]; v != nil && v.Service == service {
 			return n
 		}
 	}
@@ -529,11 +529,11 @@ func (e *Engine) owners(ctx context.Context, c captureSpec) []pauser {
 	seen := map[string]bool{}
 	var out []pauser
 	for _, n := range c.entries {
-		d := c.spec.Data[n]
-		if d == nil || d.Quiesce == "none" || d.Service == "" || seen[d.Service] {
+		v := c.spec.Volumes[n]
+		if v == nil || v.Quiesce == "none" || v.Service == "" || seen[v.Service] {
 			continue
 		}
-		rec, ok := c.env.Services[d.Service]
+		rec, ok := c.env.Services[v.Service]
 		if !ok {
 			continue
 		}
@@ -542,17 +542,17 @@ func (e *Engine) owners(ctx context.Context, c captureSpec) []pauser {
 			if running, _ := e.containerState(ctx, c.caller.Environ, rec.ContainerID); !running {
 				continue // not running (degraded): its data is copied as it is on disk
 			}
-			ds := recordedContainer(c.env, d.Service, rec, c.caller.Environ, c.spec)
-			out = append(out, pauser{service: d.Service, ds: &ds})
+			ds := recordedContainer(c.env, v.Service, rec, c.caller.Environ, c.spec)
+			out = append(out, pauser{service: v.Service, ds: &ds})
 		case rec.PGID != 0:
 			if alive, _ := osproc.Alive(ctx, osproc.Identity{PID: rec.PID, StartTime: rec.StartTime}); !alive {
 				continue
 			}
-			out = append(out, pauser{service: d.Service, pgid: rec.PGID})
+			out = append(out, pauser{service: v.Service, pgid: rec.PGID})
 		default:
 			continue
 		}
-		seen[d.Service] = true
+		seen[v.Service] = true
 	}
 	return out
 }
@@ -568,12 +568,12 @@ func (e *Engine) checkpoint(ctx context.Context, c captureSpec) {
 		}
 		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		var err error
-		d := c.spec.Data[n]
-		if d != nil && d.Service != "" && c.env.Services[d.Service].ContainerID != "" {
-			ds := recordedContainer(c.env, d.Service, c.env.Services[d.Service], c.caller.Environ, c.spec)
+		v := c.spec.Volumes[n]
+		if v != nil && v.Service != "" && c.env.Services[v.Service].ContainerID != "" {
+			ds := recordedContainer(c.env, v.Service, c.env.Services[v.Service], c.caller.Environ, c.spec)
 			user := ""
-			if svc := c.spec.Services[d.Service]; svc != nil {
-				user = svc.Env["POSTGRES_USER"]
+			if svc := c.spec.Services[v.Service]; svc != nil {
+				user = svc.Environment["POSTGRES_USER"]
 			}
 			err = e.checkpointInContainer(cctx, ds, user)
 		} else {
@@ -586,8 +586,8 @@ func (e *Engine) checkpoint(ctx context.Context, c captureSpec) {
 	}
 }
 
-// destroyData removes an env's data: its data root, entries it placed elsewhere under spwn's directories, the
-// symlinks, and its fork point. Shared entries belong to the parent and are left alone (PRD 003 FR-9).
+// destroyData removes an env's data: its data root, volumes it placed elsewhere under spwn's directories, the
+// symlinks, and its fork point. Shared volumes belong to the parent and are left alone (PRD 003 FR-9).
 func (e *Engine) destroyData(ctx context.Context, env *registry.Env, log io.Writer) error {
 	var errs []error
 	cp := fs.NewCopy()
@@ -602,11 +602,11 @@ func (e *Engine) destroyData(ctx context.Context, env *registry.Env, log io.Writ
 				be = cp
 			}
 			if err := be.Destroy(ctx, rec.Path); err != nil {
-				errs = append(errs, fmt.Errorf("removing data.%s: %w", name, err))
+				errs = append(errs, fmt.Errorf("removing volumes.%s: %w", name, err))
 			}
 			continue
 		}
-		logf(log, "kept     data.%s at %s (outside spwn's directories)", name, rec.Path)
+		logf(log, "kept     volumes.%s at %s (outside spwn's directories)", name, rec.Path)
 	}
 	if env.DataRoot != "" && exists(env.DataRoot) {
 		be, err := e.deps.Detect(ctx, filepath.Dir(env.DataRoot))

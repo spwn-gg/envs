@@ -43,14 +43,11 @@ func TestKill9ThenDoctorFix(t *testing.T) {
 name = "crashbuild"
 
 [services.db]
-stage = "infra"
 run = %q
-env = { E2E_HELPER = "sleep" }
-data = "store"
+environment = { E2E_HELPER = "sleep" }
+volumes = ["store"]
 
-[data.store]
-kind = "dir"
-service = "db"
+[volumes.store]
 source = "snapshot:seeded"
 
 [snapshots.seeded]

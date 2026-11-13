@@ -83,11 +83,11 @@ func (w *lockWorld) worktree(active int) (string, *config.Spec) {
 	spec.Name = "locky"
 	spec.Limits.Active, spec.Limits.LockIdle = active, time.Minute
 	spec.Fork = config.Fork{Worktree: "shared"}
-	addPort(spec, "web", config.ProtocolHTTP)
+	addPort(spec, "web", "web", config.ProtocolHTTP)
 	web := addService(spec, "web", "serve", map[string]string{"HELPER_PORTVAR": "WEB_PORT"})
-	web.Ready = ready(config.Ready{HTTP: "/"})
+	web.Healthcheck = healthcheck(config.Healthcheck{HTTP: "/"})
 	worker := addService(spec, "worker", "sleep", nil)
-	worker.Ready = ready(config.Ready{Log: "sleeping"})
+	worker.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
 	if err := os.WriteFile(filepath.Join(root, "deps.txt"), []byte("v1"), 0o644); err != nil {
 		w.t.Fatal(err)
 	}
@@ -660,7 +660,7 @@ func TestLockResumeFailureHandsSlotOn(t *testing.T) {
 	e3 := w.up(spec3, &LockRequest{NoWait: true}).Env()
 	// env2 breaks while parked: its worker now exits before it is ready.
 	w.mu.Lock()
-	spec2.Services["worker"].Env["SPWN_ENGINE_HELPER"] = "exit"
+	spec2.Services["worker"].Environment["SPWN_ENGINE_HELPER"] = "exit"
 	spec2.Services["worker"].Restart = config.RestartNo
 	w.mu.Unlock()
 	if _, err := w.e.Unlock(ctx, UnlockOptions{Caller: caller(spec1.Root), Target: Target{ID: e1.ID}}); err != nil {
@@ -840,9 +840,9 @@ func TestLockSecretsResolvedOnResumeNeverOnDisk(t *testing.T) {
 	_, spec1 := w.worktree(1)
 	root2, spec2 := w.worktree(1)
 	web := spec2.Services["web"]
-	web.Env["SECRET_TOKEN"] = "{{ secrets.TOKEN }}"
-	web.Secrets = true
-	spec2.Secrets.Refs = map[string]string{"TOKEN": "MY_TOKEN"}
+	web.Environment["SECRET_TOKEN"] = "{{ secrets.TOKEN }}"
+	web.Secrets = []string{"TOKEN"}
+	addSecret(spec2, "TOKEN", "MY_TOKEN")
 	ctx := context.Background()
 	e1 := w.up(spec1, &LockRequest{NoWait: true}).Env()
 	s2, err := w.e.Up(ctx, UpOptions{Caller: caller(root2, "MY_TOKEN=first-s3cr3t"), Spec: spec2, Lock: &LockRequest{NoWait: true}})

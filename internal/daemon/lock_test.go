@@ -26,11 +26,10 @@ func writeLockSpec(t *testing.T, root string) string {
 	err := os.WriteFile(p, []byte(`version = 1
 name = "dlock"
 
-[ports.web]
-
 [services.worker]
 run = "echo up; exec sleep 1000"
-ready = { log = "up" }
+ports = ["web"]
+healthcheck = { log = "up" }
 
 [limits]
 active = 1

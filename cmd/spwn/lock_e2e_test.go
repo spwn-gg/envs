@@ -81,12 +81,11 @@ func TestLockEndToEnd(t *testing.T) {
 	spec := fmt.Sprintf(`version = 1
 name = "e2elock"
 
-[ports.web]
-
 [services.web]
 run = %q
-env = { E2E_HELPER = "serve" }
-ready = { http = "/" }
+ports = ["web"]
+environment = { E2E_HELPER = "serve" }
+healthcheck = { http = "/" }
 
 [limits]
 active = 1
@@ -219,12 +218,11 @@ func TestLockMCPStdioCloseReleases(t *testing.T) {
 	spec := fmt.Sprintf(`version = 1
 name = "e2emcp"
 
-[ports.web]
-
 [services.web]
 run = %q
-env = { E2E_HELPER = "serve" }
-ready = { http = "/" }
+ports = ["web"]
+environment = { E2E_HELPER = "serve" }
+healthcheck = { http = "/" }
 
 [limits]
 active = 1
