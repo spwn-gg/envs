@@ -147,6 +147,10 @@ Manual run on APFS: `spwn snapshot` of a 190.7 MB entry paused its owners for 66
 
 ## Open questions / decisions
 
+- **2026-11-12:** the schema moved to the Compose shape with [PRD 014](014-compose-shaped-schema.md): the snapshot id also
+  covers the `post_start` entries of the snapshot's services and each provision hook's `depends_on` (FR-1), and the
+  default services are the owners of the captured volumes and what they depend on, not "the infra services" (FR-3).
+
 - **Decision (approved 2026-11-08):** reset takes over ownership from the attached `spwn up` (FR-11) until the daemon exists.
   The alternative, refusing `reset` while an owner is live, would make reset unusable from a second terminal or
   from an agent's shell, which is exactly where it is needed.

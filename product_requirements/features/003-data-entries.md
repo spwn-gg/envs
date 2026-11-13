@@ -78,14 +78,12 @@ spwn has to own where each env's state lives and know how cheaply the filesystem
 
 ```toml
 [services.postgres]
-stage = "infra"
-run = "postgres -D {{ data.pgdata.path }} -p {{ ports.pg }} -k /tmp"
-data = "pgdata"
-ready = { tcp = "pg" }
+run = "postgres -D {{ volumes.pgdata.path }} -p {{ ports.pg }} -k /tmp"
+ports = ["pg/tcp"]
+volumes = ["pgdata"]
+healthcheck = { tcp = "pg" }
 
-[data.pgdata]
-kind = "dir"
-service = "postgres"
+[volumes.pgdata]
 source = "snapshot:seeded"
 url = "postgres://postgres@127.0.0.1:{{ ports.pg }}/app?sslmode=disable"
 ```
@@ -148,6 +146,10 @@ need Linux.
 - Symlinks inside a data directory are cloned as symlinks, never followed.
 
 ## Open questions / decisions
+
+- **2026-11-12:** the schema moved to the Compose shape with [PRD 014](014-compose-shaped-schema.md); `[data.<name>]` is
+  now `[volumes.<name>]`, mounted by its owning service's `volumes` entry, and templates read `{{ volumes.<name>.* }}`.
+  The example above was rewritten; the requirements keep the earlier names.
 
 - **Decision (approved 2026-11-08):** data lives under `data_root`, not under the worktree as the spec's default `path`
   (`{{ state.dir }}/data/<name>`) suggests, because snapshots need every entry of an env on one filesystem and,

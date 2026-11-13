@@ -59,8 +59,8 @@ corner of the file and errors surface late, far from the line that caused them.
 - **FR-10: Template validation.** Every string value's `{{ ns.key }}` expressions parse, and each name resolves
   statically against the file: `ports.<name>`, `services.<name>.host`, `data.<name>.url` (only when that entry
   sets `url`), `data.<name>.path`, `proxy.<route>.url` (only for an `http` port with a route), `env.*`,
-  `worktree.path`, `git.branch|sha`, `state.dir`. `secrets.<NAME>` is allowed only inside a service or hook with
-  `secrets = true`, or in `[env_file]` with `include_secrets = true`, and only for a name in `refs` or `generate`.
+  `worktree.path`, `git.branch|sha`, `state.dir`. `secrets.<NAME>` is allowed only inside a service or hook that
+  lists it in `secrets` (earlier a boolean `secrets`; `[env_file]` had `include_secrets`), and only for a declared secret.
   Context-only names are allowed only where the spec defines them: `{{ route }}` and `{{ domain }}` in
   `proxy.host`, `{{ ref }}` in `secrets.run`, `{{ name }}` in `compose.project`.
 - **FR-11: Positions.** Every diagnostic carries the file, line and column of the offending key (or of the value,
@@ -109,8 +109,8 @@ Verified by the named tests (`go test -race ./...`) and a manual run of the buil
 - [x] A file with five independent errors reports all five in one run. (`TestAllErrorsInOnePass`)
 - [x] A misspelled key and a misspelled service name each get a "did you mean" suggestion. (`TestDiagnostics`:
       "unknown service key", "depends_on unknown")
-- [x] A template `{{ secrets.STRIPE_KEY }}` in a service without `secrets = true` is an error at its line.
-      (`TestDiagnostics`: "secret without secrets = true")
+- [x] A template `{{ secrets.STRIPE_KEY }}` in a service whose `secrets` list lacks it is an error at its line.
+      (`TestDiagnostics`: "secret not in list")
 - [x] `--json` output matches a golden file for a fixture with errors and warnings. (`TestCheckJSONGolden`)
 - [x] Exit codes are 0, 1 and 2 for a valid file, an invalid file, and a directory with no `spwn.toml`.
       (`TestCheckExitCodes`, `TestCheckFindsFileFromWorkingDirectory`)
@@ -139,6 +139,11 @@ NFR-2 measured manually: ten `spwn check` runs of the full example took 0.22 s i
 - `spwn.toml` that is a symlink: followed; positions report the path as given.
 
 ## Open questions / decisions
+
+- **2026-11-12:** the schema moved to the Compose shape with [PRD 014](014-compose-shaped-schema.md); the key names in
+  the requirements above are the earlier ones (`[ports.*]` → `services.*.ports`, `[data.*]` → `[volumes.*]`,
+  `ready` → `healthcheck`, `env` → `environment`, the boolean `secrets` → a `secrets` list, `[profiles.*]` and `extends` →
+  `include` and `spwn.local.toml`). `internal/config` implements the new shape; FR-13's layering landed with 014.
 
 - **Decision (2026-11-08):** unknown keys are errors, not warnings. `version` is pinned, so a key spwn does not
   know is a typo or a newer spec, and either deserves a stop. Revisit if v1.x adds keys.

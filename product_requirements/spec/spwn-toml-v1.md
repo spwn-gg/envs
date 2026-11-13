@@ -5,7 +5,7 @@ Nov 7, 2026 · @Mark · reshaped on Docker Compose's structure Nov 12, 2026
 
 > Source: the Claude Doc "spwn.toml — Environment Spec v1 (draft)" (https://claude.ai/artifact/UueXpy6M6i7befFTSj3n67), exported 2026-11-08. On 2026-11-12 the schema was reshaped on Docker Compose's structure; [`proposal-compose-shape.md`](proposal-compose-shape.md) holds the mapping from the earlier shape and the decisions behind it, and the Claude Doc predates the reshape. This file is the checked-in copy that R1 (`spwn.toml` parser and `spwn check`) implements against; the decisions recorded at the end amend the draft.
 >
-> **Implementation note.** As of 2026-11-12 `internal/config` still decodes the earlier shape (`[ports.*]`, `[data.*]`, `ready`, `stage`, `in`). Migrating the parser, engine, fixtures and the earlier PRDs to this schema is a PRD of its own, to be drafted before PRD 010 and PRD 011 are written.
+> **Implementation note.** [PRD 014](../features/014-compose-shaped-schema.md) migrated the parser, engine, fixtures and the earlier PRDs to this schema (2026-11-12). A file in the earlier shape (`[ports.*]`, `[data.*]`, `ready`, `stage`, `in`) fails `spwn check` with a diagnostic naming each old key's replacement. Compose files in `include` arrive with PRD 010.
 
 ## Overview
 
@@ -566,7 +566,7 @@ Recorded while writing `design/001-architecture.md`. Each amends the draft above
   `[profiles.<name>]` overlay is gone; the env file reaches host processes, not containers; the default protocol
   stays `http`. Earlier decisions below use the pre-reshape names: read `[data.*]` as `[volumes.*]`, `ready` as
   `healthcheck`, `in = "<svc>"` hooks as `post_start`, and `stage = "infra"` as "a service a `provision` hook
-  depends on". The parser still implements the earlier shape; the migration is a PRD of its own.
+  depends on". PRD 014 implemented the shape (2026-11-12).
 - **Proxy port.** Default `listen = 8642`. `spwn proxy install` for port 80 is P1.
 - **`proxy.<route>.url` is browser-only.** Chromium and Firefox resolve `*.localhost` internally; the macOS system resolver (and therefore Go, Node, Python and curl) does not. Code that calls a service uses `http://127.0.0.1:{{ ports.<name> }}`. `spwn doctor` tests resolution. The full example's `API_URL` should be `http://127.0.0.1:{{ ports.api }}`, with `{{ proxy.api.url }}` offered to humans in `AGENT.md` and `status`.
 - **Quiesce `pause`.** `quiesce` gains a `"pause"` value: `CHECKPOINT`/`BGSAVE`, then `SIGSTOP` of the owning service's whole process group (or `docker pause`), `sync`, clone, `SIGCONT`. The clone is a crash-consistent image that Postgres (`fsync = on`) and Redis recover from. `quiesce = "auto"` means `checkpoint` on atomic backends (ZFS, btrfs subvolume) and `pause` on per-file backends (APFS `clonefile`, reflink, copy); `stop` stays available for engines that are not crash-safe. The fork result reports `pause_ms`.

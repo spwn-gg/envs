@@ -49,7 +49,7 @@ need real databases, and should get them from images.
 - **FR-4: Environment.** The container gets the service's `env`, the `[env_file]` vars and the spwn variables
   (002 FR-14), rendered for the container (FR-9). It does not inherit the caller's environment: the host's PATH
   means nothing inside an image.
-- **FR-5: Secrets.** With `secrets = true`, secret values reach the container as `docker run -e NAME` with the
+- **FR-5: Secrets.** For the secrets a service lists, the values reach the container as `docker run -e NAME` with the
   value set only in the `docker` CLI's own environment, so they never appear in a process list, a file, or a log.
 - **FR-6: Limits.** `cpus` and `memory` map to `--cpus` and `--memory`; `[limits]` caps stay R21.
 - **FR-7: Images.** A missing image is pulled during `up` with progress on stderr. `up` never pulls an image it
@@ -110,17 +110,13 @@ need real databases, and should get them from images.
 
 ```toml
 [services.postgres]
-stage = "infra"
 image = "postgres:17"
-ports = { 5432 = "pg" }
-env = { POSTGRES_PASSWORD = "dev", POSTGRES_DB = "orders" }
-data = "pgdata"
-ready = { cmd = "pg_isready -U postgres -p {{ ports.pg }}" }   # runs inside the container: port 5432
+ports = ["pg:5432/tcp"]
+environment = { POSTGRES_PASSWORD = "dev", POSTGRES_DB = "orders" }
+volumes = ["pgdata:/var/lib/postgresql/data"]
+healthcheck = { cmd = "pg_isready -U postgres -p {{ ports.pg }}" }   # runs inside the container: port 5432
 
-[data.pgdata]
-kind = "dir"
-service = "postgres"
-mount = "/var/lib/postgresql/data"
+[volumes.pgdata]
 url = "postgres://postgres:dev@127.0.0.1:{{ ports.pg }}/orders?sslmode=disable"   # host side: the host port
 ```
 
@@ -184,6 +180,12 @@ its engine was restarted.
   applies the restart policy.
 
 ## Open questions / decisions
+
+- **2026-11-12:** the schema moved to the Compose shape with [PRD 014](014-compose-shaped-schema.md); keys below are the
+  earlier names (`ready` → `healthcheck`, `env` → `environment`, `data` + `mount` → `volumes = ["name:/path"]`,
+  the boolean `secrets` → a `secrets` list, `in` hooks → `[[services.<name>.post_start]]` and `pre_stop`). Decision 2 of
+  the reshape reverses FR-4: a container no longer receives `[env_file]`, only its own `environment`, its ports,
+  the automatic variables and its listed secrets.
 
 - **Decision (approved 2026-11-08):** templates render from the consumer's point of view (FR-9). This amends the spec, whose
   full example runs `pg_isready -h 127.0.0.1 -p {{ ports.pg }}` on the host and would need host Postgres tools.

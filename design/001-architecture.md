@@ -31,8 +31,8 @@ Consequences:
 
 - Stateful services (Postgres, Redis, search) default to container services in examples, `spwn init` output and the
   bench world. The `process` driver is for the user's app code.
-- spwn never shells out to a host tool to talk to a containerized service: checkpoints, readiness `cmd` checks and
-  `in = "<service>"` hooks run inside the service's container (PRD 006).
+- spwn never shells out to a host tool to talk to a containerized service: checkpoints, `healthcheck` commands and
+  `post_start` / `pre_stop` entries run inside the service's container (PRD 006, PRD 014).
 - On macOS a containerized database's data still lives on the host's APFS (bind mount), so forks keep their clone
   speed; Docker Desktop's file sharing costs some database speed, which the benchmark measures and publishes
   instead of avoiding.
@@ -110,7 +110,7 @@ killing only the leader would orphan the server.
 | `data_root` (default `$XDG_STATE_HOME/spwn/data`) | `envs/<id>/<data-name>/` and `snapshots/<project>/<name>@<hash>/`. ZFS datasets or btrfs subvolumes where available, plain directories elsewhere. | engine |
 | `<worktree>/.spwn/` | `env` (dotenv), `AGENT.md`, `logs/<service>.log`, `compose.override.yml`, `context.json`, `hooks/<name>.hash`. A `shared`-worktree child keeps the same set under `.spwn/forks/<child-slug>/`. | engine |
 
-Copy-on-write works only inside one filesystem, so every `[data.*]` entry of an env lives under `data_root`, and
+Copy-on-write works only inside one filesystem, so every `[volumes.*]` entry of an env lives under `data_root`, and
 `up` refuses to materialize across volumes rather than silently copying (spec rule). Cloned worktrees are
 different: they are created as **siblings of the parent worktree**, on the repo's filesystem, so `node_modules`
 and build caches clone with `clonefile`/reflink instead of being copied into `data_root`.
@@ -227,7 +227,7 @@ type Driver interface {
 | --- | --- | --- |
 | `process` | `run` | `osproc.Spawn`: `sh -c` (or `[shell]`), `Setpgid`, caller's env + spwn vars, logs to `.spwn/logs`. |
 | `container` | `image` | `docker run -d --label spwn.env=<id> --label spwn.service=<name> -p 127.0.0.1:<host>:<container> -v <data path>:<mount> …` through the `Runtime` wrapper. |
-| `compose` | `compose` | `compose` package loads the project with compose-go v2, writes `.spwn/compose.override.yml` (host ports remapped into the block, named volumes backed by a `[data.*]` entry swapped for bind mounts of the entry's path), then `docker compose -p <project> -f … -f .spwn/compose.override.yml up -d <services>`. The user's files are never edited. |
+| `compose` | a Compose file in `include` | `compose` package loads the project with compose-go v2, writes `.spwn/compose.override.yml` (host ports remapped into the block, named volumes backed by a `[volumes.*]` entry swapped for bind mounts of the volume's path), then `docker compose -p <project> -f … -f .spwn/compose.override.yml up -d <services>`. The user's files are never edited (PRD 010). |
 | `external` | `url` | Nothing is started; the URL is templated. |
 
 Containers go through the `docker` CLI (`drivers.Runtime`), not the Engine API client: the CLI is required for
@@ -240,7 +240,7 @@ Readiness (`internal/probe`): `http`, `tcp`, `cmd`, `log`, with the spec's defau
 
 ## 6. Data layer
 
-`internal/data` owns `[data.*]`: materializing an entry from its `source` (`empty` or `snapshot:<name>`), forking
+`internal/data` owns `[volumes.*]`: materializing a volume from its `source` (`empty` or `snapshot:<name>`), forking
 it (§4), resetting it to its base, and building golden snapshots. Filesystem mechanics sit behind one interface:
 
 ```go
@@ -333,13 +333,13 @@ All application code is under `internal/`; `pkg/` stays empty until something mu
 | Package | Responsibility | Key exports | Must never |
 | --- | --- | --- | --- |
 | `paths` | XDG dirs, `data_root`, `worktree_root`, socket path | `Dirs` | read the repo |
-| `config` | Load `spwn.toml` → `extends` → `[profiles.<name>]` → `spwn.local.toml`; raw-map merge (tables merge, hook arrays append, `false` disables) carrying a `keypath → {file, line}` side table; strict typed decode; cross-reference validation reporting the file and line of the layer that set the value | `Spec`, `Load`, `Diagnostic` | do I/O beyond reading the config files |
+| `config` | Load the `.toml` bases `include` lists → `spwn.toml` → `spwn.local.toml`; raw-map merge (tables merge, arrays of tables append, `false` disables) carrying a `keypath → {file, line}` side table; strict typed decode of the Compose-shaped schema (PRD 014) with profile selection; cross-reference, start-graph and template validation reporting the file and line of the layer that set the value; Compose files in `include` are PRD 010 | `Spec`, `Load`, `Diagnostic`, `StartGraph` | do I/O beyond reading the config files |
 | `template` | `{{ ns.key }}` rendering and static validation; dotted lookup only, no logic (not `text/template`) | `Context`, `Render`, `Validate` | reach runtime without `Validate` having passed |
 | `registry` | Env records, worktree index, singleton lock, env lock records, atomic writes | `Store`, `Env`, `State`, `Lock` | be written outside the daemon or `doctor --fix` |
 | `ports` | Block allocation: `hash(id) mod blocks`, bind probe, offsets, `<NAME>_PORT` export | `Allocator`, `Block` | hand out a block without a bind test |
 | `osproc` | pgid spawn, freeze/thaw, pid + start-time identity, per-OS files | `Spawn`, `Identity`, `Freeze`, `Thaw` | signal a pid instead of a pgid |
 | `probe` | `http`, `tcp`, `cmd`, `log` readiness checks | `Check`, `Wait` | — |
-| `hooks` | Run hook arrays: env, cwd, `in` service, `inputs` hashing, timeout, `on_fail`, `secrets` | `Runner` | log secret values |
+| `hooks` | Run hook arrays: environment, working_dir, `inputs` hashing, timeout, `on_fail`, `secrets`; an `Exec` function runs a `post_start` / `pre_stop` entry inside a container | `Runner` | log secret values |
 | `drivers` + `drivers/{process,container,compose,external}` | `Driver` interface and implementations; `Runtime` = docker CLI wrapper with `spwn.*` labels | `Driver`, `Handle`, `Runtime` | publish on anything but 127.0.0.1 |
 | `compose` | compose-go v2 loading; `.spwn/compose.override.yml` generation; pure | `Load`, `Override` | edit the user's Compose files |
 | `data` + `data/fs/{zfs,btrfs,apfs,reflink,copy}` + `data/pg` | Materialize / fork / reset entries, quiesce planning, golden snapshots, backends, Postgres specifics | `Backend`, `Plan`, `Quiescer`, `SnapshotID` | copy across filesystems silently; run `sudo` |
@@ -352,7 +352,7 @@ All application code is under `internal/`; `pkg/` stays empty until something mu
 | `client` | Client side of the socket API, auto-start of the daemon, job streaming | `Client` | — |
 | `cli` | stdlib `flag` subcommands, `--json`, exit codes | `Run` | hold business logic |
 | `mcp` | Spec tools over stdio (JSON-RPC 2.0, stdlib; decision 21); env scoping; holds the env lock's session stream | `Server` | act outside its env and descendants; return secret values |
-| `agentctx` | `.spwn/env`, `.spwn/AGENT.md` (opens with the env lock rule when `active ≥ 1`), `include_in` import lines | `Write` | include secrets unless `include_secrets` |
+| `agentctx` | `.spwn/env`, `.spwn/AGENT.md` (opens with the env lock rule when `active ≥ 1`), `include_in` import lines | `Write` | include secrets unless `[env_file] secrets` lists them |
 | `logtail` | Tail and grep `.spwn/logs` | `Tail` | — |
 | `scaffold` | `spwn init`: draft `spwn.toml` from a Compose file | `Draft` | overwrite an existing `spwn.toml` |
 | `install` | Claude Code hooks and `.mcp.json`, Herdr, Cursor; idempotent edits | `Install` | clobber unrelated settings |
@@ -377,7 +377,7 @@ the `docker` CLI rather than an SDK (§5).
 | --- | --- |
 | R1 `spwn.toml` parser, `spwn check` | `config`, `template`, `cli` |
 | R2 port blocks, env vars, registry | `ports`, `registry`, `agentctx` |
-| R3 process driver, stages, `depends_on`, readiness | `drivers/process`, `osproc`, `probe`, `engine` |
+| R3 process driver, start order (`depends_on`, provision hooks), readiness | `drivers/process`, `osproc`, `probe`, `engine` |
 | R4 Compose override driver | `compose`, `drivers/compose` |
 | R5 data entries: directories | `data`, `data/fs`, `data/pg` |
 | R6 atomic world fork | `engine` (fork), `data`, `worktree`, `osproc` |
@@ -458,9 +458,10 @@ Recorded here and in the spec's "Decisions" section.
     only shared or env-wide things (`volumes`, `secrets`, host `hooks`, `env_file`, `snapshots`, `proxy`, `fork`,
     `agent`, `limits`). `stage` is replaced by `depends_on` plus one default: services no `provision` hook depends
     on start after provisioning. Containers get only their declared environment; host processes also get the env
-    file. Mapping and alternatives: `product_requirements/spec/proposal-compose-shape.md`. `internal/config` still
-    decodes the earlier shape; the migration gets its own PRD and should land before PRD 010 and 011. The internal
-    `Spec` can keep flat `Ports` and `Data` maps with an owner field so the engine and drivers change little.
+    file. Mapping and alternatives: `product_requirements/spec/proposal-compose-shape.md`. PRD 014 migrated the
+    parser, engine, fixtures and the earlier PRDs (2026-11-12); the internal `Spec` keeps flat `Ports` and `Volumes`
+    with an owning service, so the engine and drivers changed little. Files in the earlier shape fail `spwn check`
+    with a diagnostic naming each old key's replacement.
 
 ## 11. Build order (P0)
 

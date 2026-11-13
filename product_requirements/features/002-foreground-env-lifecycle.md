@@ -91,8 +91,8 @@ running env to fork, and the benchmark (R15) needs `up` to be fast and repeatabl
   `services.*.host` (`127.0.0.1`), `state.dir`, and `proxy.<route>.url` (rendered as
   `http://<route>.<slug>.localhost:8642` even though the proxy ships in milestone 3).
 - **FR-16:** `[secrets] provider = "env"` resolves each `refs` value as a variable name in the caller's
-  environment; `generate` names get a fresh random value on each `up`. Secrets are injected only where
-  `secrets = true`, are never written to disk (including `context.json` and logs), and an unresolved ref fails
+  environment; `generate` names get a fresh random value on each `up`. Secrets are injected only where a service
+  or hook asks for them, are never written to disk (including `context.json` and logs), and an unresolved ref fails
   `up` when `required = true`.
 
 **Verbs**
@@ -218,6 +218,11 @@ Non-functional targets measured manually on macOS (Apple silicon), 2026-11-08:
 - Clock skew between runs does not affect `inputs` skipping, since hashing is content-based.
 
 ## Open questions / decisions
+
+- **2026-11-12:** the schema moved to the Compose shape with [PRD 014](014-compose-shaped-schema.md); keys below are the
+  earlier names (`stage` → `depends_on` plus the provision default, `ready` → `healthcheck`, `cwd` → `working_dir`,
+  `stop_timeout` → `stop_grace_period`, `env` → `environment`, `[env_file] vars` → `environment`). Since 014 the
+  env file reaches host processes only, and services start from one dependency graph instead of two stages.
 
 - **Decision (2026-11-08):** until the daemon exists, `up` runs attached and supervises its own services
   (FR-17). When milestone 3 lands, plain `up` becomes detached through the daemon and `--foreground` keeps this
