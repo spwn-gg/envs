@@ -78,7 +78,7 @@ func (s *Session) buildContainerService(svc *config.Service) (drivers.Service, e
 			return drivers.Service{}, fmt.Errorf("command: %w", err)
 		}
 	}
-	env, err := s.wc.insideEnviron(svc.Environment, svc.Secrets)
+	env, err := s.wc.insideEnviron(svc.Name, svc.Environment, svc.Secrets)
 	if err != nil {
 		return drivers.Service{}, err
 	}

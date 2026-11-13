@@ -56,7 +56,7 @@ func fullishSpec(root string) *config.Spec {
 	spec.Ports[1].Env = "PGPORT"
 	addPort(spec, "redis", "redis", config.ProtocolTCP)
 	pg := addContainer(spec, "postgres", "postgres:17", map[int]string{5432: "pg"})
-	pg.Environment = map[string]string{"POSTGRES_PASSWORD": "dev", "POSTGRES_DB": "orders"}
+	pg.Environment = map[string]string{"POSTGRES_PASSWORD": "dev", "POSTGRES_DB": "orders", "DATABASE_URL": "{{ volumes.pgdata.url }}"}
 	pg.Healthcheck = healthcheck(config.Healthcheck{Cmd: "pg_isready -U postgres -p {{ ports.pg }}"})
 	pg.Secrets = []string{"STRIPE_KEY"}
 	redis := addContainer(spec, "redis", "redis:7", map[int]string{6379: "redis"})
@@ -129,6 +129,15 @@ func TestContainerUp(t *testing.T) {
 	}
 	if strings.Contains(pgEnv, "MY_STRIPE=") || strings.Contains(pgEnv, "PATH=") {
 		t.Errorf("the caller's environment leaked into a container:\n%s", pgEnv)
+	}
+	// FR-16: the env file and other services' ports stay out of a container; it declares what it needs.
+	for _, leak := range []string{"PG_HOSTPORT=", "REDIS_PORT=", "SPWN_PORT_REDIS=", "API_PORT="} {
+		if strings.Contains(pgEnv, leak) {
+			t.Errorf("postgres env has %q, which it did not declare:\n%s", leak, pgEnv)
+		}
+	}
+	if strings.Contains(redisEnv, "PGPORT=") || strings.Contains(redisEnv, "DATABASE_URL=") {
+		t.Errorf("redis env has another service's port or the env file:\n%s", redisEnv)
 	}
 	// The host sees host ports and 127.0.0.1-style URLs; the alias only resolves inside the network.
 	created, _ := os.ReadFile(filepath.Join(root, ".spwn", "create.env"))
@@ -303,6 +312,156 @@ func TestContainerLeftoverRemovedByLabel(t *testing.T) {
 }
 
 func newContainers(f *drivertest.Fake) *container.Driver { return container.New(f) }
+
+// containerEnvOf returns the env file the fake runtime received for the container whose run args contain image.
+func containerEnvOf(f *drivertest.Fake, image string) string {
+	for _, c := range f.Calls {
+		if len(c.Args) > 0 && c.Args[0] == "run" && strings.Contains(strings.Join(c.Args, " "), image) {
+			return c.Stdin
+		}
+	}
+	return ""
+}
+
+// hasLine reports whether env (one NAME=value per line) has exactly the line kv.
+func hasLine(env, kv string) bool {
+	for _, line := range strings.Split(env, "\n") {
+		if line == kv {
+			return true
+		}
+	}
+	return false
+}
+
+// hasVar reports whether env sets name, whatever the value.
+func hasVar(env, name string) bool {
+	for _, line := range strings.Split(env, "\n") {
+		if strings.HasPrefix(line, name+"=") {
+			return true
+		}
+	}
+	return false
+}
+
+// TestContainerEnvironmentScoped and TestHostEnvironmentIncludesEnvFile are PRD 014 FR-16: a container gets its
+// environment, its own ports, the automatic variables and its listed secrets and nothing from [env_file]; a host
+// process and a host hook get [env_file] and every port.
+func TestContainerEnvironmentScoped(t *testing.T) {
+	e, f := containerEngine(t)
+	root := t.TempDir()
+	spec := fullishSpec(root)
+	s, err := e.Up(context.Background(), UpOptions{Caller: caller(root, "MY_STRIPE=sk_test_secret"), Spec: spec})
+	if err != nil {
+		t.Fatalf("up: %v", err)
+	}
+	defer cleanupEnv(t, e, s, spec)
+	env := s.Env()
+	pgEnv, redisEnv := containerEnvOf(f, "postgres:17"), containerEnvOf(f, "redis:7")
+	for _, want := range []string{"SPWN_ENV_ID=" + env.ID, "SPWN_ENV_SLUG=" + env.Slug, "SPWN_PARENT_ID=",
+		"SPWN_PORT_PG=5432", "PGPORT=5432", "POSTGRES_DB=orders", "STRIPE_KEY=sk_test_secret",
+		"DATABASE_URL=postgres://postgres:dev@postgres:5432/orders?sslmode=disable"} {
+		if !hasLine(pgEnv, want) {
+			t.Errorf("postgres lacks %q:\n%s", want, pgEnv)
+		}
+	}
+	for _, leak := range []string{"PG_HOSTPORT", "REDIS_PORT", "SPWN_PORT_REDIS", "API_PORT", "SPWN_PORT_API", "MY_STRIPE", "PATH", "SPWN_WORKTREE", "SPWN_CONTEXT"} {
+		if hasVar(pgEnv, leak) {
+			t.Errorf("postgres has %s, which it did not declare", leak)
+		}
+	}
+	for _, want := range []string{"SPWN_PORT_REDIS=6379", "REDIS_PORT=6379"} {
+		if !hasLine(redisEnv, want) {
+			t.Errorf("redis lacks %q:\n%s", want, redisEnv)
+		}
+	}
+	for _, leak := range []string{"PGPORT", "DATABASE_URL", "STRIPE_KEY"} {
+		if hasVar(redisEnv, leak) {
+			t.Errorf("redis has %s, which it did not declare", leak)
+		}
+	}
+}
+
+func TestHostEnvironmentIncludesEnvFile(t *testing.T) {
+	e, _ := containerEngine(t)
+	root := t.TempDir()
+	spec := fullishSpec(root)
+	dump := addService(spec, "dump", "sleep", nil)
+	dump.Run = "printenv > {{ state.dir }}/dump.env && exec " + helperBin
+	dump.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
+	s, err := e.Up(context.Background(), UpOptions{Caller: caller(root, "MY_STRIPE=sk_test_secret"), Spec: spec})
+	if err != nil {
+		t.Fatalf("up: %v", err)
+	}
+	defer cleanupEnv(t, e, s, spec)
+	env := s.Env()
+	pg := strconv.Itoa(env.Ports["pg"])
+	for _, f := range []string{"create.env", "dump.env"} {
+		b, err := os.ReadFile(filepath.Join(root, ".spwn", f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := string(b)
+		for _, want := range []string{"PGPORT=" + pg, "SPWN_PORT_PG=" + pg, "REDIS_PORT=" + strconv.Itoa(env.Ports["redis"]),
+			"API_PORT=" + strconv.Itoa(env.Ports["api"]), "PG_HOSTPORT=" + pg,
+			"DATABASE_URL=postgres://postgres:dev@127.0.0.1:" + pg + "/orders?sslmode=disable", "SPWN_WORKTREE=" + root} {
+			if !hasLine(got, want) {
+				t.Errorf("%s lacks %q", f, want)
+			}
+		}
+		if hasVar(got, "STRIPE_KEY") {
+			t.Errorf("%s has a secret its target does not list", f)
+		}
+	}
+}
+
+// TestSecretsPerTarget is PRD 014 FR-17: a target gets exactly the secrets its list names; a declared secret nobody
+// lists resolves but reaches no process; [env_file] secrets reach host processes through the env file.
+func TestSecretsPerTarget(t *testing.T) {
+	e, f := containerEngine(t)
+	root := t.TempDir()
+	spec := fullishSpec(root)
+	for _, n := range []string{"A", "B", "C", "D"} {
+		addSecret(spec, n, "SRC_"+n)
+	}
+	spec.Services["postgres"].Secrets = []string{"A"}
+	spec.Hooks[config.HookCreate][0].Secrets = []string{"B"}
+	spec.EnvFile.Secrets = []string{"C"}
+	dump := addService(spec, "dump", "sleep", nil)
+	dump.Run = "printenv > {{ state.dir }}/dump.env && exec " + helperBin
+	dump.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
+	dump.Secrets = []string{"B"}
+	s, err := e.Up(context.Background(), UpOptions{Caller: caller(root, "MY_STRIPE=x", "SRC_A=va", "SRC_B=vb", "SRC_C=vc", "SRC_D=vd"), Spec: spec})
+	if err != nil {
+		t.Fatalf("up: %v", err)
+	}
+	defer cleanupEnv(t, e, s, spec)
+	pgEnv := containerEnvOf(f, "postgres:17")
+	create, _ := os.ReadFile(filepath.Join(root, ".spwn", "create.env"))
+	dumpEnv, _ := os.ReadFile(filepath.Join(root, ".spwn", "dump.env"))
+	for name, want := range map[string]string{
+		"postgres":    "A=va C=",
+		"create hook": "B=vb C=vc A=",
+		"dump":        "B=vb C=vc A=",
+	} {
+		got := map[string]string{"postgres": pgEnv, "create hook": string(create), "dump": string(dumpEnv)}[name]
+		for _, kv := range strings.Fields(want) {
+			k, v, _ := strings.Cut(kv, "=")
+			if v == "" {
+				if hasVar(got, k) {
+					t.Errorf("%s got secret %s it does not list", name, k)
+				}
+			} else if !hasLine(got, kv) {
+				t.Errorf("%s lacks %s", name, kv)
+			}
+		}
+		if hasVar(got, "D") {
+			t.Errorf("%s got D, which nothing lists", name)
+		}
+	}
+	if !hasLine(string(create), "SRC_D=vd") {
+		t.Errorf("the caller's own variables still reach host hooks")
+	}
+}
 
 func runCall(name, envID string) drivers.Call {
 	return drivers.Call{Args: []string{"run", "--detach", "--name", name, "--label", "spwn.env=" + envID, "busybox"}}

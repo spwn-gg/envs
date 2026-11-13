@@ -33,8 +33,8 @@ type worldContext struct {
 	// base is the environment every hook and service starts from: caller env, spwn vars, [env_file] environment.
 	base []string
 	// inside* are the same, seen from inside a container on the env's network (PRD 006 FR-9): container ports
-	// for ports a container maps, service aliases as hosts, mounts as data paths. insideBase carries no caller
-	// environment, which means nothing inside an image (FR-4).
+	// for ports a container maps, service aliases as hosts, mounts as volume paths. insideBase is only the
+	// automatic SPWN_* variables: a container gets no caller environment and no [env_file] (PRD 014 FR-16).
 	insideVars, insideSecretVars map[string]string
 	insideBase                   []string
 }
@@ -157,17 +157,19 @@ func (wc *worldContext) buildInside() error {
 	}
 	wc.insideVars, wc.insideSecretVars = iv, isv
 
-	base := []string{"SPWN_ENV_ID=" + env.ID, "SPWN_ENV_SLUG=" + env.Slug, "SPWN_PARENT_ID=" + env.Parent}
-	for _, p := range spec.Ports {
-		port := iv["ports."+p.Name]
-		base = append(base, "SPWN_PORT_"+envName(p.Name)+"="+port, p.Env+"="+port)
-	}
-	fileVars, err := wc.envFileVars(isv)
-	if err != nil {
-		return err
-	}
-	wc.insideBase = append(base, fileVars...)
+	wc.insideBase = []string{"SPWN_ENV_ID=" + env.ID, "SPWN_ENV_SLUG=" + env.Slug, "SPWN_PARENT_ID=" + env.Parent}
 	return nil
+}
+
+// insidePortEnv is a container's port variables: SPWN_PORT_<NAME> and the env name of each port the service itself
+// declares, with the container-side value (PRD 014 FR-16; decision 5).
+func (wc *worldContext) insidePortEnv(service string) []string {
+	var out []string
+	for _, p := range wc.spec.PortsOf(service) {
+		port := wc.insideVars["ports."+p.Name]
+		out = append(out, "SPWN_PORT_"+envName(p.Name)+"="+port, p.Env+"="+port)
+	}
+	return out
 }
 
 // envFileVars renders [env_file] environment with vars (which include every secret; the parser only lets the
@@ -199,10 +201,12 @@ func (wc *worldContext) renderInside(s string, secrets []string) (string, error)
 	return template.Render(s, wc.insideVars)
 }
 
-// insideEnviron is a container's environment: the in-container base, extra (rendered inside), and the listed
-// secrets. Later entries win.
-func (wc *worldContext) insideEnviron(extra map[string]string, secrets []string) ([]string, error) {
+// insideEnviron is the environment of a command inside service's container: the automatic variables, the
+// service's own port variables, extra (rendered inside), and the listed secrets; later entries win. Nothing from
+// the caller's environment or [env_file] reaches a container (PRD 014 FR-16).
+func (wc *worldContext) insideEnviron(service string, extra map[string]string, secrets []string) ([]string, error) {
 	out := append([]string(nil), wc.insideBase...)
+	out = append(out, wc.insidePortEnv(service)...)
 	for _, k := range sortedKeys(extra) {
 		val, err := wc.renderInside(extra[k], secrets)
 		if err != nil {
