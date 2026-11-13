@@ -269,8 +269,8 @@ type ServiceView struct {
 	Restarts  int    `json:"restarts,omitempty"`
 }
 
-// DataView is one data entry in a status report (PRD 003 FR-11).
-type DataView struct {
+// VolumeView is one volume in a status report (PRD 003 FR-11; "volumes" since PRD 014 FR-18).
+type VolumeView struct {
 	Name    string `json:"name"`
 	Path    string `json:"path"`
 	Backend string `json:"backend"`
@@ -298,7 +298,7 @@ type StatusView struct {
 	Ports      map[string]int    `json:"ports"`
 	URLs       map[string]string `json:"urls,omitempty"`
 	Services   []ServiceView     `json:"services"`
-	Data       []DataView        `json:"data,omitempty"`
+	Volumes    []VolumeView      `json:"volumes,omitempty"`
 	// Lock is the env's place in its repo's env lock (PRD 013 FR-13).
 	Lock *LockView `json:"lock"`
 }
@@ -369,7 +369,7 @@ func (e *Engine) view(ctx context.Context, env *registry.Env, spec *config.Spec)
 	for _, name := range sortedKeys(env.Data) {
 		rec := env.Data[name]
 		size, _ := fs.Usage(rec.Path)
-		v.Data = append(v.Data, DataView{Name: name, Path: rec.Path, Backend: rec.Backend, Size: size,
+		v.Volumes = append(v.Volumes, VolumeView{Name: name, Path: rec.Path, Backend: rec.Backend, Size: size,
 			Base: env.Bases[name], Shared: rec.Shared})
 	}
 	return v

@@ -62,9 +62,12 @@ func dump(diags []Diagnostic) string {
 }
 
 func TestExamplesPass(t *testing.T) {
-	for _, name := range []string{"minimal.toml", "full.toml"} {
-		t.Run(name, func(t *testing.T) {
-			s, diags, err := Load(context.Background(), filepath.Join("testdata", name), LoadOptions{})
+	for _, name := range []string{"minimal.toml", "full.toml", filepath.Join("..", "..", "testdata", "bench-world", "spwn.toml")} {
+		t.Run(filepath.Base(filepath.Dir(name))+"/"+filepath.Base(name), func(t *testing.T) {
+			if !filepath.IsAbs(name) && !strings.HasPrefix(name, "..") {
+				name = filepath.Join("testdata", name)
+			}
+			s, diags, err := Load(context.Background(), name, LoadOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}

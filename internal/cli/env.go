@@ -311,7 +311,7 @@ func printReady(w io.Writer, spec *config.Spec, st *engine.StatusView) {
 	printSummary(w, spec, st, "  (Ctrl-C stops the env; `spwn down` destroys it)")
 }
 
-// printSummary prints an env's ports, URLs and data, then hint.
+// printSummary prints an env's ports, URLs and volumes, then hint.
 func printSummary(w io.Writer, spec *config.Spec, st *engine.StatusView, hint string) {
 	line := fmt.Sprintf("%s %s %s", st.Slug, st.ID, st.State)
 	if st.Parent != "" {
@@ -337,8 +337,8 @@ func printSummary(w io.Writer, spec *config.Spec, st *engine.StatusView, hint st
 		}
 		fmt.Fprintln(tw, line)
 	}
-	for _, d := range st.Data {
-		fmt.Fprintf(tw, "  data %s\t%s\t%s\n", d.Name, d.Backend, d.Path)
+	for _, v := range st.Volumes {
+		fmt.Fprintf(tw, "  volume %s\t%s\t%s\n", v.Name, v.Backend, v.Path)
 	}
 	tw.Flush()
 	if st.Worktree != "" && st.Parent != "" {
@@ -490,12 +490,12 @@ func printStatus(w io.Writer, st *engine.StatusView) {
 		}
 		fmt.Fprintf(tw, "  service\t%s\t%s\t%s\tpid %d\trestarts %d\n", s.Name, state, ready, s.PID, s.Restarts)
 	}
-	for _, d := range st.Data {
-		base := d.Base
-		if d.Shared {
+	for _, v := range st.Volumes {
+		base := v.Base
+		if v.Shared {
 			base = "shared with parent"
 		}
-		fmt.Fprintf(tw, "  data\t%s\t%s\t%s\t%s\t%s\n", d.Name, d.Backend, humanSize(d.Size), base, d.Path)
+		fmt.Fprintf(tw, "  volume\t%s\t%s\t%s\t%s\t%s\n", v.Name, v.Backend, humanSize(v.Size), base, v.Path)
 	}
 	tw.Flush()
 }

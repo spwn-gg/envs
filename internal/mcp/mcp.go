@@ -363,7 +363,7 @@ var emptyObject = map[string]any{"type": "object", "properties": map[string]any{
 var toolDefs = map[string]map[string]any{
 	ToolEnvStatus: {
 		"name": ToolEnvStatus,
-		"description": "Your env's state, services, ports, URLs and data, and its env lock: whether you hold it " +
+		"description": "Your env's state, services, ports, URLs and volumes, and its env lock: whether you hold it " +
 			"(lock.state active), wait for it, or are parked.",
 		"inputSchema": emptyObject,
 	},
@@ -378,7 +378,7 @@ var toolDefs = map[string]map[string]any{
 	},
 	ToolEnvUnlock: {
 		"name": ToolEnvUnlock,
-		"description": "Give the env lock back when your task is done. Your env is parked (services stopped, data, " +
+		"description": "Give the env lock back when your task is done. Your env is parked (services stopped, volumes, " +
 			"ports and URLs kept) and the next waiting session gets the slot.",
 		"inputSchema": emptyObject,
 	},

@@ -800,8 +800,8 @@ profiles = ["full"]
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(st.Services) != 1 || st.Services[0].Name != "web" || len(st.Data) != 0 || len(st.Profiles) != 0 {
-		t.Errorf("without the profile: services %+v volumes %+v profiles %v", st.Services, st.Data, st.Profiles)
+	if len(st.Services) != 1 || st.Services[0].Name != "web" || len(st.Volumes) != 0 || len(st.Profiles) != 0 {
+		t.Errorf("without the profile: services %+v volumes %+v profiles %v", st.Services, st.Volumes, st.Profiles)
 	}
 	if exists(filepath.Join(s.Env().DataRoot, "queue")) {
 		t.Errorf("the unselected service's volume was materialized")
@@ -824,8 +824,8 @@ profiles = ["full"]
 	}
 	defer cleanupEnv(t, e, s, full)
 	st, _ = e.Status(ctx, "", root, full)
-	if len(st.Services) != 2 || len(st.Data) != 1 || st.Data[0].Name != "queue" || !reflect.DeepEqual(st.Profiles, []string{"full"}) {
-		t.Errorf("with the profile: services %+v volumes %+v profiles %v", st.Services, st.Data, st.Profiles)
+	if len(st.Services) != 2 || len(st.Volumes) != 1 || st.Volumes[0].Name != "queue" || !reflect.DeepEqual(st.Profiles, []string{"full"}) {
+		t.Errorf("with the profile: services %+v volumes %+v profiles %v", st.Services, st.Volumes, st.Profiles)
 	}
 	if got := e.RecordedProfiles(ctx, Target{Worktree: root}); !reflect.DeepEqual(got, []string{"full"}) {
 		t.Errorf("recorded profiles = %v", got)

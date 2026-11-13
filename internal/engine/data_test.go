@@ -112,8 +112,8 @@ func TestDataEntryLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(st.Data) != 1 || st.Data[0].Path != want || st.Data[0].Size == 0 || st.Data[0].Backend == "" {
-			t.Errorf("status data = %+v", st.Data)
+		if len(st.Volumes) != 1 || st.Volumes[0].Path != want || st.Volumes[0].Size == 0 || st.Volumes[0].Backend == "" {
+			t.Errorf("status volumes = %+v", st.Volumes)
 		}
 
 		// Re-up keeps the data.

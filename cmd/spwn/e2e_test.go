@@ -355,17 +355,17 @@ func TestResetTakesOverRunningUp(t *testing.T) {
 		}
 	}()
 	var st struct {
-		ID   string `json:"id"`
-		Data []struct {
+		ID      string `json:"id"`
+		Volumes []struct {
 			Path string `json:"path"`
-		} `json:"data"`
+		} `json:"volumes"`
 		OwnerPID int `json:"owner_pid"`
 	}
 	out, _ := x.run("status", "--json")
-	if err := json.Unmarshal([]byte(out), &st); err != nil || len(st.Data) != 1 {
+	if err := json.Unmarshal([]byte(out), &st); err != nil || len(st.Volumes) != 1 {
 		t.Fatalf("status: %v\n%s", err, out)
 	}
-	counter := filepath.Join(st.Data[0].Path, "n")
+	counter := filepath.Join(st.Volumes[0].Path, "n")
 	time.Sleep(200 * time.Millisecond)
 	before, _ := os.ReadFile(counter)
 

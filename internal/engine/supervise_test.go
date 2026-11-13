@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -306,4 +307,59 @@ func TestAdoptedServiceRestartsThenDegrades(t *testing.T) {
 	if alive, _ := osproc.Alive(ctx, osproc.Identity{PID: r.Services["steady"].PID, StartTime: r.Services["steady"].StartTime}); !alive {
 		t.Errorf("steady stopped when flaky degraded")
 	}
+}
+
+// TestAdoptLegacyRecord is PRD 014 NFR-3: an env recorded by the previous binary (the registry's on-disk "data" and
+// "data_root" keys are unchanged) is read, adopted and torn down by this one.
+func TestAdoptLegacyRecord(t *testing.T) {
+	stateDir := t.TempDir()
+	e := newTestEngine(t, stateDir)
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "spwn.toml"), []byte("version = 1\nname = \"legacy\"\n[services.db]\nrun = \"sleep 1000\"\nvolumes = [\"pgdata\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	id := registry.NewID(time.Now())
+	dataRoot := filepath.Join(e.deps.DataRoot, "envs", id)
+	if err := os.MkdirAll(filepath.Join(dataRoot, "pgdata"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	record := fmt.Sprintf(`{
+  "id": %q, "slug": "lgcy", "project": "legacy", "worktree": %q, "state": "running",
+  "port_base": 46100, "port_count": 10, "ports": {},
+  "data_root": %q,
+  "data": {"pgdata": {"path": %q, "backend": "copy"}},
+  "bases": {"pgdata": "empty"},
+  "services": {},
+  "state_dir": %q,
+  "owner": {"pid": %d, "start_time": "2026-01-01T00:00:00Z"},
+  "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z"
+}`, id, root, dataRoot, filepath.Join(dataRoot, "pgdata"), filepath.Join(root, ".spwn"), deadOwner.PID)
+	if err := os.MkdirAll(filepath.Join(stateDir, "envs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "envs", id+".json"), []byte(record), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	env, err := e.deps.Store.Get(ctx, id)
+	if err != nil || env.Data["pgdata"].Path != filepath.Join(dataRoot, "pgdata") || env.Data["pgdata"].Backend != "copy" {
+		t.Fatalf("legacy record read as %+v (%v)", env, err)
+	}
+	if err := e.deps.Store.Index(ctx, root, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Adopt(ctx, id, caller(root), nil); err != nil {
+		t.Fatalf("adopt: %v", err)
+	}
+	st, err := e.Status(ctx, id, "", nil)
+	if err != nil || len(st.Volumes) != 1 || st.Volumes[0].Name != "pgdata" {
+		t.Fatalf("status = %+v (%v)", st, err)
+	}
+	if err := e.Down(ctx, DownOptions{Caller: caller(root), ID: id}); err != nil {
+		t.Fatalf("down: %v", err)
+	}
+	if exists(dataRoot) {
+		t.Errorf("data root left behind")
+	}
+	assertGone(t, e, *env)
 }
