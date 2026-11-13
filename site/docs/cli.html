@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Command line: spwn docs</title>
+<meta name="description" content="Every spwn verb and its flags, the variables hooks and services see, and user configuration.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/site.css">
+<script src="../assets/site.js"></script>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="../" aria-label="spwn home">
+      <svg viewBox="0 0 26 26" aria-hidden="true"><path d="M3 13h8" stroke="var(--parent)" stroke-width="2.6" stroke-linecap="round" fill="none"/><path d="M11 13c4 0 4-6 8-6h4" stroke="var(--parent)" stroke-width="2.6" stroke-linecap="round" fill="none"/><path d="M11 13c4 0 4 6 8 6h4" stroke="var(--child)" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg>
+      spwn
+    </a>
+    <nav>
+      <a href="./" aria-current="page">Docs</a>
+      <a class="hide-sm" href="spwn-toml.html">spwn.toml</a>
+      <a class="hide-sm" href="mcp.html">Agent tools</a>
+      <a href="https://github.com/spwn-gg/envs">GitHub</a>
+      <button class="theme-toggle" type="button" aria-label="Switch theme"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5a6.5 6.5 0 1 0 0 13V1.5z" fill="currentColor"/><circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.4" fill="none"/></svg></button>
+    </nav>
+  </div>
+</header>
+
+<div class="docs">
+  <aside class="sidebar">
+    <details open>
+      <summary></summary>
+      <div>
+        <h4>Start</h4>
+        <ul>
+          <li><a href="./">Getting started</a></li>
+          <li><a href="concepts.html">How it works</a></li>
+        </ul>
+        <h4>Reference</h4>
+        <ul>
+          <li><a href="spwn-toml.html">spwn.toml</a></li>
+          <li><a href="cli.html" aria-current="page">Command line</a></li>
+          <li><a href="mcp.html">Agent tools and AGENT.md</a></li>
+        </ul>
+        <h4>Use with</h4>
+        <ul>
+          <li><a href="integrations.html">Claude Code, Herdr, Cursor, Compose</a></li>
+        </ul>
+        <h4>Project</h4>
+        <ul>
+          <li><a href="status.html">Status and roadmap</a></li>
+        </ul>
+      </div>
+    </details>
+  </aside>
+
+  <article class="doc">
+    <h1>Command line</h1>
+    <p class="lede">Every verb reads the <code>spwn.toml</code> at the git root of the current worktree and acts on that worktree's env. Hosts call these; so can you.</p>
+
+    <h2 id="global">Global behaviour</h2>
+    <ul>
+      <li><code>--json</code> prints machine-readable output on stdout. Hosts and the Herdr plugin consume <code>status --json</code>, <code>list --json</code>, <code>up --json</code> and the job stream.</li>
+      <li>Env verbs accept <code>--env &lt;id|slug&gt;</code> to address a specific env, which is how a shared-worktree fork is reached.</li>
+      <li>Mutating verbs run as jobs in the per-user daemon. <code>--detach</code> returns as soon as the daemon has the job; <code>--foreground</code> runs the verb in the calling process instead (no daemon is started). <code>spwn job attach</code> follows a detached job.</li>
+      <li>Exit status is non-zero when the verb fails; the env is left in place with its logs for inspection.</li>
+    </ul>
+
+    <h2 id="env-verbs">Env verbs</h2>
+    <table>
+      <thead><tr><th>Verb</th><th>What it does</th><th>Flags</th></tr></thead>
+      <tbody>
+        <tr><td><code>spwn up</code></td><td>Create or resume the env for this worktree. Idempotent: completed steps are no-ops, so it also recovers a failed env. Builds a missing or stale golden snapshot first.</td><td><code>--profile name</code> (repeatable; replaces <code>SPWN_PROFILE</code>; with neither, the env's recorded selection), <code>--no-wait</code> (park instead of waiting for the env lock), <code>--timeout 10m</code>, <code>--foreground</code>, <code>--detach</code>, <code>--json</code></td></tr>
+        <tr><td><code>spwn down</code></td><td>Run <code>teardown</code> hooks, stop services, destroy children, free the port block, remove the env's volumes.</td><td><code>--force</code>, <code>--remove-worktree</code>, <code>--env id</code>, <code>--foreground</code>, <code>--detach</code>, <code>--json</code></td></tr>
+        <tr><td><code>spwn fork</code></td><td>Fork the running world into a child env: volumes copied copy-on-write, a new port block and URL, and by default a cloned worktree on a new branch. Prints the child's id, worktree path, ports and URLs.</td><td><code>--name label</code>, <code>--worktree clone|shared</code>, <code>--env id</code>, <code>--foreground</code>, <code>--detach</code>, <code>--json</code></td></tr>
+        <tr><td><code>spwn reset</code></td><td>Return the env's volumes to the snapshot they started from, or to a named one, then run <code>post_reset</code> hooks. Services keep running.</td><td><code>--to id</code>, <code>--env id</code>, <code>--foreground</code>, <code>--detach</code>, <code>--json</code></td></tr>
+        <tr><td><code>spwn snapshot [name]</code></td><td>Capture the env's volumes as a golden snapshot, after <code>pre_snapshot</code> hooks. Prints the snapshot id. <code>--list</code> shows the snapshots this repo has.</td><td><code>--list</code>, <code>--env id</code>, <code>--json</code></td></tr>
+        <tr><td><code>spwn status</code></td><td>The env's state, services and their health, ports, URLs, volumes, snapshot id and secret names (never values).</td><td><code>--env id</code>, <code>--json</code></td></tr>
+        <tr><td><code>spwn logs</code></td><td>Tail service logs from <code>.spwn/logs/</code>.</td><td></td></tr>
+        <tr><td><code>spwn list</code></td><td>List every env on this machine, across repos.</td><td><code>--json</code></td></tr>
+      </tbody>
+    </table>
+
+    <h2 id="lock-verbs">Env lock</h2>
+    <p>These exist when the repo sets <code>[limits] active ≥ 1</code>. See <a href="concepts.html#lock">the env lock</a>.</p>
+    <table>
+      <thead><tr><th>Verb</th><th>What it does</th><th>Flags</th></tr></thead>
+      <tbody>
+        <tr><td><code>spwn lock</code></td><td>Take this repo's env lock for the current env, waiting in the queue if another env holds it. Resumes a parked env. <code>spwn lock status</code> shows the holder and the queue.</td><td><code>--timeout 10m</code>, <code>--no-wait</code>, <code>--env id</code>, <code>--detach</code>, <code>--json</code></td></tr>
+        <tr><td><code>spwn unlock</code></td><td>Give the lock back. The env is parked (services stopped, volumes kept) when someone is waiting, or stays running otherwise unless <code>--keep-running=false</code>.</td><td><code>--keep-running=false</code>, <code>--force</code>, <code>--env id</code>, <code>--detach</code>, <code>--json</code></td></tr>
+      </tbody>
+    </table>
+
+    <h2 id="repo-verbs">Repo and machine verbs</h2>
+    <table>
+      <thead><tr><th>Verb</th><th>What it does</th><th>Flags</th></tr></thead>
+      <tbody>
+        <tr><td><code>spwn check</code></td><td>Validate <code>spwn.toml</code> (with its <code>include</code> bases and <code>spwn.local.toml</code> merged in) and report every error and warning with file and line, naming the layer that set the value. Unknown keys, unresolved template names and dangling references all fail here, never at runtime. A file in the earlier <code>[ports.*]</code>/<code>[data.*]</code> shape gets one error per old key naming its replacement.</td><td><code>--json</code></td></tr>
+        <tr><td><code>spwn init</code></td><td>Draft a <code>spwn.toml</code> from an existing Compose file. Planned (PRD 011); the verb is listed but not implemented yet.</td><td><code>--json</code></td></tr>
+        <tr><td><code>spwn doctor</code></td><td>Check and repair spwn's state on this machine: runtime, filesystem and fork strategy, <code>*.localhost</code> resolution, port range, and leaked processes, containers, ports or volume directories after a crash.</td><td><code>--fix</code>, <code>--yes</code>, <code>--json</code></td></tr>
+        <tr><td><code>spwn install</code></td><td>Wire spwn into an agent host. Idempotent; edits only its own entries in the project's config. <code>--dry-run</code> prints the diff.</td><td><code>--host claude-code</code>, <code>--dry-run</code>, <code>--json</code></td></tr>
+        <tr><td><code>spwn mcp</code></td><td>Serve the env-scoped MCP server on stdio. Hosts start it from <code>.mcp.json</code>. <code>--enable-destroy</code> exposes <code>env_destroy</code>.</td><td><code>--enable-destroy</code></td></tr>
+        <tr><td><code>spwn daemon</code></td><td>Run, stop or inspect the per-user daemon. It is started on demand by any verb that needs it, so you rarely call this.</td><td></td></tr>
+        <tr><td><code>spwn job list|attach|cancel</code></td><td>List recent jobs, follow a job's progress, or cancel one.</td><td></td></tr>
+        <tr><td><code>spwn worktree create|remove</code></td><td>The Claude Code hook entry points: create a worktree under the worktree root and bring its env up, printing the path; or bring an env down and remove its worktree.</td><td><code>--no-wait</code></td></tr>
+        <tr><td><code>spwn proxy</code></td><td>Manage the <code>*.localhost</code> reverse proxy. It listens on 8642 by default; binding port 80 is planned.</td><td></td></tr>
+      </tbody>
+    </table>
+
+    <h2 id="variables">Variables hooks and services see</h2>
+    <p>Host hooks and <code>run</code> services get everything below on top of the caller's environment. A container gets only the automatic variables, the ports its own service declares (container-side values), its service's <code>environment</code> and listed secrets, as in Compose.</p>
+    <table>
+      <thead><tr><th>Variable</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td><code>SPWN_ENV_ID</code>, <code>SPWN_ENV_SLUG</code></td><td>The env's id (a ULID) and its URL-safe slug.</td></tr>
+        <tr><td><code>SPWN_PARENT_ID</code></td><td>The parent env's id when this env is a fork; empty otherwise. Services use it to idle in a fork, for example a load generator.</td></tr>
+        <tr><td><code>SPWN_PHASE</code></td><td>The hook point a hook runs at.</td></tr>
+        <tr><td><code>SPWN_WORKTREE</code></td><td>Absolute worktree path.</td></tr>
+        <tr><td><code>SPWN_PORT_&lt;NAME&gt;</code></td><td>The host port for each named port, plus the port's own <code>env</code> name (<code>&lt;NAME&gt;_PORT</code> by default).</td></tr>
+        <tr><td><code>SPWN_CONTEXT</code></td><td>Path to a JSON file with the full resolved context (hooks only).</td></tr>
+        <tr><td>Everything in <code>[env_file]</code></td><td>Your own <code>environment</code> entries, rendered, and the secrets its <code>secrets</code> list names. Host hooks and <code>run</code> services only.</td></tr>
+      </tbody>
+    </table>
+
+    <h2 id="user-config">User configuration</h2>
+    <p>Machine-wide settings live in <code>~/.config/spwn/config.toml</code>, never in the repo:</p>
+<pre><code><span class="k">port_range</span> = <span class="s">"41000-49999"</span>   <span class="c"># the pool every env's block comes from</span>
+<span class="k">data_root</span> = <span class="s">"~/.local/state/spwn/data"</span>   <span class="c"># one filesystem for every env's volumes and snapshots</span>
+<span class="k">worktree_root</span> = <span class="s">"~/.local/state/spwn/worktrees"</span>   <span class="c"># where spwn worktree create puts worktrees</span></code></pre>
+    <p>Per-repo, per-machine overrides go in a gitignored <code>spwn.local.toml</code> next to <code>spwn.toml</code>; it merges last, like <code>compose.override.yml</code>, and <code>services.&lt;name&gt; = false</code> there disables a service.</p>
+    <nav class="pager" aria-label="Previous and next page"><a class="prev" href="spwn-toml.html"><span>Previous</span>spwn.toml reference</a><a class="next" href="mcp.html"><span>Next</span>Agent tools and AGENT.md</a></nav>
+  </article>
+</div>
+
+<footer class="site">
+  <div class="wrap">
+    <div>spwn is open source and under active development toward its first release.</div>
+    <div><a href="../">Home</a> &nbsp; <a href="https://github.com/spwn-gg/envs">GitHub</a></div>
+  </div>
+</footer>
+
+</body>
+</html>

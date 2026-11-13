@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Status and roadmap: spwn docs</title>
+<meta name="description" content="What runs today, what the spec promises that is not built yet, release targets and non-goals.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/site.css">
+<script src="../assets/site.js"></script>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="../" aria-label="spwn home">
+      <svg viewBox="0 0 26 26" aria-hidden="true"><path d="M3 13h8" stroke="var(--parent)" stroke-width="2.6" stroke-linecap="round" fill="none"/><path d="M11 13c4 0 4-6 8-6h4" stroke="var(--parent)" stroke-width="2.6" stroke-linecap="round" fill="none"/><path d="M11 13c4 0 4 6 8 6h4" stroke="var(--child)" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg>
+      spwn
+    </a>
+    <nav>
+      <a href="./" aria-current="page">Docs</a>
+      <a class="hide-sm" href="spwn-toml.html">spwn.toml</a>
+      <a class="hide-sm" href="mcp.html">Agent tools</a>
+      <a href="https://github.com/spwn-gg/envs">GitHub</a>
+      <button class="theme-toggle" type="button" aria-label="Switch theme"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5a6.5 6.5 0 1 0 0 13V1.5z" fill="currentColor"/><circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.4" fill="none"/></svg></button>
+    </nav>
+  </div>
+</header>
+
+<div class="docs">
+  <aside class="sidebar">
+    <details open>
+      <summary></summary>
+      <div>
+        <h4>Start</h4>
+        <ul>
+          <li><a href="./">Getting started</a></li>
+          <li><a href="concepts.html">How it works</a></li>
+        </ul>
+        <h4>Reference</h4>
+        <ul>
+          <li><a href="spwn-toml.html">spwn.toml</a></li>
+          <li><a href="cli.html">Command line</a></li>
+          <li><a href="mcp.html">Agent tools and AGENT.md</a></li>
+        </ul>
+        <h4>Use with</h4>
+        <ul>
+          <li><a href="integrations.html">Claude Code, Herdr, Cursor, Compose</a></li>
+        </ul>
+        <h4>Project</h4>
+        <ul>
+          <li><a href="status.html" aria-current="page">Status and roadmap</a></li>
+        </ul>
+      </div>
+    </details>
+  </aside>
+
+  <article class="doc">
+    <h1>Status and roadmap</h1>
+    <p class="lede">spwn is built in the open against a written spec. This page says what works today, what the spec promises that is not built yet, and what the project will not do.</p>
+
+    <h2 id="now">What runs today</h2>
+    <ul>
+      <li><code>spwn.toml</code> parsing with file-and-line diagnostics and <code>spwn check</code>.</li>
+      <li>The Compose-shaped <code>spwn.toml</code>: everything a service uses declared on the service, <code>include</code> of shared <code>.toml</code> bases, <code>spwn.local.toml</code> overrides, per-service <code>profiles</code> with <code>spwn up --profile</code>, and one <code>[secrets.&lt;NAME&gt;]</code> table per secret.</li>
+      <li>Port blocks, the <code>*.localhost</code> preview proxy, and host-process and container services with <code>depends_on</code> ordering, health checks, host hooks and in-container <code>post_start</code> and <code>pre_stop</code> entries.</li>
+      <li>Named volumes for directories, golden snapshots keyed by input hash, <code>spwn reset</code>, and the world fork with <code>clone</code> and <code>shared</code> worktree modes.</li>
+      <li>The per-user daemon, detached verbs and jobs; <code>spwn doctor</code>; the env lock with <code>spwn lock</code>, <code>spwn unlock</code>, <code>env_lock</code> and <code>env_unlock</code>.</li>
+      <li>The MCP server and <code>AGENT.md</code>; <code>spwn install</code> for Claude Code.</li>
+    </ul>
+
+    <h2 id="planned">In the spec, not built yet</h2>
+    <table>
+      <thead><tr><th>Feature</th><th>Where it stands</th></tr></thead>
+      <tbody>
+        <tr><td>Compose driver: Compose files in <code>include</code></td><td>P0, PRD 010 drafted. A <code>.yml</code> in <code>include</code> fails <code>spwn check</code> with a message today.</td></tr>
+        <tr><td><code>spwn init</code> from a Compose file</td><td>P0, PRD 011 drafted.</td></tr>
+        <tr><td>The <code>.spwn/env</code> file</td><td>P0 (R10). <code>[env_file] environment</code> already reaches host processes and hooks as variables; the file itself is not written yet.</td></tr>
+        <tr><td>Herdr plugin</td><td>P0, separate repository.</td></tr>
+        <tr><td>Public fork benchmark</td><td>P0; the reference world is in the repo under <code>testdata/bench-world</code>.</td></tr>
+        <tr><td>Worktree fork mode <code>branch</code>; <code>pre_fork</code> and <code>post_fork</code> are in</td><td>P1 (R19).</td></tr>
+        <tr><td><code>file</code> and <code>ref</code> secrets (<code>op://</code>, <code>doppler://</code>, <code>infisical://</code>, <code>vault://</code>, <code>cmd:</code>)</td><td>P1 (R20). The tables parse; <code>environment</code> and <code>generate</code> secrets run, the others are refused by <code>up</code>.</td></tr>
+        <tr><td><code>idle</code> and <code>ttl</code> reaper</td><td>P1 (R21). <code>max_envs</code> and <code>max_forks</code> limits are in.</td></tr>
+        <tr><td>Cursor integration</td><td>P1 (R22). Profiles and <code>spwn.local.toml</code> layering, the rest of R22, landed with PRD 014.</td></tr>
+        <tr><td><code>sqlite</code> volumes; Redis and SQLite helpers; optional database drivers</td><td>P1 (R18).</td></tr>
+        <tr><td>Coder module, devcontainer feature, air-gapped install guide</td><td>P1 (R17).</td></tr>
+        <tr><td><code>spwn proxy install</code> for port 80</td><td>P1.</td></tr>
+        <tr><td>Team server: remote placement, warm pools, shared snapshot registry, audit log</td><td>P2, attaches through the reserved <code>[remote]</code> table.</td></tr>
+      </tbody>
+    </table>
+
+    <h2 id="targets">Targets the release is measured against</h2>
+    <p>Goals to benchmark, not measured results. The reference world is a Go API and worker with a 2 GB Postgres, Redis and an uploads directory.</p>
+    <table>
+      <thead><tr><th>Area</th><th>Target</th></tr></thead>
+      <tbody>
+        <tr><td>World fork</td><td>4 forks of the world, mid-run, in under 2 s total on ZFS or btrfs. On APFS, measure and publish the pause.</td></tr>
+        <tr><td><code>spwn up</code></td><td>Under 10 s to ready from a built golden snapshot with dependencies cached, excluding app compile time.</td></tr>
+        <tr><td>Footprint</td><td>spwn's own overhead under 50 MB of memory; no VM or Docker-in-Docker; no per-env process beyond the declared services.</td></tr>
+        <tr><td>Reliability</td><td><code>up</code> is idempotent. After a crash or <code>kill -9</code>, <code>spwn doctor</code> reconciles with no leaked ports, containers or volume directories.</td></tr>
+        <tr><td>Security</td><td>Runtime secrets never written to disk or returned over MCP by default. MCP acts only on its own env and its children. The proxy binds 127.0.0.1 only.</td></tr>
+      </tbody>
+    </table>
+
+    <h2 id="non-goals">What spwn will not do</h2>
+    <ul>
+      <li>Run or supervise agents, manage sessions, or provide an agent UI.</li>
+      <li>Host cloud sandboxes.</li>
+      <li>Build its own database-branching engine; directories are forked whatever the service is.</li>
+      <li>Replace Compose, Tilt, Coder or Okteto; it runs beside or inside them.</li>
+      <li>Serve production or CI; it is for development and agent work.</li>
+      <li>Support Windows outside WSL.</li>
+    </ul>
+
+    <h2 id="contribute">Following along</h2>
+    <p>The product requirements, the <code>spwn.toml</code> contract and the technical design are checked into the repository and are the source of truth for these pages. Issues and pull requests are welcome at <a href="https://github.com/spwn-gg/envs">github.com/spwn-gg/envs</a>.</p>
+    <nav class="pager" aria-label="Previous and next page"><a class="prev" href="integrations.html"><span>Previous</span>Claude Code, Herdr, Cursor, Compose</a></nav>
+  </article>
+</div>
+
+<footer class="site">
+  <div class="wrap">
+    <div>spwn is open source and under active development toward its first release.</div>
+    <div><a href="../">Home</a> &nbsp; <a href="https://github.com/spwn-gg/envs">GitHub</a></div>
+  </div>
+</footer>
+
+</body>
+</html>

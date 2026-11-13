@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>spwn: per-worktree environments that fork and reset</title>
+<meta name="description" content="spwn gives every coding agent its own running copy of your stack: services, databases, files, ports and URL. Defined in one committed spwn.toml, forked in seconds mid-task, reset when it breaks.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/site.css">
+<script src="assets/site.js"></script>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="./" aria-label="spwn home">
+      <svg viewBox="0 0 26 26" aria-hidden="true"><path d="M3 13h8" stroke="var(--parent)" stroke-width="2.6" stroke-linecap="round" fill="none"/><path d="M11 13c4 0 4-6 8-6h4" stroke="var(--parent)" stroke-width="2.6" stroke-linecap="round" fill="none"/><path d="M11 13c4 0 4 6 8 6h4" stroke="var(--child)" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg>
+      spwn
+    </a>
+    <nav>
+      <a href="docs/">Docs</a>
+      <a class="hide-sm" href="docs/spwn-toml.html">spwn.toml</a>
+      <a class="hide-sm" href="docs/mcp.html">Agent tools</a>
+      <a href="https://github.com/spwn-gg/envs">GitHub</a>
+      <button class="theme-toggle" type="button" aria-label="Switch theme"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5a6.5 6.5 0 1 0 0 13V1.5z" fill="currentColor"/><circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.4" fill="none"/></svg></button>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+    <section class="hero">
+      <div>
+        <h1>Per-worktree environments that fork and reset.</h1>
+        <p class="lede">spwn gives every coding agent its own running copy of your stack: services, databases, files, ports and URL. The world is defined in one committed <code>spwn.toml</code>, forked in seconds mid-task, and reset when the agent breaks it. The file is shaped like Docker Compose, so there is nothing new to learn.</p>
+        <div class="actions">
+          <a class="btn btn-primary" href="docs/">Get started</a>
+          <a class="btn btn-ghost" href="docs/spwn-toml.html">Read the spwn.toml reference</a>
+        </div>
+        <p class="install">Install <code>go install github.com/spwn-gg/envs/cmd/spwn@latest</code></p>
+      </div>
+
+      <div class="term" aria-label="Example: forking an environment">
+        <div class="term-bar"><span></span><span></span><span></span></div>
+<pre><span class="p">$</span> spwn status
+<span class="parent">abcd</span>  orders  running
+  api       :41000   http://api.abcd.localhost:8642
+  postgres  :41001   redis  :41002
+
+<span class="p">$</span> spwn fork --name try-migration
+<span class="ok">forked</span> <span class="child">k7mq</span> from <span class="parent">abcd</span>
+  worktree  ../orders-k7mq   spwn/k7mq
+  pgdata    copy-on-write    pause 140 ms
+  api       :41010   http://api.k7mq.localhost:8642
+  postgres  :41011   redis  :41012
+
+<span class="p">$</span> cd ../orders-k7mq &amp;&amp; go run ./cmd/migrate up
+<span class="w">0042 drop column orders.legacy_ref</span>
+
+<span class="p">$</span> spwn reset
+<span class="ok">reset</span> <span class="child">k7mq</span> to seeded@3f9a1c <span class="cursor"></span></pre>
+      </div>
+    </section>
+  </div>
+
+  <section class="band">
+    <div class="wrap">
+      <h2>Already on Compose? Keep your file.</h2>
+      <p class="intro"><code>include</code> reads your Compose file exactly as <code>docker compose</code> does and never edits it. Every env gets its own project name, the published ports move into the env's port block, and the named volumes fork. <code>spwn.toml</code> only adds what Compose can't say: where a fresh database comes from and how it forks.</p>
+      <div class="compare">
+        <figure>
+          <figcaption>compose.yml, unchanged</figcaption>
+<pre><code><span class="k">services</span>:
+  <span class="k">db</span>:
+    <span class="k">image</span>: <span class="s">postgres:17</span>
+    <span class="k">ports</span>: [<span class="s">"5432:5432"</span>]
+    <span class="k">environment</span>:
+      <span class="k">POSTGRES_PASSWORD</span>: <span class="s">dev</span>
+    <span class="k">volumes</span>:
+      - <span class="s">pgdata:/var/lib/postgresql/data</span>
+  <span class="k">redis</span>:
+    <span class="k">image</span>: <span class="s">redis:7</span>
+
+<span class="k">volumes</span>:
+  <span class="k">pgdata</span>:</code></pre>
+        </figure>
+        <figure>
+          <figcaption>spwn.toml</figcaption>
+<pre><code><span class="k">version</span> = <span class="n">1</span>
+<span class="k">include</span> = [<span class="s">"compose.yml"</span>]     <span class="c"># db and redis live here</span>
+
+<span class="t">[volumes.pgdata]</span>              <span class="c"># the Compose volume, forkable</span>
+<span class="k">source</span> = <span class="s">"snapshot:seeded"</span>    <span class="c"># new envs clone the seed</span>
+
+<span class="t">[snapshots.seeded]</span>
+<span class="k">volumes</span> = [<span class="s">"pgdata"</span>]
+<span class="k">steps</span> = [<span class="s">"npm run migrate"</span>, <span class="s">"npm run seed"</span>]
+<span class="k">inputs</span> = [<span class="s">"db/**"</span>]</code></pre>
+        </figure>
+      </div>
+      <p class="intro compare-note">Per env, <code>db</code> listens on a port from the env's block instead of 5432, <code>pgdata</code> is a copy-on-write clone of the golden snapshot, and <code>http://db.&lt;slug&gt;.localhost</code> points at this env alone. Services you write in TOML use the same names Compose does: <code>services</code>, <code>image</code>, <code>ports</code>, <code>volumes</code>, <code>environment</code>, <code>healthcheck</code>, <code>depends_on</code>, <code>profiles</code>. The Compose-shaped file is here today; the Compose driver that reads <code>include</code>d files is on the P0 roadmap.</p>
+    </div>
+  </section>
+
+  <section class="band">
+    <div class="wrap">
+      <h2>Worktrees isolate code. spwn isolates everything else.</h2>
+      <p class="intro">Five agents on five branches still share one machine's ports, one local database and one Docker daemon. They collide, and each agent blames its own code. spwn gives each worktree a port block, its own services, its own data and a browser URL, and lets any of them be forked as one unit while it runs.</p>
+
+      <div class="world">
+        <svg viewBox="0 0 1100 420" role="img" aria-labelledby="world-title world-desc">
+          <title id="world-title">A running environment and a fork of it</title>
+          <desc id="world-desc">The parent environment abcd has a worktree, an api on port 41000, Postgres on 41001 with a pgdata directory, Redis on 41002, and the URL api.abcd.localhost. A fork, k7mq, gets a cloned worktree on branch spwn/k7mq, new ports 41010 to 41012, a copy-on-write clone of pgdata and redisdata, and the URL api.k7mq.localhost.</desc>
+
+          <!-- parent -->
+          <rect class="box parent" x="20" y="30" width="440" height="360" rx="8" stroke-width="1.5"/>
+          <text class="title parent-ink" x="40" y="62">env abcd</text>
+          <text class="dim" x="140" y="62">running, holds the env lock</text>
+          <text class="dim" x="40" y="90">http://api.abcd.localhost:8642</text>
+
+          <rect class="svc" x="40" y="112" width="400" height="40" rx="5"/>
+          <text x="54" y="137">worktree</text><text class="dim" x="150" y="137">~/code/orders</text><text class="dim" x="330" y="137">main</text>
+
+          <rect class="svc" x="40" y="162" width="400" height="40" rx="5"/>
+          <text x="54" y="187">api</text><text class="dim" x="150" y="187">go run ./cmd/api</text><text x="330" y="187">:41000</text>
+
+          <rect class="svc" x="40" y="212" width="400" height="40" rx="5"/>
+          <text x="54" y="237">postgres</text><text class="dim" x="150" y="237">postgres:17</text><text x="330" y="237">:41001</text>
+
+          <rect class="svc" x="40" y="262" width="400" height="40" rx="5"/>
+          <text x="54" y="287">redis</text><text class="dim" x="150" y="287">redis:7</text><text x="330" y="287">:41002</text>
+
+          <rect class="svc" x="40" y="312" width="400" height="58" rx="5"/>
+          <text x="54" y="337">volumes</text><text class="dim" x="150" y="337">pgdata, redisdata, uploads</text>
+          <text class="dim" x="150" y="357">forked from seeded@3f9a1c</text>
+
+          <!-- fork arrow -->
+          <path class="arrow" d="M470 210 H 620" />
+          <path class="arrow-head" d="M620 204 L 632 210 L 620 216 Z" />
+          <text class="dim" x="476" y="198">spwn fork</text>
+          <text class="dim" x="476" y="236">copy-on-write,</text>
+          <text class="dim" x="476" y="254">while it runs</text>
+
+          <!-- child -->
+          <rect class="box child" x="640" y="30" width="440" height="360" rx="8" stroke-width="1.5"/>
+          <text class="title child-ink" x="660" y="62">env k7mq</text>
+          <text class="dim" x="760" y="62">forked from abcd</text>
+          <text class="dim" x="660" y="90">http://api.k7mq.localhost:8642</text>
+
+          <rect class="svc" x="660" y="112" width="400" height="40" rx="5"/>
+          <text x="674" y="137">worktree</text><text class="dim" x="770" y="137">~/code/orders-k7mq</text><text class="dim" x="950" y="137">spwn/k7mq</text>
+
+          <rect class="svc" x="660" y="162" width="400" height="40" rx="5"/>
+          <text x="674" y="187">api</text><text class="dim" x="770" y="187">go run ./cmd/api</text><text x="950" y="187">:41010</text>
+
+          <rect class="svc" x="660" y="212" width="400" height="40" rx="5"/>
+          <text x="674" y="237">postgres</text><text class="dim" x="770" y="237">postgres:17</text><text x="950" y="237">:41011</text>
+
+          <rect class="svc" x="660" y="262" width="400" height="40" rx="5"/>
+          <text x="674" y="287">redis</text><text class="dim" x="770" y="287">redis:7</text><text x="950" y="287">:41012</text>
+
+          <rect class="svc" x="660" y="312" width="400" height="58" rx="5"/>
+          <text x="674" y="337">volumes</text><text class="dim" x="770" y="337">the same rows abcd had</text>
+          <text class="dim" x="770" y="357">a clone; writes never reach abcd</text>
+
+          <path class="cow" d="M440 341 C 520 341, 580 341, 660 341" />
+        </svg>
+      </div>
+    </div>
+  </section>
+
+  <section class="band">
+    <div class="wrap">
+      <h2>One file, four verbs</h2>
+      <p class="intro">The committed <code>spwn.toml</code> is the contract. The CLI that your host calls, the MCP server your agent calls, and the hooks you install all read the same file and behave the same way.</p>
+      <ol class="steps">
+        <li>
+          <div>
+            <h3>Describe the world once</h3>
+            <p>Declare each service the way you would in Compose: a host process or a container image, with its ports, the volumes it owns, its health check and the commands to run inside it. Host hooks install dependencies and run migrations. <code>spwn check</code> reports mistakes with file and line. Or <code>include</code> your Compose file as it is, or let <code>spwn init</code> draft the TOML from it (both on the P0 roadmap).</p>
+          </div>
+        </li>
+        <li>
+          <div>
+            <h3><code>spwn up</code> in every worktree</h3>
+            <p>Your host calls it when a worktree is created. The first run seeds a golden snapshot keyed by the hash of your migrations and seeds. Every later env, on any branch, clones that snapshot instead of seeding again. <code>up</code> is idempotent and resumes after a crash.</p>
+          </div>
+        </li>
+        <li>
+          <div>
+            <h3><code>spwn fork</code> mid-task</h3>
+            <p>Every stateful service, the working tree, and the ports and URL bound to them, copied as one operation while the parent keeps running. On ZFS or btrfs the fork is an atomic snapshot. On APFS the services pause together for the length of the clone, and the fork reports how long that took.</p>
+          </div>
+        </li>
+        <li>
+          <div>
+            <h3><code>spwn reset</code> when it breaks, <code>spwn down</code> when it ends</h3>
+            <p>Reset returns the env's volumes to the snapshot they started from and leaves everything else running. Down stops the services, frees the port block and removes the volumes. After a week of heavy agent use, <code>spwn doctor</code> finds nothing to clean up.</p>
+          </div>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="band">
+    <div class="wrap">
+      <h2>A typical service repo, in one file</h2>
+      <p class="intro">A Go API and worker with Postgres and Redis. New envs fork a seeded Postgres, Redis starts cold, and the agent gets a context file and fork tools.</p>
+      <div class="split">
+        <div class="notes">
+          <div>
+            <h3>Ports</h3>
+            <p>Every env gets one contiguous block of host ports. Named ports get a fixed offset in it and are exported as environment variables, so nothing listens on 3000 or 5432 by accident. HTTP ports also get a browser URL under <code>*.localhost</code>, with no DNS or hosts-file changes.</p>
+          </div>
+          <div>
+            <h3>Services</h3>
+            <p>The driver is inferred from the keys: <code>run</code> is a host process, <code>image</code> a container, and a service from an included Compose file is a Compose service. <code>depends_on</code> sets the start order: a migration that depends on Postgres makes Postgres start first and holds the API until the migration is done. Health checks are HTTP, TCP, command or log.</p>
+          </div>
+          <div>
+            <h3>Volumes and snapshots</h3>
+            <p>A named volume is a directory one service mounts, as in Compose. Its <code>[volumes.*]</code> entry says where a fresh env's data comes from and how a fork copies it. A golden snapshot is built once in a throwaway env and rebuilt only when its inputs change.</p>
+          </div>
+          <div>
+            <h3>Agent</h3>
+            <p>At <code>ready</code>, spwn writes <code>.spwn/AGENT.md</code> with the env's URLs, ports and database URL, and the rule for when to fork or reset. Most agents won't call a tool they don't know about, but they do read a file that tells them where the API is.</p>
+          </div>
+        </div>
+<pre><code><span class="k">version</span> = <span class="n">1</span>
+<span class="k">name</span> = <span class="s">"orders"</span>
+
+<span class="t">[[hooks.create]]</span>
+<span class="k">run</span> = <span class="s">"go mod download"</span>
+<span class="k">inputs</span> = [<span class="s">"go.sum"</span>]              <span class="c"># skipped while go.sum is unchanged</span>
+
+<span class="t">[[hooks.provision]]</span>
+<span class="k">run</span> = <span class="s">"go run ./cmd/migrate up"</span>
+<span class="k">depends_on</span> = [<span class="s">"postgres"</span>]        <span class="c"># postgres first; api waits for this</span>
+<span class="k">inputs</span> = [<span class="s">"db/migrations/**"</span>]
+
+<span class="t">[services.postgres]</span>
+<span class="k">image</span> = <span class="s">"postgres:17"</span>
+<span class="k">ports</span> = [<span class="s">"pg:5432/tcp"</span>]
+<span class="k">environment</span> = { POSTGRES_HOST_AUTH_METHOD = <span class="s">"trust"</span> }
+<span class="k">volumes</span> = [<span class="s">"pgdata:/var/lib/postgresql/data"</span>]
+<span class="k">healthcheck</span> = { cmd = <span class="s">"pg_isready -p {{ ports.pg }}"</span> }
+
+<span class="t">[services.api]</span>
+<span class="k">run</span> = <span class="s">"go run ./cmd/api"</span>
+<span class="k">ports</span> = [{ name = <span class="s">"api"</span>, env = <span class="s">"PORT"</span> }]
+<span class="k">healthcheck</span> = { http = <span class="s">"/healthz"</span> }
+
+<span class="t">[volumes.pgdata]</span>
+<span class="k">source</span> = <span class="s">"snapshot:seeded"</span>       <span class="c"># new envs fork the golden snapshot</span>
+<span class="k">url</span> = <span class="s">"postgres://postgres@127.0.0.1:{{ ports.pg }}/orders"</span>
+
+<span class="t">[snapshots.seeded]</span>
+<span class="k">volumes</span> = [<span class="s">"pgdata"</span>]
+<span class="k">steps</span> = [<span class="s">"go run ./cmd/seed"</span>]
+<span class="k">inputs</span> = [<span class="s">"db/migrations/**"</span>, <span class="s">"db/seeds/**"</span>]
+
+<span class="t">[env_file]</span>
+<span class="k">environment</span> = { DATABASE_URL = <span class="s">"{{ volumes.pgdata.url }}"</span> }
+
+<span class="t">[agent]</span>
+<span class="k">include_in</span> = [<span class="s">"CLAUDE.md"</span>]
+<span class="k">notes</span> = <span class="s">"make test-int reads .spwn/env"</span>
+
+<span class="t">[integrations]</span>
+<span class="k">claude_code</span> = <span class="n">true</span></code></pre>
+      </div>
+    </div>
+  </section>
+
+  <section class="band">
+    <div class="wrap">
+      <h2>Heavy stack? Keep every worktree, run one at a time.</h2>
+      <p class="intro">Two worktrees cost two stacks of memory. A search cluster, a few databases and a queue don't fit on a laptop five times over. The env lock lets a repo cap how many of its envs run at once, while every worktree keeps its env: data, ports, worktree and URL stay; only the services stop.</p>
+      <div class="split">
+        <div class="notes">
+          <ul class="slots" aria-label="Three worktrees sharing one running slot">
+            <li class="running"><span class="slug">feature-auth</span><span class="state">running, holds the lock</span><span class="detail">api :41000, postgres :41001, search :41003</span></li>
+            <li class="parked"><span class="slug">fix-billing</span><span class="state">parked</span><span class="detail">services stopped; volumes, ports and URL kept</span></li>
+            <li class="waiting"><span class="slug">refactor-queue</span><span class="state">waiting for the slot</span><span class="detail">resumes exactly where it left off</span></li>
+          </ul>
+          <div>
+            <h3>Agents take turns on their own</h3>
+            <p>With the cap on, <code>AGENT.md</code> opens with the rule: call <code>env_lock</code> before running tests or hitting the URLs, and <code>env_unlock</code> when the task is done. The slot passes to whoever is waiting, and a parked env comes back as it was left.</p>
+          </div>
+          <div>
+            <h3>Nothing gets stuck</h3>
+            <p>A holder that goes quiet for <code>lock_idle</code> (30 minutes by default) loses the slot and is parked. Forks made by the holder share its slot. Claude Code sessions start with <code>spwn up --no-wait</code>, so a new session never blocks on another one's env, and <code>spwn unlock</code> runs when a session ends.</p>
+          </div>
+        </div>
+<pre><code><span class="c"># spwn.toml</span>
+<span class="t">[limits]</span>
+<span class="k">active</span> = <span class="n">1</span>          <span class="c"># one env of this repo at a time</span>
+<span class="k">lock_idle</span> = <span class="s">"30m"</span>   <span class="c"># a silent holder loses the slot</span>
+
+<span class="c"># what the agent does, over MCP</span>
+<span class="p">></span> env_lock
+  { "state": "waiting", "holder": "feature-auth",
+    "position": 1 }
+  … the holder calls env_unlock …
+  { "state": "active",
+    "ports": { "api": 41010, "postgres": 41011 },
+    "urls": { "api": "http://api.k7mq.localhost:8642" } }
+
+<span class="p">></span> env_exec  { "service": "api", "cmd": "make test-int" }
+<span class="p">></span> env_unlock
+  { "state": "parked", "next": "refactor-queue" }
+
+<span class="c"># the same from a shell</span>
+<span class="p">$</span> spwn lock status
+<span class="p">$</span> spwn lock          <span class="c"># waits, then resumes the env</span>
+<span class="p">$</span> spwn unlock        <span class="c"># parks it if someone waits</span></code></pre>
+      </div>
+    </div>
+  </section>
+
+  <section class="band">
+    <div class="wrap">
+      <h2>Plugs into what you already run</h2>
+      <p class="intro">spwn never launches or supervises an agent. Whatever creates the worktree calls <code>spwn up</code>; whatever removes it calls <code>spwn down</code>. Existing Compose files and scripts are read as they are, never edited.</p>
+      <div class="hosts">
+        <div>
+          <h3>Claude Code</h3>
+          <p><code>spwn install</code> adds the worktree hooks to the project's settings and registers the MCP server in <code>.mcp.json</code>. New worktrees come up with their own env.</p>
+        </div>
+        <div>
+          <h3>Herdr and Cursor</h3>
+          <p>An env per pane with its health in the sidebar, or setup and teardown commands in Cursor's worktree config. Declared once in <code>[integrations]</code> so every teammate gets the same wiring.</p>
+        </div>
+        <div>
+          <h3>Docker Compose</h3>
+          <p>Compose files are loaded exactly as <code>docker compose</code> loads them. spwn writes an override that remaps ports into the env's block and swaps volumes for forked directories.</p>
+        </div>
+        <div>
+          <h3>Any filesystem you have</h3>
+          <p>Atomic snapshots on ZFS and btrfs. Per-file clones on APFS and XFS with a short pause. Plain copy as a fallback, with a warning. One static binary for macOS and Linux.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="band">
+    <div class="wrap">
+      <h2>What spwn is not</h2>
+      <ul class="plain">
+        <li><strong>Not an agent runner.</strong> It never starts Claude, Codex or anything else. Session management, terminal panes and the agent UI belong to your host.</li>
+        <li><strong>Not a VM or Docker-in-Docker.</strong> Agents run on the host, services run as processes or containers, and spwn adds no per-env process beyond the services you declared.</li>
+        <li><strong>Not a cloud sandbox.</strong> Everything runs on 127.0.0.1 on your machine, inside a Coder workspace or a devcontainer, or on an air-gapped host. spwn makes no network call you didn't configure.</li>
+        <li><strong>Not a secrets leak.</strong> App runtime secrets are held in memory and injected only where you opt in. The MCP server reports secret names and whether they resolved, never values.</li>
+      </ul>
+    </div>
+  </section>
+</main>
+
+<footer class="site">
+  <div class="wrap">
+    <div>spwn is open source and under active development toward its first release.</div>
+    <div><a href="docs/">Docs</a> &nbsp; <a href="docs/spwn-toml.html">spwn.toml reference</a> &nbsp; <a href="https://github.com/spwn-gg/envs">GitHub</a></div>
+  </div>
+</footer>
+
+</body>
+</html>
