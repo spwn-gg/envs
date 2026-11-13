@@ -10,16 +10,28 @@ import (
 	"time"
 )
 
-// decoder collects diagnostics for one file.
+// decoder collects diagnostics for one merged document. file is the main spwn.toml; pos knows every layer.
 type decoder struct {
 	file  string
 	pos   *positions
 	diags []Diagnostic
+	// raw is the decoded document, for diagnostics that look across tables.
+	raw map[string]any
+	// profiles are the selected profiles (LoadOptions.Profiles).
+	profiles []string
+	// explicit records list keys the file set itself (snapshots.<n>.volumes, snapshots.<n>.services,
+	// agent.exec_services), as opposed to defaults the decoder computed, so applyProfiles can recompute defaults.
+	explicit map[string]bool
 }
 
 func (d *decoder) position(off int) Position {
-	line, col := d.pos.lineCol(off)
-	return Position{File: d.file, Line: line, Column: col}
+	return d.pos.position(off)
+}
+
+// setInMain reports whether path was set by the main file rather than an included base or spwn.local.toml.
+func (d *decoder) setInMain(path string) bool {
+	f := d.pos.fileOf(path)
+	return f == "" || f == d.file
 }
 
 // at returns the position of path's key, or of its nearest ancestor.

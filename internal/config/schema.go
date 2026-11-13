@@ -18,40 +18,47 @@ var (
 
 // topLevelKeys are the keys a spwn.toml may contain, in the spec's order.
 var topLevelKeys = []string{
-	"version", "name", "extends", "shell", "ports", "proxy", "hooks", "services", "compose", "data", "snapshots",
-	"fork", "secrets", "env_file", "agent", "limits", "profiles", "integrations", "remote",
+	"version", "name", "include", "shell", "services", "volumes", "secrets", "hooks", "env_file", "snapshots",
+	"proxy", "fork", "agent", "limits", "integrations", "remote",
 }
 
-// mcpTools are the tools [agent].tools may list.
 // mcpTools lists every MCP tool; env_destroy, off by default, stays last. env_lock and env_unlock are on by default
 // and the server hides them while [limits].active is 0 (PRD 013).
 var mcpTools = []string{"env_status", "env_logs", "env_exec", "env_reset", "env_snapshot", "env_fork", "env_lock",
 	"env_unlock", "env_destroy"}
 
-// Driver-specific service keys.
+// Driver-specific service keys. ports and volumes belong to process and container services; post_start and
+// pre_stop to container (and, with PRD 010, compose) services.
 var driverKeys = map[Driver][]string{
-	DriverProcess:   {"run", "cwd", "stop_signal", "stop_timeout"},
-	DriverContainer: {"image", "command", "ports", "volumes", "cpus", "memory"},
-	DriverCompose:   {"compose", "ports"},
+	DriverProcess:   {"run", "working_dir", "stop_signal", "stop_grace_period", "ports", "volumes"},
+	DriverContainer: {"image", "command", "cpus", "memory", "ports", "volumes", "post_start", "pre_stop"},
 	DriverExternal:  {"url"},
 }
 
-// driverKey is the key that selects each driver.
-var driverKey = map[Driver]string{DriverProcess: "run", DriverContainer: "image", DriverCompose: "compose", DriverExternal: "url"}
+// driverKey is the key that selects each driver. Compose services have no key of their own: they come from an
+// included Compose file (PRD 010).
+var driverKey = map[Driver]string{DriverProcess: "run", DriverContainer: "image", DriverExternal: "url"}
+
+// inferredDrivers lists the drivers a key in spwn.toml selects, in the order messages name them.
+var inferredDrivers = []Driver{DriverProcess, DriverContainer, DriverExternal}
 
 var signals = map[string]bool{"SIGHUP": true, "SIGINT": true, "SIGQUIT": true, "SIGKILL": true, "SIGUSR1": true, "SIGUSR2": true, "SIGTERM": true}
+
+// refSchemes are the provider schemes a secret's ref may use (spec: the scheme picks the provider).
+var refSchemes = []string{"op://", "doppler://", "infisical://", "vault://", "cmd:"}
 
 // decodeSpec turns the decoded document into a Spec with defaults applied. It returns nil when the document cannot be
 // read as spec version 1 at all.
 func (d *decoder) decodeSpec(raw map[string]any, root string) *Spec {
+	d.raw = raw
 	top := d.table("", raw)
 	s := &Spec{
 		Root:      root,
 		Hooks:     map[HookPoint][]Hook{},
 		Services:  map[string]*Service{},
-		Data:      map[string]*Data{},
+		Volumes:   map[string]*Volume{},
 		Snapshots: map[string]*Snapshot{},
-		Profiles:  map[string]Profile{},
+		Secrets:   map[string]*Secret{},
 	}
 
 	if !top.has("version") {
@@ -70,34 +77,32 @@ func (d *decoder) decodeSpec(raw map[string]any, root string) *Spec {
 	} else if !nameRE.MatchString(s.Name) {
 		d.errorf("name", "%q must be lowercase letters, digits and dashes, since it is used in URLs and Compose project names", s.Name)
 	}
-	if top.has("extends") {
-		d.errorf("extends", "is not supported in this version of spwn; inline the shared settings")
-	}
+	top.declare("include") // consumed by the loader (merge.go); Load records the main file's list on the Spec
 	s.Shell = strings.Fields(top.str("shell", "sh -c"))
 	if len(s.Shell) == 0 {
 		d.errorf("shell", "must not be empty")
 		s.Shell = []string{"sh", "-c"}
 	}
 
-	d.decodePorts(top.sub("ports"), s)
+	d.legacyTopLevel(top, raw)
 	d.decodeProxy(top.sub("proxy"), s)
-	hookSecrets := d.decodeHooks(top.sub("hooks"), s)
-	disabled := d.decodeServices(top.sub("services"), s)
-	d.decodeCompose(top.sub("compose"), s)
-	dataOrder := d.decodeData(top.sub("data"), s)
-	d.decodeSnapshots(top.sub("snapshots"), s, dataOrder)
+	volumeOrder := d.decodeVolumes(top.sub("volumes"), s)
+	d.decodeHooks(top.sub("hooks"), s)
+	disabled, portDecls := d.decodeServices(top.sub("services"), s, &volumeOrder)
+	d.resolvePorts(portDecls, s)
+	d.decodeSnapshots(top.sub("snapshots"), s, volumeOrder)
 	d.decodeFork(top.sub("fork"), s)
 	d.decodeSecrets(top.sub("secrets"), s)
 	d.decodeEnvFile(top.sub("env_file"), s)
 	d.decodeAgent(top.sub("agent"), s)
 	d.decodeLimits(top.sub("limits"), s)
-	d.decodeProfiles(top.sub("profiles"), s)
 	d.decodeIntegrations(top.sub("integrations"), s)
 	d.decodeRemote(top.sub("remote"), s)
 	top.finish()
 
 	d.validate(s, disabled)
-	d.checkTemplates(s, raw, hookSecrets)
+	d.checkTemplates(s, raw)
+	d.applyProfiles(s)
 	return s
 }
 
@@ -123,99 +128,6 @@ func defaultPortEnv(name string) string {
 	return strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_PORT"
 }
 
-func (d *decoder) decodePorts(pt *tbl, s *Spec) {
-	type portDecl struct {
-		Port
-		explicit bool
-	}
-	var decls []portDecl
-	for _, name := range pt.entries() {
-		path := pt.key(name)
-		t := d.table(path, pt.m[name])
-		if !identRE.MatchString(name) {
-			d.errorf(path, "port name %q must start with a letter or _ and use letters, digits, _ or -", name)
-		}
-		p := portDecl{Port: Port{Name: name}}
-		p.Env = t.str("env", defaultPortEnv(name))
-		if t.has("offset") {
-			p.Offset = t.integer("offset", -1, 0, 65535)
-			p.explicit = p.Offset >= 0
-		}
-		p.Protocol = Protocol(t.enum("protocol", "http", "http", "tcp"))
-		if p.Protocol == ProtocolHTTP {
-			p.Route = name
-		}
-		if v, ok := t.declare("proxy"); ok {
-			switch x := v.(type) {
-			case bool:
-				if x {
-					d.errorf(t.key("proxy"), "must be a route name or false")
-				} else {
-					p.Route = ""
-				}
-			case string:
-				if p.Protocol == ProtocolTCP {
-					d.errorf(t.key("proxy"), "only http ports get a proxy route; remove proxy or set protocol = \"http\"")
-				} else {
-					p.Route = x
-				}
-			default:
-				d.errorf(t.key("proxy"), "must be a route name or false, got %s", typeName(v))
-			}
-		}
-		t.finish()
-		decls = append(decls, p)
-	}
-
-	block := (len(decls) + 9) / 10 * 10
-	used := map[int]string{}
-	for _, p := range decls {
-		if !p.explicit {
-			continue
-		}
-		path := joinPath("ports."+p.Name, "offset")
-		switch {
-		case p.Offset >= block:
-			d.errorf(path, "offset %d is outside the port block; with %d ports the block has offsets 0-%d", p.Offset, len(decls), block-1)
-		case used[p.Offset] != "":
-			d.errorf(path, "offset %d is already used by port %q", p.Offset, used[p.Offset])
-		default:
-			used[p.Offset] = p.Name
-		}
-	}
-	next := 0
-	envs := map[string]string{}
-	routes := map[string]string{}
-	for i := range decls {
-		p := &decls[i]
-		if !p.explicit {
-			for used[next] != "" {
-				next++
-			}
-			p.Offset = next
-			used[next] = p.Name
-		}
-		path := "ports." + p.Name
-		if !envVarRE.MatchString(p.Env) {
-			d.errorf(joinPath(path, "env"), "%q is not a valid environment variable name", p.Env)
-		} else if other := envs[p.Env]; other != "" {
-			d.errorf(joinPath(path, "env"), "%q is already used by port %q", p.Env, other)
-		} else {
-			envs[p.Env] = p.Name
-		}
-		if p.Route != "" {
-			if !labelRE.MatchString(p.Route) {
-				d.errorf(path, "route %q is not a valid hostname label; set proxy to a name such as \"api\", or to false", p.Route)
-			} else if other := routes[p.Route]; other != "" {
-				d.errorf(path, "route %q is already used by port %q", p.Route, other)
-			} else {
-				routes[p.Route] = p.Name
-			}
-		}
-		s.Ports = append(s.Ports, p.Port)
-	}
-}
-
 func (d *decoder) decodeProxy(t *tbl, s *Spec) {
 	s.Proxy = Proxy{
 		Enabled: t.boolean("enabled", true),
@@ -226,9 +138,46 @@ func (d *decoder) decodeProxy(t *tbl, s *Spec) {
 	t.finish()
 }
 
-// decodeHooks fills s.Hooks and returns, by hook path ("hooks.create[0]"), whether that hook has secrets = true.
-func (d *decoder) decodeHooks(ht *tbl, s *Spec) map[string]bool {
-	secrets := map[string]bool{}
+// decodeVolumes fills s.Volumes from [volumes.<name>] tables and returns the names in declaration order. Owners
+// come later, from the services' volumes entries.
+func (d *decoder) decodeVolumes(vt *tbl, s *Spec) []string {
+	names := vt.entries()
+	for _, name := range names {
+		path := vt.key(name)
+		t := d.table(path, vt.m[name])
+		if !identRE.MatchString(name) {
+			d.errorf(path, "volume name %q must start with a letter or _ and use letters, digits, _ or -", name)
+		}
+		v := defaultVolume(name)
+		if val, ok := t.declare("kind"); ok && val == "pg-database" {
+			// Dropped on 2026-11-10: spwn assumes no particular database (design §10, decision 18).
+			d.errorf(t.key("kind"), `"pg-database" was removed; run the database as an image or Compose service and give its data a kind = "dir" volume`)
+		} else {
+			v.Kind = VolumeKind(t.enum("kind", string(VolumeDir), string(VolumeDir), string(VolumeSQLite)))
+		}
+		t.legacy("service", "is set by the service that mounts the volume: volumes = [%q] on that service", name+":<mount>")
+		t.legacy("mount", "moved into the owning service's volumes entry: volumes = [%q]", name+":<mount>")
+		v.Path = t.str("path", v.Path)
+		v.Source = t.str("source", "empty")
+		if v.Source != "empty" && v.SourceSnapshot() == "" {
+			d.errorf(t.key("source"), `must be "empty" or "snapshot:<name>", got %q`, v.Source)
+		}
+		v.Fork = t.enum("fork", "auto", "auto", "snapshot", "clone", "copy", "empty", "shared")
+		v.Quiesce = t.enum("quiesce", "auto", "auto", "pause", "stop", "checkpoint", "none")
+		v.URL = t.str("url", "")
+		t.finish()
+		s.Volumes[name] = v
+	}
+	return names
+}
+
+// defaultVolume is a named volume with no [volumes.<name>] table (spec: every default).
+func defaultVolume(name string) *Volume {
+	return &Volume{Name: name, Kind: VolumeDir, Path: "{{ state.dir }}/data/" + name, Source: "empty", Fork: "auto", Quiesce: "auto"}
+}
+
+// decodeHooks fills s.Hooks.
+func (d *decoder) decodeHooks(ht *tbl, s *Spec) {
 	points := make([]string, len(HookPoints))
 	for i, p := range HookPoints {
 		points[i] = string(p)
@@ -241,7 +190,9 @@ func (d *decoder) decodeHooks(ht *tbl, s *Spec) map[string]bool {
 		}
 		v := ht.m[point]
 		if b, ok := v.(bool); ok && !b {
-			d.warnf(path, "hooks.%s = false only makes sense in a profile or spwn.local.toml; these hooks are disabled", point)
+			if d.setInMain(path) {
+				d.warnf(path, "hooks.%s = false only makes sense in %s; these hooks are disabled", point, LocalFileName)
+			}
 			continue
 		}
 		arr, ok := v.([]any)
@@ -260,20 +211,41 @@ func (d *decoder) decodeHooks(ht *tbl, s *Spec) map[string]bool {
 				}
 			}
 			h.Name = t.str("name", defaultHookName(h.Run))
-			h.Cwd = t.str("cwd", "{{ worktree.path }}")
-			h.In = t.str("in", "")
-			h.Env = t.strMap("env")
-			d.checkEnvNames(t.key("env"), h.Env)
+			if t.has("depends_on") {
+				switch h.Point {
+				case HookProvision:
+					h.DependsOn = t.list("depends_on")
+				case HookCreate:
+					d.errorf(t.key("depends_on"), "create hooks run before any service starts; move the hook to provision to depend on a service")
+				default:
+					d.errorf(t.key("depends_on"), "only applies to provision hooks; %s hooks run when every service is already up (or down)", point)
+				}
+			}
+			h.WorkingDir = t.str("working_dir", "{{ worktree.path }}")
+			h.Environment = t.strMap("environment")
+			d.checkEnvNames(t.key("environment"), h.Environment)
 			h.Inputs = t.list("inputs")
 			h.Timeout = t.duration("timeout", 10*time.Minute)
 			h.OnFail = OnFail(t.enum("on_fail", string(OnFailAbort), string(OnFailAbort), string(OnFailWarn)))
-			h.Secrets = t.boolean("secrets", false)
+			h.Secrets = d.secretList(t)
+			t.legacy("in", "was removed; a command inside a container is [[services.%s.post_start]] (or pre_stop for teardown)", stringOr(t.m["in"], "<svc>"))
+			t.legacy("cwd", "is now working_dir")
+			t.legacy("env", "is now environment")
 			t.finish()
-			secrets[hp] = h.Secrets
 			s.Hooks[h.Point] = append(s.Hooks[h.Point], h)
 		}
 	}
-	return secrets
+}
+
+// secretList reads a secrets key as a list of names, turning the earlier shape's boolean into a legacy diagnostic.
+func (d *decoder) secretList(t *tbl) []string {
+	if v, ok := t.m["secrets"]; ok {
+		if _, isBool := v.(bool); isBool {
+			t.legacy("secrets", `is now a list of secret names: secrets = ["NAME"]`)
+			return nil
+		}
+	}
+	return t.list("secrets")
 }
 
 // defaultHookName is the first line of run, cut to 40 characters.
@@ -285,9 +257,18 @@ func defaultHookName(run string) string {
 	return line
 }
 
-// decodeServices fills s.Services and returns the names of services disabled with false.
-func (d *decoder) decodeServices(st *tbl, s *Spec) map[string]bool {
+// portDecl is one port as declared, before offsets are resolved across the file.
+type portDecl struct {
+	Port
+	path     string // the element's key path, for diagnostics
+	explicit bool   // offset was set
+}
+
+// decodeServices fills s.Services, the owners of s.Volumes (adding volumes no table declares, appended to
+// volumeOrder) and returns the names of services disabled with false plus every port declared, in file order.
+func (d *decoder) decodeServices(st *tbl, s *Spec, volumeOrder *[]string) (map[string]bool, []portDecl) {
 	disabled := map[string]bool{}
+	var ports []portDecl
 	for _, name := range st.entries() {
 		path := st.key(name)
 		v := st.m[name]
@@ -295,7 +276,9 @@ func (d *decoder) decodeServices(st *tbl, s *Spec) map[string]bool {
 			if b {
 				d.errorf(path, "must be a table or false")
 			} else {
-				d.warnf(path, "services.%s = false only makes sense in a profile or spwn.local.toml; the service is disabled", name)
+				if d.setInMain(path) {
+					d.warnf(path, "services.%s = false only makes sense in %s; the service is disabled", name, LocalFileName)
+				}
 				disabled[name] = true
 			}
 			continue
@@ -304,10 +287,10 @@ func (d *decoder) decodeServices(st *tbl, s *Spec) map[string]bool {
 			d.errorf(path, "service name %q must start with a letter or _ and use letters, digits, _ or -", name)
 		}
 		t := d.table(path, v)
-		svc := &Service{Name: name}
+		svc := &Service{Name: name, Environment: map[string]string{}, PortMap: map[int]string{}}
 
 		var present []Driver
-		for _, drv := range []Driver{DriverProcess, DriverContainer, DriverCompose, DriverExternal} {
+		for _, drv := range inferredDrivers {
 			if t.has(driverKey[drv]) {
 				present = append(present, drv)
 			}
@@ -316,25 +299,31 @@ func (d *decoder) decodeServices(st *tbl, s *Spec) map[string]bool {
 		case 1:
 			svc.Driver = present[0]
 		case 0:
-			d.errorf(path, "needs exactly one of run, image, compose or url")
+			if _, legacyCompose := t.m["compose"]; !legacyCompose {
+				d.errorf(path, "needs exactly one of run, image or url")
+			}
 		default:
 			keys := make([]string, len(present))
 			for i, drv := range present {
 				keys[i] = driverKey[drv]
 			}
-			d.errorf(path, "sets %s; a service needs exactly one of run, image, compose or url", strings.Join(keys, " and "))
+			d.errorf(path, "sets %s; a service needs exactly one of run, image or url", strings.Join(keys, " and "))
 		}
 
-		svc.Stage = Stage(t.enum("stage", string(StageApp), string(StageInfra), string(StageApp)))
 		svc.DependsOn = t.list("depends_on")
-		if t.has("ready") {
-			svc.Ready = d.decodeReady(t.sub("ready"))
+		if t.has("healthcheck") {
+			svc.Healthcheck = d.decodeHealthcheck(t.sub("healthcheck"))
 		}
-		svc.Env = t.strMap("env")
-		d.checkEnvNames(t.key("env"), svc.Env)
-		svc.Data = t.str("data", "")
+		svc.Environment = t.strMap("environment")
+		d.checkEnvNames(t.key("environment"), svc.Environment)
 		svc.Restart = Restart(t.enum("restart", string(RestartOnFailure), string(RestartNo), string(RestartOnFailure)))
-		svc.Secrets = t.boolean("secrets", false)
+		svc.Secrets = d.secretList(t)
+		svc.Profiles = t.list("profiles")
+		for i, p := range svc.Profiles {
+			if !identRE.MatchString(p) {
+				d.errorAt(t.key("profiles"), elem(t.key("profiles"), i), "profile name %q must start with a letter or _ and use letters, digits, _ or -", p)
+			}
+		}
 
 		switch svc.Driver {
 		case DriverProcess:
@@ -342,40 +331,45 @@ func (d *decoder) decodeServices(st *tbl, s *Spec) map[string]bool {
 			if strings.TrimSpace(svc.Run) == "" {
 				d.errorf(t.key("run"), "must not be empty")
 			}
-			svc.Cwd = t.str("cwd", "{{ worktree.path }}")
+			svc.WorkingDir = t.str("working_dir", "{{ worktree.path }}")
 			svc.StopSignal = d.signal(t, "stop_signal")
-			svc.StopTimeout = t.duration("stop_timeout", 10*time.Second)
+			svc.StopGracePeriod = t.duration("stop_grace_period", 10*time.Second)
 		case DriverContainer:
 			svc.Image = t.str("image", "")
 			if strings.TrimSpace(svc.Image) == "" {
 				d.errorf(t.key("image"), "must not be empty")
 			}
 			svc.Command = t.str("command", "")
-			svc.PortMap = d.portMap(t)
-			svc.Volumes = t.list("volumes")
 			svc.CPUs = t.number("cpus")
 			svc.Memory = t.str("memory", "")
-		case DriverCompose:
-			svc.ComposeService = t.str("compose", "")
-			if strings.TrimSpace(svc.ComposeService) == "" {
-				d.errorf(t.key("compose"), "must not be empty")
-			}
-			svc.PortMap = d.portMap(t)
+			svc.PostStart = d.decodeServiceHooks(t, svc, PostStart)
+			svc.PreStop = d.decodeServiceHooks(t, svc, PreStop)
 		case DriverExternal:
 			svc.URL = t.str("url", "")
 			if strings.TrimSpace(svc.URL) == "" {
 				d.errorf(t.key("url"), "must not be empty")
 			}
 		}
+		if svc.Driver == DriverProcess || svc.Driver == DriverContainer {
+			ports = append(ports, d.decodePorts(t, svc)...)
+			d.decodeMounts(t, svc, s, volumeOrder)
+		}
 		// Keys of other drivers: a clear message instead of "unknown key".
 		if svc.Driver != "" {
 			own := driverKeys[svc.Driver]
-			for _, drv := range []Driver{DriverProcess, DriverContainer, DriverCompose, DriverExternal} {
+			for _, drv := range inferredDrivers {
 				for _, k := range driverKeys[drv] {
-					if contains(own, k) || t.known[k] {
+					if contains(own, k) || t.known[k] || !t.has(k) {
 						continue
 					}
-					if t.has(k) {
+					switch {
+					case (k == "post_start" || k == "pre_stop") && svc.Driver == DriverProcess:
+						d.errorf(t.key(k), "runs inside a container; %q is a host process, so use a provision hook with depends_on = [%q] instead", name, name)
+					case (k == "post_start" || k == "pre_stop") && svc.Driver == DriverExternal:
+						d.errorf(t.key(k), "runs inside a container; %q is an external service spwn does not start", name)
+					case (k == "ports" || k == "volumes") && svc.Driver == DriverExternal:
+						d.errorf(t.key(k), "does not apply to external services; spwn only templates their url")
+					default:
 						d.errorf(t.key(k), "only applies to %s services (set with %s), but %q is a %s service (set with %s)",
 							drv, driverKey[drv], name, svc.Driver, driverKey[svc.Driver])
 					}
@@ -388,20 +382,356 @@ func (d *decoder) decodeServices(st *tbl, s *Spec) map[string]bool {
 				}
 			}
 		}
+		d.legacyServiceKeys(t)
 		t.finish()
 		s.Services[name] = svc
 	}
-	return disabled
+	s.Profiles = profileNames(s)
+	return disabled, ports
 }
 
-func (d *decoder) decodeReady(t *tbl) *Ready {
-	r := &Ready{
+// profileNames collects the profile names the services declare, sorted.
+func profileNames(s *Spec) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, svc := range s.Services {
+		for _, p := range svc.Profiles {
+			if !seen[p] {
+				seen[p] = true
+				out = append(out, p)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// decodePorts reads a service's ports array: short strings "name[:target][/protocol]" or tables.
+func (d *decoder) decodePorts(t *tbl, svc *Service) []portDecl {
+	v, ok := t.declare("ports")
+	if !ok {
+		return nil
+	}
+	key := t.key("ports")
+	arr, isArr := v.([]any)
+	if !isArr {
+		if m, isMap := v.(map[string]any); isMap {
+			// The earlier shape: ports = { 5432 = "pg" }.
+			msg := `is now an array: ports = ["<name>:<target>"]`
+			for _, k := range sortedKeys(m) {
+				if n, isStr := m[k].(string); isStr {
+					msg = "is now an array: ports = [" + strconv.Quote(n+":"+k) + "]"
+					break
+				}
+			}
+			d.errorf(key, "%s", msg)
+			return nil
+		}
+		d.errorf(key, `must be an array of ports such as ["pg:5432/tcp"] or [{ name = "web", env = "PORT" }], got %s`, typeName(v))
+		return nil
+	}
+	var out []portDecl
+	for i, e := range arr {
+		ep := elem(key, i)
+		p := portDecl{path: ep}
+		p.Service = svc.Name
+		p.Protocol = ProtocolHTTP
+		switch x := e.(type) {
+		case string:
+			if !d.parseShortPort(ep, x, &p) {
+				continue
+			}
+			p.Env = defaultPortEnv(p.Name)
+		case map[string]any:
+			pt := d.table(ep, x)
+			hasName := pt.require("name")
+			p.Name = pt.str("name", "")
+			if pt.has("target") {
+				p.Target = pt.integer("target", 0, 1, 65535)
+			}
+			p.Protocol = Protocol(pt.enum("protocol", "http", "http", "tcp"))
+			p.Env = pt.str("env", defaultPortEnv(p.Name))
+			if pt.has("offset") {
+				p.Offset = pt.integer("offset", -1, 0, 65535)
+				p.explicit = p.Offset >= 0
+			}
+			if p.Protocol == ProtocolHTTP {
+				p.Route = p.Name
+			}
+			if pv, ok := pt.declare("proxy"); ok {
+				switch r := pv.(type) {
+				case bool:
+					if r {
+						d.errorf(pt.key("proxy"), "must be a route name or false")
+					} else {
+						p.Route = ""
+					}
+				case string:
+					if p.Protocol == ProtocolTCP {
+						d.errorf(pt.key("proxy"), "only http ports get a proxy route; remove proxy or set protocol = \"http\"")
+					} else {
+						p.Route = r
+					}
+				default:
+					d.errorf(pt.key("proxy"), "must be a route name or false, got %s", typeName(pv))
+				}
+			}
+			pt.finish()
+			if !hasName {
+				continue
+			}
+		default:
+			d.errorAt(key, ep, "element %d must be a port string such as %q or a table with name, got %s", i, "pg:5432/tcp", typeName(e))
+			continue
+		}
+		if !identRE.MatchString(p.Name) {
+			d.errorAt(key, ep, "port name %q must start with a letter or _ and use letters, digits, _ or -", p.Name)
+			continue
+		}
+		switch {
+		case svc.Driver == DriverContainer && p.Target == 0:
+			d.errorAt(key, ep, "port %q needs a container port: write %q (or set target) so spwn knows what to publish", p.Name, p.Name+":<target>")
+		case svc.Driver == DriverProcess && p.Target != 0:
+			d.errorAt(key, ep, "port %q has a container port, but %q is a host process that reads $%s; write %q", p.Name, svc.Name, p.Env, p.Name)
+		}
+		if p.Target != 0 {
+			if other, dup := svc.PortMap[p.Target]; dup {
+				d.errorAt(key, ep, "container port %d is already published as %q", p.Target, other)
+			}
+			svc.PortMap[p.Target] = p.Name
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// parseShortPort reads "name[:target][/protocol]" into p and reports whether it is well-formed.
+func (d *decoder) parseShortPort(path, s string, p *portDecl) bool {
+	rest := s
+	if i := strings.IndexByte(rest, '/'); i >= 0 {
+		proto := rest[i+1:]
+		rest = rest[:i]
+		switch proto {
+		case "http", "tcp":
+			p.Protocol = Protocol(proto)
+		default:
+			d.errorf(path, "protocol %q in %q must be http or tcp", proto, s)
+			return false
+		}
+	}
+	if i := strings.IndexByte(rest, ':'); i >= 0 {
+		target := rest[i+1:]
+		rest = rest[:i]
+		n, err := strconv.Atoi(target)
+		if err != nil || n < 1 || n > 65535 {
+			d.errorf(path, "container port %q in %q is not a port number", target, s)
+			return false
+		}
+		p.Target = n
+	}
+	p.Name = rest
+	if p.Protocol == ProtocolHTTP {
+		p.Route = rest
+	}
+	return true
+}
+
+// resolvePorts assigns offsets across the whole file and checks names, env names and routes are unique.
+func (d *decoder) resolvePorts(decls []portDecl, s *Spec) {
+	block := (len(decls) + 9) / 10 * 10
+	used := map[int]string{}
+	names := map[string]string{} // port name -> owning service
+	for i := range decls {
+		p := &decls[i]
+		if other, dup := names[p.Name]; dup {
+			d.errorf(p.path, "port %q is already declared by service %q; port names are unique across the file", p.Name, other)
+			continue
+		}
+		names[p.Name] = p.Service
+		if !p.explicit {
+			continue
+		}
+		switch {
+		case p.Offset >= block:
+			d.errorf(joinPath(p.path, "offset"), "offset %d is outside the port block; with %d ports the block has offsets 0-%d", p.Offset, len(decls), block-1)
+		case used[p.Offset] != "":
+			d.errorf(joinPath(p.path, "offset"), "offset %d is already used by port %q", p.Offset, used[p.Offset])
+		default:
+			used[p.Offset] = p.Name
+		}
+	}
+	next := 0
+	envs := map[string]string{}
+	routes := map[string]string{}
+	seen := map[string]bool{}
+	for i := range decls {
+		p := &decls[i]
+		if seen[p.Name] {
+			continue // a duplicate, reported above
+		}
+		seen[p.Name] = true
+		if !p.explicit {
+			for used[next] != "" {
+				next++
+			}
+			p.Offset = next
+			used[next] = p.Name
+		}
+		if !envVarRE.MatchString(p.Env) {
+			d.errorf(joinPath(p.path, "env"), "%q is not a valid environment variable name", p.Env)
+		} else if other := envs[p.Env]; other != "" {
+			d.errorf(joinPath(p.path, "env"), "%q is already used by port %q", p.Env, other)
+		} else {
+			envs[p.Env] = p.Name
+		}
+		if p.Route != "" {
+			if !labelRE.MatchString(p.Route) {
+				d.errorf(p.path, "route %q is not a valid hostname label; set proxy to a name such as \"api\", or to false", p.Route)
+			} else if other := routes[p.Route]; other != "" {
+				d.errorf(p.path, "route %q is already used by port %q", p.Route, other)
+			} else {
+				routes[p.Route] = p.Name
+			}
+		}
+		s.Ports = append(s.Ports, p.Port)
+	}
+}
+
+// decodeMounts reads a service's volumes array: named volumes ("name[:path[:ro]]") become owned entries of
+// s.Volumes, bind mounts ("./x:/y[:ro]") stay on the service for the driver.
+func (d *decoder) decodeMounts(t *tbl, svc *Service, s *Spec, volumeOrder *[]string) {
+	v, ok := t.declare("volumes")
+	if !ok {
+		return
+	}
+	key := t.key("volumes")
+	arr, isArr := v.([]any)
+	if !isArr {
+		d.errorf(key, `must be an array of mounts such as ["pgdata:/var/lib/postgresql/data"], got %s`, typeName(v))
+		return
+	}
+	for i, e := range arr {
+		ep := elem(key, i)
+		str, isStr := e.(string)
+		if !isStr {
+			d.errorAt(key, ep, "element %d must be a mount string such as %q, got %s", i, "pgdata:/var/lib/postgresql/data", typeName(e))
+			continue
+		}
+		parts := strings.Split(str, ":")
+		src := parts[0]
+		if strings.HasPrefix(src, "/") || strings.HasPrefix(src, "./") || strings.HasPrefix(src, "../") {
+			if svc.Driver != DriverContainer {
+				d.errorAt(key, ep, "bind mount %q only applies to container services; a host process reads the path directly", str)
+				continue
+			}
+			if len(parts) < 2 || parts[1] == "" {
+				d.errorAt(key, ep, "bind mount %q needs a container path: %q", str, src+":<path>")
+				continue
+			}
+			svc.Volumes = append(svc.Volumes, str)
+			continue
+		}
+		if !identRE.MatchString(src) {
+			d.errorAt(key, ep, "volume name %q must start with a letter or _ and use letters, digits, _ or -", src)
+			continue
+		}
+		mount, ro := "", false
+		switch len(parts) {
+		case 1:
+		case 2, 3:
+			mount = parts[1]
+			if len(parts) == 3 {
+				switch parts[2] {
+				case "ro":
+					ro = true
+				case "rw":
+				default:
+					d.errorAt(key, ep, "%q: the mount option must be ro or rw, got %q", str, parts[2])
+					continue
+				}
+			}
+		default:
+			d.errorAt(key, ep, "%q is not a mount; write %q", str, src+":<path>[:ro]")
+			continue
+		}
+		switch {
+		case svc.Driver == DriverContainer && mount == "":
+			d.errorAt(key, ep, "volume %q needs the path it is mounted at inside the container: %q", src, src+":<path>")
+			continue
+		case svc.Driver == DriverContainer && !strings.HasPrefix(mount, "/"):
+			d.errorAt(key, ep, "mount path %q for volume %q must be absolute inside the container", mount, src)
+			continue
+		case svc.Driver == DriverProcess && mount != "":
+			d.errorAt(key, ep, "volume %q has a mount path, but %q is a host process; write %q and read {{ volumes.%s.path }}", src, svc.Name, src, src)
+			continue
+		}
+		vol, declared := s.Volumes[src]
+		if !declared {
+			vol = defaultVolume(src)
+			s.Volumes[src] = vol
+			*volumeOrder = append(*volumeOrder, src)
+		}
+		if vol.Service != "" {
+			d.errorAt(key, ep, "volume %q is already mounted by service %q; a volume has one owner", src, vol.Service)
+			continue
+		}
+		vol.Service, vol.Mount, vol.ReadOnly = svc.Name, mount, ro
+	}
+}
+
+// decodeServiceHooks reads [[services.<name>.post_start]] or pre_stop.
+func (d *decoder) decodeServiceHooks(t *tbl, svc *Service, kind ServiceHookKind) []ServiceHook {
+	v, ok := t.declare(string(kind))
+	if !ok {
+		return nil
+	}
+	key := t.key(string(kind))
+	arr, isArr := v.([]any)
+	if !isArr {
+		d.errorf(key, "must be an array of tables written [[services.%s.%s]], got %s", svc.Name, kind, typeName(v))
+		return nil
+	}
+	var out []ServiceHook
+	for i, e := range arr {
+		hp := elem(key, i)
+		ht := d.table(hp, e)
+		h := ServiceHook{Service: svc.Name, Kind: kind}
+		if ht.require("command") {
+			h.Command = ht.str("command", "")
+			if strings.TrimSpace(h.Command) == "" {
+				d.errorf(ht.key("command"), "must not be empty")
+			}
+		}
+		ht.legacy("run", "is now command: a %s entry runs inside the container", kind)
+		h.Name = ht.str("name", defaultHookName(h.Command))
+		h.Environment = ht.strMap("environment")
+		d.checkEnvNames(ht.key("environment"), h.Environment)
+		h.Inputs = ht.list("inputs")
+		h.Timeout = ht.duration("timeout", 10*time.Minute)
+		h.OnFail = OnFail(ht.enum("on_fail", string(OnFailAbort), string(OnFailAbort), string(OnFailWarn)))
+		h.Secrets = d.secretList(ht)
+		ht.finish()
+		out = append(out, h)
+	}
+	return out
+}
+
+func (d *decoder) decodeHealthcheck(t *tbl) *Healthcheck {
+	r := &Healthcheck{
 		HTTP:     t.str("http", ""),
 		TCP:      t.str("tcp", ""),
 		Cmd:      t.str("cmd", ""),
 		Log:      t.str("log", ""),
 		Timeout:  t.duration("timeout", 60*time.Second),
 		Interval: t.duration("interval", 500*time.Millisecond),
+	}
+	if t.has("test") {
+		// Compose's name for the command check.
+		if r.Cmd != "" {
+			d.errorf(t.key("test"), "is an alias of cmd; set one of them")
+		} else {
+			r.Cmd = t.str("test", "")
+		}
 	}
 	if r.HTTP == "" && r.TCP == "" && r.Cmd == "" && r.Log == "" {
 		d.errorf(t.path, "needs at least one of http, tcp, cmd or log")
@@ -433,34 +763,6 @@ func (d *decoder) signal(t *tbl, k string) string {
 	return sig
 }
 
-func (d *decoder) portMap(t *tbl) map[int]string {
-	out := map[int]string{}
-	v, ok := t.declare("ports")
-	if !ok {
-		return out
-	}
-	m, isMap := v.(map[string]any)
-	if !isMap {
-		d.errorf(t.key("ports"), `must map container ports to named ports, such as { 5432 = "pg" }`)
-		return out
-	}
-	for k, e := range m {
-		path := joinPath(t.key("ports"), k)
-		n, err := strconv.Atoi(k)
-		if err != nil || n < 1 || n > 65535 {
-			d.errorf(path, "%q is not a container port number", k)
-			continue
-		}
-		name, isStr := e.(string)
-		if !isStr {
-			d.errorf(path, "must name a port from [ports], got %s", typeName(e))
-			continue
-		}
-		out[n] = name
-	}
-	return out
-}
-
 func (d *decoder) checkEnvNames(path string, m map[string]string) {
 	for k := range m {
 		if !envVarRE.MatchString(k) {
@@ -469,56 +771,7 @@ func (d *decoder) checkEnvNames(path string, m map[string]string) {
 	}
 }
 
-func (d *decoder) decodeCompose(t *tbl, s *Spec) {
-	s.Compose = Compose{
-		Files:   t.list("files"),
-		Project: t.str("project", "{{ name }}-{{ env.slug }}"),
-		Include: t.enum("include", "listed", "listed", "all"),
-	}
-	if !t.has("files") {
-		s.Compose.Files = []string{"docker-compose.yml"}
-	}
-	t.finish()
-}
-
-// decodeData fills s.Data and returns the entry names in declaration order.
-func (d *decoder) decodeData(dt *tbl, s *Spec) []string {
-	names := dt.entries()
-	for _, name := range names {
-		path := dt.key(name)
-		t := d.table(path, dt.m[name])
-		if !identRE.MatchString(name) {
-			d.errorf(path, "data name %q must start with a letter or _ and use letters, digits, _ or -", name)
-		}
-		e := &Data{Name: name}
-		if t.require("kind") {
-			if v, _ := t.declare("kind"); v == "pg-database" {
-				// Dropped on 2026-11-10: spwn assumes no particular database (design §10, decision 18).
-				d.errorf(t.key("kind"), `"pg-database" was removed; run the database as an image or Compose service and give its data a kind = "dir" entry`)
-			} else {
-				e.Kind = DataKind(t.enum("kind", "", string(DataDir), string(DataSQLite)))
-			}
-		}
-		if e.Kind == DataDir {
-			t.require("service")
-		}
-		e.Service = t.str("service", "")
-		e.Path = t.str("path", "{{ state.dir }}/data/"+name)
-		e.Mount = t.str("mount", "")
-		e.Source = t.str("source", "empty")
-		if e.Source != "empty" && e.SourceSnapshot() == "" {
-			d.errorf(t.key("source"), `must be "empty" or "snapshot:<name>", got %q`, e.Source)
-		}
-		e.Fork = t.enum("fork", "auto", "auto", "snapshot", "clone", "copy", "empty", "shared")
-		e.Quiesce = t.enum("quiesce", "auto", "auto", "pause", "stop", "checkpoint", "none")
-		e.URL = t.str("url", "")
-		t.finish()
-		s.Data[name] = e
-	}
-	return names
-}
-
-func (d *decoder) decodeSnapshots(st *tbl, s *Spec, dataOrder []string) {
+func (d *decoder) decodeSnapshots(st *tbl, s *Spec, volumeOrder []string) {
 	for _, name := range st.entries() {
 		path := st.key(name)
 		t := d.table(path, st.m[name])
@@ -527,19 +780,18 @@ func (d *decoder) decodeSnapshots(st *tbl, s *Spec, dataOrder []string) {
 		}
 		snap := &Snapshot{Name: name}
 		snap.From = t.str("from", "empty")
-		if t.has("data") {
-			snap.Data = t.list("data")
+		t.legacy("data", "is now volumes")
+		if t.has("volumes") {
+			snap.Volumes = t.list("volumes")
+			d.explicit[path+".volumes"] = true
 		} else {
-			snap.Data = append([]string(nil), dataOrder...)
+			snap.Volumes = append([]string(nil), volumeOrder...)
 		}
 		if t.has("services") {
 			snap.Services = t.list("services")
+			d.explicit[path+".services"] = true
 		} else {
-			for _, n := range s.ServiceNames() {
-				if s.Services[n].Stage == StageInfra {
-					snap.Services = append(snap.Services, n)
-				}
-			}
+			snap.Services = snapshotServices(s, snap.Volumes)
 		}
 		snap.Steps = t.list("steps")
 		if t.require("inputs") {
@@ -555,6 +807,29 @@ func (d *decoder) decodeSnapshots(st *tbl, s *Spec, dataOrder []string) {
 	}
 }
 
+// snapshotServices is a snapshot's default services: the owners of the captured volumes and, transitively, the
+// services they depend on (FR-12).
+func snapshotServices(s *Spec, volumes []string) []string {
+	want := map[string]bool{}
+	var visit func(name string)
+	visit = func(name string) {
+		svc, ok := s.Services[name]
+		if !ok || want[name] {
+			return
+		}
+		want[name] = true
+		for _, dep := range svc.DependsOn {
+			visit(dep)
+		}
+	}
+	for _, n := range volumes {
+		if v := s.Volumes[n]; v != nil && v.Service != "" {
+			visit(v.Service)
+		}
+	}
+	return sortedKeys(want)
+}
+
 func (d *decoder) decodeFork(t *tbl, s *Spec) {
 	s.Fork.Worktree = t.enum("worktree", "clone", "clone", "branch", "shared")
 	s.Fork.Branch = t.str("branch", "spwn/{{ env.slug }}")
@@ -562,47 +837,80 @@ func (d *decoder) decodeFork(t *tbl, s *Spec) {
 	t.finish()
 }
 
-func (d *decoder) decodeSecrets(t *tbl, s *Spec) {
-	s.Secrets = Secrets{
-		Provider: t.enum("provider", "env", "env", "dotenv", "1password", "doppler", "infisical", "vault", "cmd"),
-		File:     t.str("file", ".env.secrets"),
-		Run:      t.str("run", ""),
-		Refs:     t.strMap("refs"),
-		Generate: t.list("generate"),
-		Required: t.boolean("required", true),
-	}
-	if s.Secrets.Provider == "cmd" && s.Secrets.Run == "" {
-		d.errorAt("secrets.run", "secrets.provider", `is required when provider = "cmd"`)
-	}
-	for name := range s.Secrets.Refs {
+// legacySecretsKeys are the keys of the earlier single [secrets] table.
+var legacySecretsKeys = []string{"provider", "refs", "generate", "file", "run", "required"}
+
+// decodeSecrets reads one [secrets.<NAME>] table per secret.
+func (d *decoder) decodeSecrets(st *tbl, s *Spec) {
+	for _, name := range st.entries() {
+		path := st.key(name)
+		v := st.m[name]
+		if contains(legacySecretsKeys, name) {
+			d.errorf(path, "is now one table per secret: [secrets.NAME] with environment, file, ref or generate")
+			continue
+		}
+		t := d.table(path, v)
 		if !envVarRE.MatchString(name) {
-			d.errorf(joinPath("secrets.refs", name), "%q is not a valid secret name; use letters, digits and _", name)
+			d.errorf(path, "secret name %q must be an environment variable name: letters, digits and _", name)
+		}
+		sec := &Secret{Name: name, Required: true}
+		var sources []string
+		if t.has("environment") {
+			sec.Environment = t.str("environment", "")
+			if sec.Environment == "" || !envVarRE.MatchString(sec.Environment) {
+				d.errorf(t.key("environment"), "%q is not a valid environment variable name", sec.Environment)
+			}
+			sources = append(sources, "environment")
+		}
+		if t.has("file") {
+			sec.File = t.str("file", "")
+			if strings.TrimSpace(sec.File) == "" {
+				d.errorf(t.key("file"), "must not be empty")
+			}
+			sources = append(sources, "file")
+		}
+		if t.has("ref") {
+			sec.Ref = t.str("ref", "")
+			if !hasRefScheme(sec.Ref) {
+				d.errorf(t.key("ref"), "%q must start with one of %s; the scheme picks the provider", sec.Ref, strings.Join(refSchemes, ", "))
+			}
+			sources = append(sources, "ref")
+		}
+		if t.boolean("generate", false) {
+			sec.Generate = true
+			sources = append(sources, "generate")
+		}
+		sec.Required = t.boolean("required", true)
+		if len(sources) > 1 {
+			d.errorf(path, "sets %s; a secret has exactly one source", strings.Join(sources, " and "))
+		}
+		if len(sources) == 0 {
+			sec.Environment = name
+		}
+		t.finish()
+		s.Secrets[name] = sec
+	}
+}
+
+func hasRefScheme(ref string) bool {
+	for _, p := range refSchemes {
+		if strings.HasPrefix(ref, p) && len(ref) > len(p) {
+			return true
 		}
 	}
-	seen := map[string]bool{}
-	for i, name := range s.Secrets.Generate {
-		p := elem("secrets.generate", i)
-		switch {
-		case !envVarRE.MatchString(name):
-			d.errorAt("secrets.generate", p, "%q is not a valid secret name; use letters, digits and _", name)
-		case s.Secrets.Refs[name] != "":
-			d.errorAt("secrets.generate", p, "%q is also in refs; a secret is either resolved or generated", name)
-		case seen[name]:
-			d.errorAt("secrets.generate", p, "%q is listed twice", name)
-		}
-		seen[name] = true
-	}
-	t.finish()
+	return false
 }
 
 func (d *decoder) decodeEnvFile(t *tbl, s *Spec) {
 	s.EnvFile = EnvFile{
-		Path:           t.str("path", ".spwn/env"),
-		Format:         t.enum("format", "dotenv", "dotenv", "json"),
-		Vars:           t.strMap("vars"),
-		IncludeSecrets: t.boolean("include_secrets", false),
+		Path:        t.str("path", ".spwn/env"),
+		Format:      t.enum("format", "dotenv", "dotenv", "json"),
+		Environment: t.strMap("environment"),
 	}
-	d.checkEnvNames("env_file.vars", s.EnvFile.Vars)
+	s.EnvFile.Secrets = d.secretList(t)
+	d.checkEnvNames("env_file.environment", s.EnvFile.Environment)
+	t.legacy("vars", "is now environment")
+	t.legacy("include_secrets", `is now a list: secrets = ["NAME"]`)
 	t.finish()
 }
 
@@ -626,6 +934,7 @@ func (d *decoder) decodeAgent(t *tbl, s *Spec) {
 	}
 	if t.has("exec_services") {
 		a.ExecServices = t.list("exec_services")
+		d.explicit["agent.exec_services"] = true
 	} else {
 		for _, n := range s.ServiceNames() {
 			if s.Services[n].Driver != DriverExternal {
@@ -648,35 +957,6 @@ func (d *decoder) decodeLimits(t *tbl, s *Spec) {
 		Memory:   t.str("memory", ""),
 	}
 	t.finish()
-}
-
-// decodeProfiles checks only that each profile uses known top-level keys; merging is R22.
-func (d *decoder) decodeProfiles(pt *tbl, s *Spec) {
-	allowed := make([]string, 0, len(topLevelKeys))
-	for _, k := range topLevelKeys {
-		if k != "version" && k != "extends" && k != "profiles" {
-			allowed = append(allowed, k)
-		}
-	}
-	for _, name := range pt.entries() {
-		path := pt.key(name)
-		m, ok := pt.m[name].(map[string]any)
-		if !ok {
-			d.errorf(path, "must be a table, got %s", typeName(pt.m[name]))
-			continue
-		}
-		keys := make([]string, 0, len(m))
-		for k := range m {
-			keys = append(keys, k)
-		}
-		d.sortByPosition(path, keys)
-		for _, k := range keys {
-			if !contains(allowed, k) {
-				d.errorf(joinPath(path, k), "unknown key %q in profile %q%s", k, name, suggest(k, allowed))
-			}
-		}
-		s.Profiles[name] = Profile{Name: name, Raw: m}
-	}
 }
 
 func (d *decoder) decodeIntegrations(t *tbl, s *Spec) {
@@ -705,4 +985,12 @@ func contains(xs []string, x string) bool {
 		}
 	}
 	return false
+}
+
+// stringOr returns v when it is a string, else def.
+func stringOr(v any, def string) string {
+	if s, ok := v.(string); ok && s != "" {
+		return s
+	}
+	return def
 }

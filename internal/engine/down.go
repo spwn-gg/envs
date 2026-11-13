@@ -58,18 +58,36 @@ func (e *Engine) Down(ctx context.Context, opts DownOptions) error {
 }
 
 func (e *Engine) downOne(ctx context.Context, env *registry.Env, spec *config.Spec, opts DownOptions) error {
-	// 1. teardown hooks run while services are still up (spec: "before services stop on down").
-	if spec != nil && !opts.Force && len(spec.Hooks[config.HookTeardown]) > 0 {
+	// 1. teardown hooks run while services are still up (spec: "before services stop on down"), then each
+	// container's pre_stop entries, dependents first (PRD 014 FR-15).
+	if spec != nil && !opts.Force && (len(spec.Hooks[config.HookTeardown]) > 0 || hasPreStop(spec)) {
 		wc, err := e.newWorldContext(ctx, spec, env, opts.Caller)
 		if err != nil {
 			return &StepError{Step: "teardown", Err: err}
 		}
-		list, err := e.renderHooks(spec, wc, config.HookTeardown)
+		list, err := e.renderHooks(spec, wc, config.HookTeardown, spec.Hooks[config.HookTeardown]...)
 		if err != nil {
 			return &StepError{Step: "teardown", Err: err}
 		}
 		if err := e.execHooks(ctx, spec, wc, config.HookTeardown, list, opts.Log); err != nil {
 			return fmt.Errorf("%w (env left running; fix the hook or use down --force)", err)
+		}
+		for _, name := range sortServicesReverseDeps(spec) {
+			svc := spec.Services[name]
+			rec, ok := env.Services[name]
+			if len(svc.PreStop) == 0 || !ok || rec.ContainerID == "" {
+				continue
+			}
+			if running, _ := e.containerState(ctx, opts.Caller.Environ, rec.ContainerID); !running {
+				continue
+			}
+			list, err := e.serviceHooks(wc, svc, config.PreStop, opts.Caller)
+			if err != nil {
+				return &StepError{Step: "pre_stop", Err: err}
+			}
+			if err := e.execHooks(ctx, spec, wc, preStopPoint, list, opts.Log); err != nil {
+				return fmt.Errorf("%w (env left running; fix the hook or use down --force)", err)
+			}
 		}
 	}
 
@@ -157,6 +175,16 @@ func (e *Engine) downOne(ctx context.Context, env *registry.Env, spec *config.Sp
 	return nil
 }
 
+// hasPreStop reports whether any service declares pre_stop entries.
+func hasPreStop(spec *config.Spec) bool {
+	for _, svc := range spec.Services {
+		if len(svc.PreStop) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *Engine) stopRecorded(ctx context.Context, spec *config.Spec, env *registry.Env, cliEnv []string, logw io.Writer) error {
 	var order []string
 	if spec != nil {
@@ -198,7 +226,7 @@ func (e *Engine) stopRecorded(ctx context.Context, spec *config.Spec, env *regis
 		ds := drivers.Service{Name: name, EnvID: env.ID, ID: id, StopSignal: "SIGTERM", StopTimeout: 10 * time.Second}
 		if spec != nil {
 			if svc, ok := spec.Services[name]; ok {
-				ds.StopSignal, ds.StopTimeout = svc.StopSignal, svc.StopTimeout
+				ds.StopSignal, ds.StopTimeout = svc.StopSignal, svc.StopGracePeriod
 			}
 		}
 		alive, _ := osproc.Alive(ctx, id)
@@ -241,8 +269,8 @@ type ServiceView struct {
 	Restarts  int    `json:"restarts,omitempty"`
 }
 
-// DataView is one data entry in a status report (PRD 003 FR-11).
-type DataView struct {
+// VolumeView is one volume in a status report (PRD 003 FR-11; "volumes" since PRD 014 FR-18).
+type VolumeView struct {
 	Name    string `json:"name"`
 	Path    string `json:"path"`
 	Backend string `json:"backend"`
@@ -262,6 +290,7 @@ type StatusView struct {
 	Parent     string            `json:"parent,omitempty"`
 	Children   []string          `json:"children,omitempty"`
 	ForkMode   string            `json:"fork_mode,omitempty"`
+	Profiles   []string          `json:"profiles,omitempty"`
 	State      registry.State    `json:"state"`
 	OwnerPID   int               `json:"owner_pid,omitempty"`
 	OwnerAlive bool              `json:"owner_alive"`
@@ -269,7 +298,7 @@ type StatusView struct {
 	Ports      map[string]int    `json:"ports"`
 	URLs       map[string]string `json:"urls,omitempty"`
 	Services   []ServiceView     `json:"services"`
-	Data       []DataView        `json:"data,omitempty"`
+	Volumes    []VolumeView      `json:"volumes,omitempty"`
 	// Lock is the env's place in its repo's env lock (PRD 013 FR-13).
 	Lock *LockView `json:"lock"`
 }
@@ -305,7 +334,7 @@ func (e *Engine) SharedChildren(ctx context.Context, worktree string) ([]*Status
 func (e *Engine) view(ctx context.Context, env *registry.Env, spec *config.Spec) *StatusView {
 	v := &StatusView{
 		ID: env.ID, Slug: env.Slug, Label: env.Label, Project: env.Project, Worktree: env.Worktree, Branch: env.Branch,
-		Parent: env.Parent, ForkMode: env.ForkMode, State: env.State, Failure: env.Failure, Ports: env.Ports,
+		Parent: env.Parent, ForkMode: env.ForkMode, Profiles: env.Profiles, State: env.State, Failure: env.Failure, Ports: env.Ports,
 	}
 	for _, cid := range env.Children {
 		if c, err := e.deps.Store.Get(ctx, cid); err == nil {
@@ -340,7 +369,7 @@ func (e *Engine) view(ctx context.Context, env *registry.Env, spec *config.Spec)
 	for _, name := range sortedKeys(env.Data) {
 		rec := env.Data[name]
 		size, _ := fs.Usage(rec.Path)
-		v.Data = append(v.Data, DataView{Name: name, Path: rec.Path, Backend: rec.Backend, Size: size,
+		v.Volumes = append(v.Volumes, VolumeView{Name: name, Path: rec.Path, Backend: rec.Backend, Size: size,
 			Base: env.Bases[name], Shared: rec.Shared})
 	}
 	return v

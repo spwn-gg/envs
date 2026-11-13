@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,11 +33,11 @@ func supervisedSpec(t *testing.T, root string) *config.Spec {
 	t.Helper()
 	spec := testSpec(root)
 	spec.Name = "sup"
-	addPort(spec, "web", config.ProtocolHTTP)
+	addPort(spec, "web", "web", config.ProtocolHTTP)
 	web := addService(spec, "web", "serve", map[string]string{"HELPER_PORTVAR": "WEB_PORT"})
-	web.Ready = ready(config.Ready{HTTP: "/"})
+	web.Healthcheck = healthcheck(config.Healthcheck{HTTP: "/"})
 	worker := addService(spec, "worker", "sleep", nil)
-	worker.Ready = ready(config.Ready{Log: "sleeping"})
+	worker.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
 	return spec
 }
 
@@ -187,7 +188,7 @@ func TestForkQuiesceStop(t *testing.T) {
 	root := t.TempDir()
 	spec := forkFixture(t, root)
 	spec.Hooks[config.HookCreate] = nil
-	spec.Data["a"].Quiesce = "stop"
+	spec.Volumes["a"].Quiesce = "stop"
 	ctx := context.Background()
 	parent, err := e.Up(ctx, UpOptions{Caller: caller(root), Spec: spec})
 	if err != nil {
@@ -222,15 +223,12 @@ func TestRoutes(t *testing.T) {
 	e := newTestEngine(t, t.TempDir())
 	root := t.TempDir()
 	spec := supervisedSpec(t, root)
-	addPort(spec, "admin", config.ProtocolHTTP)
+	addPort(spec, "web", "admin", config.ProtocolHTTP)
 	if err := os.WriteFile(filepath.Join(root, "spwn.toml"), []byte(`version = 1
 name = "sup"
-[ports.web]
-[ports.admin]
-[ports.pg]
-protocol = "tcp"
 [services.web]
 run = "true"
+ports = ["web", "admin", "pg/tcp"]
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -269,13 +267,13 @@ func TestAdoptedServiceRestartsThenDegrades(t *testing.T) {
 	spec.Name = "flaky"
 	addService(spec, "flaky", "exit", map[string]string{"HELPER_CODE": "1", "HELPER_DELAY": "1h"})
 	steady := addService(spec, "steady", "sleep", nil)
-	steady.Ready = ready(config.Ready{Log: "sleeping"})
+	steady.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
 	// After adoption the service fails fast every time it is started.
 	failing := testSpec(root)
 	failing.Name = "flaky"
 	addService(failing, "flaky", "exit", map[string]string{"HELPER_CODE": "1", "HELPER_DELAY": "200ms"})
 	s2 := addService(failing, "steady", "sleep", nil)
-	s2.Ready = ready(config.Ready{Log: "sleeping"})
+	s2.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
 	next.deps.LoadSpec = func(_ context.Context, env *registry.Env) (*config.Spec, error) { return specFor(failing, env), nil }
 
 	ctx := context.Background()
@@ -309,4 +307,59 @@ func TestAdoptedServiceRestartsThenDegrades(t *testing.T) {
 	if alive, _ := osproc.Alive(ctx, osproc.Identity{PID: r.Services["steady"].PID, StartTime: r.Services["steady"].StartTime}); !alive {
 		t.Errorf("steady stopped when flaky degraded")
 	}
+}
+
+// TestAdoptLegacyRecord is PRD 014 NFR-3: an env recorded by the previous binary (the registry's on-disk "data" and
+// "data_root" keys are unchanged) is read, adopted and torn down by this one.
+func TestAdoptLegacyRecord(t *testing.T) {
+	stateDir := t.TempDir()
+	e := newTestEngine(t, stateDir)
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "spwn.toml"), []byte("version = 1\nname = \"legacy\"\n[services.db]\nrun = \"sleep 1000\"\nvolumes = [\"pgdata\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	id := registry.NewID(time.Now())
+	dataRoot := filepath.Join(e.deps.DataRoot, "envs", id)
+	if err := os.MkdirAll(filepath.Join(dataRoot, "pgdata"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	record := fmt.Sprintf(`{
+  "id": %q, "slug": "lgcy", "project": "legacy", "worktree": %q, "state": "running",
+  "port_base": 46100, "port_count": 10, "ports": {},
+  "data_root": %q,
+  "data": {"pgdata": {"path": %q, "backend": "copy"}},
+  "bases": {"pgdata": "empty"},
+  "services": {},
+  "state_dir": %q,
+  "owner": {"pid": %d, "start_time": "2026-01-01T00:00:00Z"},
+  "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z"
+}`, id, root, dataRoot, filepath.Join(dataRoot, "pgdata"), filepath.Join(root, ".spwn"), deadOwner.PID)
+	if err := os.MkdirAll(filepath.Join(stateDir, "envs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "envs", id+".json"), []byte(record), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	env, err := e.deps.Store.Get(ctx, id)
+	if err != nil || env.Data["pgdata"].Path != filepath.Join(dataRoot, "pgdata") || env.Data["pgdata"].Backend != "copy" {
+		t.Fatalf("legacy record read as %+v (%v)", env, err)
+	}
+	if err := e.deps.Store.Index(ctx, root, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Adopt(ctx, id, caller(root), nil); err != nil {
+		t.Fatalf("adopt: %v", err)
+	}
+	st, err := e.Status(ctx, id, "", nil)
+	if err != nil || len(st.Volumes) != 1 || st.Volumes[0].Name != "pgdata" {
+		t.Fatalf("status = %+v (%v)", st, err)
+	}
+	if err := e.Down(ctx, DownOptions{Caller: caller(root), ID: id}); err != nil {
+		t.Fatalf("down: %v", err)
+	}
+	if exists(dataRoot) {
+		t.Errorf("data root left behind")
+	}
+	assertGone(t, e, *env)
 }

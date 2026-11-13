@@ -100,8 +100,9 @@ type Target struct {
 
 // UpArgs are the arguments of an up job. Spec is the path of the spwn.toml the client validated.
 type UpArgs struct {
-	Spec    string `json:"spec"`
-	Profile string `json:"profile,omitempty"`
+	Spec string `json:"spec"`
+	// Profiles is the profile selection (spwn up --profile; PRD 014 FR-20); empty reuses the env's recorded one.
+	Profiles []string `json:"profiles,omitempty"`
 	// NoWait parks the env before provisioning when no slot of the env lock is free (PRD 013 FR-8); Timeout bounds
 	// the wait otherwise (a Go duration; empty is 10m).
 	NoWait  bool   `json:"no_wait,omitempty"`

@@ -4,7 +4,7 @@
     {
       "severity": "warning",
       "key": "services.legacy",
-      "message": "services.legacy = false only makes sense in a profile or spwn.local.toml; the service is disabled",
+      "message": "services.legacy = false only makes sense in spwn.local.toml; the service is disabled",
       "file": "../config/testdata/check_mixed.toml",
       "line": 4,
       "column": 1
@@ -19,8 +19,8 @@
     },
     {
       "severity": "error",
-      "key": "services.api.stage",
-      "message": "must be one of \"infra\", \"app\"; got \"infr\" (did you mean \"infra\"?)",
+      "key": "services.api.restart",
+      "message": "must be one of \"no\", \"on-failure\"; got \"on-failur\" (did you mean \"on-failure\"?)",
       "file": "../config/testdata/check_mixed.toml",
       "line": 8,
       "column": 1

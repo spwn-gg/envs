@@ -36,11 +36,11 @@ var update = flag.Bool("update", false, "rewrite golden files")
 
 func sampleInput(active int) Input {
 	return Input{EnvID: "01JF0000000000000000000000", Slug: "k7mq", Project: "orders", Parent: "abcd",
-		Ports:    map[string]int{"web": 41000, "pg": 41001},
-		URLs:     map[string]string{"web": "http://web.k7mq.localhost:8642"},
-		DataURLs: map[string]string{"pgdata": "postgres://postgres@127.0.0.1:41001/orders"},
-		Tools:    []string{"env_status", "env_lock", "env_unlock"},
-		Notes:    "Run `make test-int` against this env.", LockActive: active}
+		Ports:      map[string]int{"web": 41000, "pg": 41001},
+		URLs:       map[string]string{"web": "http://web.k7mq.localhost:8642"},
+		VolumeURLs: map[string]string{"pgdata": "postgres://postgres@127.0.0.1:41001/orders"},
+		Tools:      []string{"env_status", "env_lock", "env_unlock"},
+		Notes:      "Run `make test-int` against this env.", LockActive: active}
 }
 
 func TestRenderGolden(t *testing.T) {

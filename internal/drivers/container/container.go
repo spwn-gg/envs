@@ -251,7 +251,11 @@ func (d *Driver) Start(ctx context.Context, svc drivers.Service) (drivers.Status
 		args = append(args, "--publish", fmt.Sprintf("127.0.0.1:%d:%d", p.Host, p.Container))
 	}
 	for _, m := range c.Mounts {
-		args = append(args, "--mount", "type=bind,source="+m.Source+",target="+m.Target)
+		mount := "type=bind,source=" + m.Source + ",target=" + m.Target
+		if m.ReadOnly {
+			mount += ",readonly"
+		}
+		args = append(args, "--mount", mount)
 	}
 	for _, v := range c.Volumes {
 		args = append(args, "--volume", v)

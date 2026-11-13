@@ -28,18 +28,18 @@ func TestPostgresForkConsistency(t *testing.T) {
 	spec := testSpec(root)
 	spec.Name = "pgproof"
 	spec.Fork = config.Fork{Worktree: "shared", Branch: "spwn/{{ env.slug }}"}
-	addPort(spec, "pg", config.ProtocolTCP)
-	pgSvc := &config.Service{Name: "postgres", Driver: config.DriverProcess, Stage: config.StageInfra,
-		Restart: config.RestartNo, Cwd: "{{ worktree.path }}", StopSignal: "SIGINT", StopTimeout: 30 * time.Second,
-		Run: `[ -f {{ data.pgdata.path }}/PG_VERSION ] || initdb -D {{ data.pgdata.path }} -U postgres --auth=trust >/dev/null; ` +
-			`exec postgres -D {{ data.pgdata.path }} -p {{ ports.pg }} -k /tmp -c listen_addresses=127.0.0.1 -c fsync=on`,
-		Ready: ready(config.Ready{Cmd: "pg_isready -q -h 127.0.0.1 -p {{ ports.pg }}", Timeout: 60 * time.Second})}
+	addPort(spec, "postgres", "pg", config.ProtocolTCP)
+	pgSvc := &config.Service{Name: "postgres", Driver: config.DriverProcess, PortMap: map[int]string{},
+		Restart: config.RestartNo, WorkingDir: "{{ worktree.path }}", StopSignal: "SIGINT", StopGracePeriod: 30 * time.Second,
+		Run: `[ -f {{ volumes.pgdata.path }}/PG_VERSION ] || initdb -D {{ volumes.pgdata.path }} -U postgres --auth=trust >/dev/null; ` +
+			`exec postgres -D {{ volumes.pgdata.path }} -p {{ ports.pg }} -k /tmp -c listen_addresses=127.0.0.1 -c fsync=on`,
+		Healthcheck: healthcheck(config.Healthcheck{Cmd: "pg_isready -q -h 127.0.0.1 -p {{ ports.pg }}", Timeout: 60 * time.Second})}
 	spec.Services["postgres"] = pgSvc
-	addData(spec, "pgdata", "postgres", "empty").URL = "postgres://postgres@127.0.0.1:{{ ports.pg }}/postgres?sslmode=disable"
+	addVolume(spec, "pgdata", "postgres", "empty").URL = "postgres://postgres@127.0.0.1:{{ ports.pg }}/postgres?sslmode=disable"
 	addHook(spec, config.HookProvision, "schema",
-		`psql -q -h 127.0.0.1 -p {{ ports.pg }} -U postgres -c "create table if not exists t (id bigserial primary key, v int not null)"`)
-	loader := &config.Service{Name: "loader", Driver: config.DriverProcess, Stage: config.StageApp,
-		Restart: config.RestartNo, Cwd: "{{ worktree.path }}", StopSignal: "SIGTERM", StopTimeout: 5 * time.Second,
+		`psql -q -h 127.0.0.1 -p {{ ports.pg }} -U postgres -c "create table if not exists t (id bigserial primary key, v int not null)"`).DependsOn = []string{"postgres"}
+	loader := &config.Service{Name: "loader", Driver: config.DriverProcess, PortMap: map[int]string{},
+		Restart: config.RestartNo, WorkingDir: "{{ worktree.path }}", StopSignal: "SIGTERM", StopGracePeriod: 5 * time.Second,
 		// Children idle: their own inserts would follow recovery's sequence skip-ahead and blur the check below.
 		Run: `[ -n "$SPWN_PARENT_ID" ] && exec sleep 86400; while true; do psql -q -h 127.0.0.1 -p {{ ports.pg }} -U postgres -c "insert into t (v) select g from generate_series(1, 50) g" >/dev/null || exit 1; done`}
 	spec.Services["loader"] = loader

@@ -26,9 +26,9 @@ type Input struct {
 	// Parent is the slug of the env this one was forked from, if any.
 	Parent string
 	Ports  map[string]int
-	// URLs are preview URLs by route; DataURLs are data entries' url values by entry name.
-	URLs     map[string]string
-	DataURLs map[string]string
+	// URLs are preview URLs by route; VolumeURLs are the volumes' url values by volume name.
+	URLs       map[string]string
+	VolumeURLs map[string]string
 	// Tools are the MCP tools the agent can call.
 	Tools []string
 	// Notes is the repo's [agent] notes.
@@ -77,7 +77,7 @@ func Render(in Input) []byte {
 	if in.Parent != "" {
 		fmt.Fprintf(&b, ", forked from `%s`", in.Parent)
 	}
-	b.WriteString(". Its services, data, ports and URLs are yours alone; other worktrees have their own.\n")
+	b.WriteString(". Its services, volumes, ports and URLs are yours alone; other worktrees have their own.\n")
 
 	if len(in.Ports) > 0 {
 		b.WriteString("\n## Ports\n\nCode reaches services on 127.0.0.1; preview URLs are for browsers.\n\n")
@@ -86,10 +86,10 @@ func Render(in Input) []byte {
 			fmt.Fprintf(&b, "| %s | 127.0.0.1:%d | %s |\n", n, in.Ports[n], in.URLs[n])
 		}
 	}
-	if len(in.DataURLs) > 0 {
-		b.WriteString("\n## Data\n\n")
-		for _, n := range sortedKeys(in.DataURLs) {
-			fmt.Fprintf(&b, "- %s: `%s`\n", n, in.DataURLs[n])
+	if len(in.VolumeURLs) > 0 {
+		b.WriteString("\n## Volumes\n\n")
+		for _, n := range sortedKeys(in.VolumeURLs) {
+			fmt.Fprintf(&b, "- %s: `%s`\n", n, in.VolumeURLs[n])
 		}
 	}
 	if len(in.Tools) > 0 {
@@ -109,8 +109,8 @@ func Render(in Input) []byte {
 
 - Before a destructive change (a migration, a bulk delete, a risky script), fork the env (` + "`env_fork`" + ` or
   ` + "`spwn fork`" + `) and try it on the copy.
-- After you broke the env's state, reset it (` + "`env_reset`" + ` or ` + "`spwn reset`" + `): its data returns to its base
-  snapshot.
+- After you broke the env's state, reset it (` + "`env_reset`" + ` or ` + "`spwn reset`" + `): its volumes return to their
+  base snapshot.
 - ` + "`spwn status`" + ` and ` + "`spwn logs`" + ` show what runs and why it failed.
 `)
 	if notes := strings.TrimSpace(in.Notes); notes != "" {

@@ -26,7 +26,7 @@ func TestCheckExitCodes(t *testing.T) {
 		{"valid file", []string{"check", filepath.Join(fixtures, "minimal.toml")}, ExitOK, "minimal.toml: ok"},
 		{"full example", []string{"check", filepath.Join(fixtures, "full.toml")}, ExitOK, "full.toml: ok"},
 		{"invalid file", []string{"check", filepath.Join(fixtures, "check_mixed.toml")}, ExitError,
-			`check_mixed.toml:8:1: error: services.api.stage: must be one of "infra", "app"; got "infr" (did you mean "infra"?)`},
+			`check_mixed.toml:8:1: error: services.api.restart: must be one of "no", "on-failure"; got "on-failur" (did you mean "on-failure"?)`},
 		{"directory without spwn.toml", []string{"check", empty}, ExitUsage, "no spwn.toml in"},
 		{"missing path", []string{"check", filepath.Join(empty, "nope.toml")}, ExitUsage, "no such file"},
 		{"two paths", []string{"check", "a", "b"}, ExitUsage, "expected at most one path"},

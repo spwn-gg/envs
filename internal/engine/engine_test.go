@@ -9,10 +9,13 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -60,6 +63,16 @@ func runHelper(mode string) {
 		os.Exit(code)
 	case "sleep":
 		fmt.Println("sleeping")
+		if f := os.Getenv("HELPER_STOPLOG"); f != "" {
+			// Record the stop order: append the name on SIGTERM, then exit.
+			sig := make(chan os.Signal, 1)
+			signal.Notify(sig, syscall.SIGTERM)
+			<-sig
+			fh, _ := os.OpenFile(f, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+			fmt.Fprintf(fh, "%d %s\n", time.Now().UnixNano(), os.Getenv("HELPER_NAME"))
+			fh.Close()
+			os.Exit(0)
+		}
 		time.Sleep(time.Hour)
 	case "writer":
 		// Writes an increasing counter to each file in HELPER_FILES, in order, every 2ms; each write is atomic.
@@ -103,17 +116,18 @@ func testSpec(root string) *config.Spec {
 		Proxy:     config.Proxy{Enabled: true, Domain: "localhost", Host: "{{ route }}.{{ env.slug }}.{{ domain }}", Listen: 8642},
 		Hooks:     map[config.HookPoint][]config.Hook{},
 		Services:  map[string]*config.Service{},
-		Secrets:   config.Secrets{Provider: "env", Required: true},
+		Secrets:   map[string]*config.Secret{},
 		EnvFile:   config.EnvFile{Path: ".spwn/env", Format: "dotenv"},
-		Data:      map[string]*config.Data{},
+		Volumes:   map[string]*config.Volume{},
 		Snapshots: map[string]*config.Snapshot{},
 		Limits:    config.Limits{MaxEnvs: 8},
 		Agent:     config.Agent{MaxForks: 4},
 	}
 }
 
-func addPort(s *config.Spec, name string, proto config.Protocol) {
-	p := config.Port{Name: name, Env: strings.ToUpper(name) + "_PORT", Offset: len(s.Ports), Protocol: proto}
+// addPort declares a port owned by service (which may not exist yet; addContainer fills in the container port).
+func addPort(s *config.Spec, service, name string, proto config.Protocol) {
+	p := config.Port{Name: name, Service: service, Env: strings.ToUpper(name) + "_PORT", Offset: len(s.Ports), Protocol: proto}
 	if proto == config.ProtocolHTTP {
 		p.Route = name
 	}
@@ -126,20 +140,25 @@ func addService(s *config.Spec, name, mode string, env map[string]string) *confi
 		e[k] = v
 	}
 	svc := &config.Service{
-		Name: name, Driver: config.DriverProcess, Stage: config.StageApp, Restart: config.RestartOnFailure,
-		Run: helperBin, Cwd: "{{ worktree.path }}", StopSignal: "SIGTERM", StopTimeout: 5 * time.Second, Env: e,
+		Name: name, Driver: config.DriverProcess, Restart: config.RestartOnFailure, PortMap: map[int]string{},
+		Run: helperBin, WorkingDir: "{{ worktree.path }}", StopSignal: "SIGTERM", StopGracePeriod: 5 * time.Second, Environment: e,
 	}
 	s.Services[name] = svc
 	return svc
 }
 
 func addHook(s *config.Spec, point config.HookPoint, name, run string) *config.Hook {
-	h := config.Hook{Point: point, Name: name, Run: run, Cwd: "{{ worktree.path }}", Timeout: time.Minute, OnFail: config.OnFailAbort}
+	h := config.Hook{Point: point, Name: name, Run: run, WorkingDir: "{{ worktree.path }}", Timeout: time.Minute, OnFail: config.OnFailAbort}
 	s.Hooks[point] = append(s.Hooks[point], h)
 	return &s.Hooks[point][len(s.Hooks[point])-1]
 }
 
-func ready(r config.Ready) *config.Ready {
+// addSecret declares a secret read from the caller's variable from.
+func addSecret(s *config.Spec, name, from string) {
+	s.Secrets[name] = &config.Secret{Name: name, Environment: from, Required: true}
+}
+
+func healthcheck(r config.Healthcheck) *config.Healthcheck {
 	if r.Timeout == 0 {
 		r.Timeout = 10 * time.Second
 	}
@@ -220,13 +239,13 @@ func TestUpServeStatusDown(t *testing.T) {
 	root := t.TempDir()
 	e := newTestEngine(t, t.TempDir())
 	spec := testSpec(root)
-	addPort(spec, "web", config.ProtocolHTTP)
-	addPort(spec, "pg", config.ProtocolTCP)
+	addPort(spec, "web", "web", config.ProtocolHTTP)
+	addPort(spec, "", "pg", config.ProtocolTCP)
 	web := addService(spec, "web", "serve", map[string]string{"HELPER_PORTVAR": "WEB_PORT", "SECRET_TOKEN": "{{ secrets.TOKEN }}"})
-	web.Secrets = true
-	web.Ready = ready(config.Ready{HTTP: "/", Log: "listening on"})
-	spec.Secrets.Refs = map[string]string{"TOKEN": "MY_TOKEN"}
-	spec.EnvFile.Vars = map[string]string{"API_URL": "http://127.0.0.1:{{ ports.web }}"}
+	web.Secrets = []string{"TOKEN"}
+	web.Healthcheck = healthcheck(config.Healthcheck{HTTP: "/", Log: "listening on"})
+	addSecret(spec, "TOKEN", "MY_TOKEN")
+	spec.EnvFile.Environment = map[string]string{"API_URL": "http://127.0.0.1:{{ ports.web }}"}
 	addHook(spec, config.HookCreate, "create", `printenv > {{ state.dir }}/create.env`)
 	addHook(spec, config.HookProvision, "provision", `echo provision >> {{ state.dir }}/order.txt`)
 	addHook(spec, config.HookReady, "ready", `echo ready >> {{ state.dir }}/order.txt`)
@@ -265,7 +284,7 @@ func TestUpServeStatusDown(t *testing.T) {
 	}
 	for _, line := range strings.Split(string(created), "\n") {
 		if strings.HasPrefix(line, "TOKEN=") {
-			t.Errorf("secret TOKEN injected into a hook without secrets = true")
+			t.Errorf("secret TOKEN injected into a hook that does not list it")
 		}
 	}
 	order, _ := os.ReadFile(filepath.Join(root, ".spwn", "order.txt"))
@@ -325,9 +344,9 @@ func TestFourConcurrentEnvsGetDisjointBlocks(t *testing.T) {
 			defer wg.Done()
 			root := t.TempDir()
 			spec := testSpec(root)
-			addPort(spec, "web", config.ProtocolHTTP)
+			addPort(spec, "web", "web", config.ProtocolHTTP)
 			svc := addService(spec, "web", "serve", map[string]string{"HELPER_PORTVAR": "WEB_PORT"})
-			svc.Ready = ready(config.Ready{HTTP: "/"})
+			svc.Healthcheck = healthcheck(config.Healthcheck{HTTP: "/"})
 			results[i].sess, results[i].err = e.Up(ctx, UpOptions{Caller: caller(root), Spec: spec})
 		}()
 	}
@@ -360,8 +379,8 @@ func TestReUpReusesIDAndBlock(t *testing.T) {
 	root := t.TempDir()
 	e := newTestEngine(t, t.TempDir())
 	spec := testSpec(root)
-	addPort(spec, "web", config.ProtocolHTTP)
-	addService(spec, "web", "serve", map[string]string{"HELPER_PORTVAR": "WEB_PORT"}).Ready = ready(config.Ready{HTTP: "/"})
+	addPort(spec, "web", "web", config.ProtocolHTTP)
+	addService(spec, "web", "serve", map[string]string{"HELPER_PORTVAR": "WEB_PORT"}).Healthcheck = healthcheck(config.Healthcheck{HTTP: "/"})
 	ctx := context.Background()
 
 	s1, err := e.Up(ctx, UpOptions{Caller: caller(root), Spec: spec})
@@ -396,41 +415,116 @@ func TestReUpReusesIDAndBlock(t *testing.T) {
 	_ = e.Down(ctx, DownOptions{Caller: caller(root), Worktree: root, Spec: spec})
 }
 
-func TestStageAndDependsOnOrder(t *testing.T) {
+// namesIn reads a start or stop log: one "<nanos> <name>" line per event, in order.
+func namesIn(t *testing.T, path string) []string {
+	t.Helper()
+	names, _ := eventsIn(t, path)
+	return names
+}
+
+// eventsIn reads a start or stop log into names and their timestamps.
+func eventsIn(t *testing.T, path string) ([]string, map[string]time.Time) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading %s: %v", path, err)
+	}
+	var names []string
+	at := map[string]time.Time{}
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		f := strings.Fields(line)
+		name := f[len(f)-1]
+		names = append(names, name)
+		if ns, err := strconv.ParseInt(f[0], 10, 64); err == nil {
+			at[name] = time.Unix(0, ns)
+		}
+	}
+	return names, at
+}
+
+func positions(names []string) map[string]int {
+	pos := map[string]int{}
+	for i, n := range names {
+		pos[n] = i
+	}
+	return pos
+}
+
+// TestProvisionOrder is PRD 014 FR-14: a service a provision hook depends on starts before the hook; services no
+// hook depends on start after every provision hook, in depends_on order; down stops in reverse.
+func TestProvisionOrder(t *testing.T) {
 	root := t.TempDir()
 	e := newTestEngine(t, t.TempDir())
 	spec := testSpec(root)
 	startlog := filepath.Join(root, "starts.log")
-	common := map[string]string{"HELPER_STARTLOG": startlog}
-	infra := addService(spec, "db", "sleep", common)
-	infra.Stage = config.StageInfra
-	infra.Ready = ready(config.Ready{Log: "sleeping"})
-	api := addService(spec, "api", "sleep", common)
-	api.DependsOn = []string{"cache"}
-	api.Ready = ready(config.Ready{Log: "sleeping"})
-	cache := addService(spec, "cache", "sleep", map[string]string{"HELPER_STARTLOG": startlog, "HELPER_DELAY": "300ms"})
-	cache.Ready = ready(config.Ready{Log: "sleeping"})
-	addHook(spec, config.HookProvision, "mark", `echo "$(date +%s%N 2>/dev/null || echo 0) provision" >> `+startlog)
+	stoplog := filepath.Join(root, "stops.log")
+	common := map[string]string{"HELPER_STARTLOG": startlog, "HELPER_STOPLOG": stoplog}
+	for _, name := range []string{"db", "api", "worker"} {
+		svc := addService(spec, name, "sleep", common)
+		svc.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
+		svc.StopGracePeriod = 5 * time.Second
+	}
+	spec.Services["worker"].DependsOn = []string{"api"}
+	// The hook writes "provision" to the start log once db is up; a 300ms delay on api shows worker really waits.
+	spec.Services["api"].Environment["HELPER_DELAY"] = "300ms"
+	addHook(spec, config.HookProvision, "migrate", `echo "$(date +%s%N 2>/dev/null || echo 0) provision" >> `+startlog).DependsOn = []string{"db"}
 
 	ctx := context.Background()
 	sess, err := e.Up(ctx, UpOptions{Caller: caller(root), Spec: spec})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = sess.Stop(ctx); _ = e.Down(ctx, DownOptions{Caller: caller(root), Worktree: root}) }()
+	env := sess.Env()
+	names := namesIn(t, startlog)
+	pos := positions(names)
+	if !(pos["db"] < pos["provision"] && pos["provision"] < pos["api"] && pos["api"] < pos["worker"]) {
+		t.Errorf("start order = %v, want db < provision < api < worker", names)
+	}
+	if env.State != registry.StateRunning {
+		t.Errorf("state = %s", env.State)
+	}
+	if err := e.Down(ctx, DownOptions{Caller: caller(root), Worktree: root, Spec: spec}); err != nil {
+		t.Fatal(err)
+	}
+	// The foreground owner (this test) is alive, so down signals it; it then stops its own services in reverse
+	// start order.
+	_ = sess.Stop(ctx)
+	stops := positions(namesIn(t, stoplog))
+	if !(stops["worker"] < stops["api"] && stops["api"] < stops["db"]) {
+		t.Errorf("stop order = %v, want worker < api < db", namesIn(t, stoplog))
+	}
+	assertGone(t, e, env)
+}
 
-	b, _ := os.ReadFile(startlog)
-	var names []string
-	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
-		f := strings.Fields(line)
-		names = append(names, f[len(f)-1])
+// Without provision hooks the graph is depends_on alone: independent services start together, dependents after.
+func TestDependsOnOrderWithoutHooks(t *testing.T) {
+	root := t.TempDir()
+	e := newTestEngine(t, t.TempDir())
+	spec := testSpec(root)
+	startlog := filepath.Join(root, "starts.log")
+	for _, name := range []string{"a", "b", "c"} {
+		svc := addService(spec, name, "sleep", map[string]string{"HELPER_STARTLOG": startlog})
+		svc.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
 	}
-	pos := map[string]int{}
-	for i, n := range names {
-		pos[n] = i
+	spec.Services["a"].Environment["HELPER_DELAY"] = "300ms"
+	spec.Services["b"].DependsOn = []string{"a"}
+	ctx := context.Background()
+	sess, err := e.Up(ctx, UpOptions{Caller: caller(root), Spec: spec})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !(pos["db"] < pos["provision"] && pos["provision"] < pos["cache"] && pos["cache"] < pos["api"]) {
-		t.Errorf("start order = %v, want db < provision < cache < api", names)
+	defer func() { _ = sess.Stop(ctx); _ = e.Down(ctx, DownOptions{Caller: caller(root), Worktree: root}) }()
+	names, at := eventsIn(t, startlog)
+	pos := positions(names)
+	if !(pos["a"] < pos["b"] && pos["c"] < pos["b"]) {
+		t.Errorf("start order = %v, want a and c before b", names)
+	}
+	// c is independent of a, so it started alongside a, not after a's 300ms readiness delay.
+	if gap := at["b"].Sub(at["c"]); gap < 250*time.Millisecond {
+		t.Errorf("c started only %v before b; it waited for a", gap)
+	}
+	if sess.Env().State != registry.StateRunning {
+		t.Errorf("state = %s", sess.Env().State)
 	}
 }
 
@@ -440,7 +534,7 @@ func TestRestartThenDegraded(t *testing.T) {
 	spec := testSpec(root)
 	addService(spec, "flaky", "exit", map[string]string{"HELPER_CODE": "1", "HELPER_DELAY": "200ms"})
 	steady := addService(spec, "steady", "sleep", nil)
-	steady.Ready = ready(config.Ready{Log: "sleeping"})
+	steady.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -554,23 +648,20 @@ func TestUnsupportedRefusedBeforeAllocation(t *testing.T) {
 			s.Services["pg"] = &config.Service{Name: "pg", Driver: config.DriverCompose}
 		}},
 		"sqlite": {"R18", func(s *config.Spec) {
-			s.Data["cache"] = &config.Data{Name: "cache", Kind: config.DataSQLite}
+			s.Volumes["cache"] = &config.Volume{Name: "cache", Kind: config.VolumeSQLite}
 		}},
 		"secrets": {"R20", func(s *config.Spec) {
-			s.Secrets.Provider = "1password"
-			s.Secrets.Refs = map[string]string{"A": "op://x"}
+			s.Secrets["A"] = &config.Secret{Name: "A", Ref: "op://x", Required: true}
 		}},
-		"profile": {"R22", func(s *config.Spec) {}},
+		"file secrets": {"R20", func(s *config.Spec) {
+			s.Secrets["B"] = &config.Secret{Name: "B", File: ".env.secrets", Required: true}
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			spec := testSpec(root)
 			tc.mut(spec)
-			opts := UpOptions{Caller: caller(root), Spec: spec}
-			if name == "profile" {
-				opts.Profile = "light"
-			}
-			_, err := e.Up(context.Background(), opts)
+			_, err := e.Up(context.Background(), UpOptions{Caller: caller(root), Spec: spec})
 			if !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), tc.req) {
 				t.Fatalf("err = %v, want ErrUnsupported naming %s", err, tc.req)
 			}
@@ -589,7 +680,7 @@ func TestFailureAtEachStepThenDown(t *testing.T) {
 			root := t.TempDir()
 			e := newTestEngine(t, t.TempDir())
 			spec := testSpec(root)
-			addPort(spec, "web", config.ProtocolHTTP)
+			addPort(spec, "web", "web", config.ProtocolHTTP)
 			hook := func(point config.HookPoint) string {
 				if string(point) == failAt {
 					return "exit 1"
@@ -599,23 +690,22 @@ func TestFailureAtEachStepThenDown(t *testing.T) {
 			addHook(spec, config.HookCreate, "c", hook(config.HookCreate))
 			addHook(spec, config.HookProvision, "p", hook(config.HookProvision))
 			addHook(spec, config.HookReady, "r", hook(config.HookReady))
+			spec.Hooks[config.HookProvision][0].DependsOn = []string{"db"}
 			db := addService(spec, "db", "sleep", nil)
-			db.Stage = config.StageInfra
-			db.Ready = ready(config.Ready{Log: "sleeping"})
+			db.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
 			if failAt == "infra" {
-				db.Ready = ready(config.Ready{Log: "never printed", Timeout: 300 * time.Millisecond})
+				db.Healthcheck = healthcheck(config.Healthcheck{Log: "never printed", Timeout: 300 * time.Millisecond})
 			}
 			web := addService(spec, "web", "serve", map[string]string{"HELPER_PORTVAR": "WEB_PORT"})
-			web.Ready = ready(config.Ready{HTTP: "/"})
-			// A data entry, so teardown is checked to remove the data root too (PRD 003).
+			web.Healthcheck = healthcheck(config.Healthcheck{HTTP: "/"})
+			// A volume, so teardown is checked to remove the data root too (PRD 003).
 			src := "empty"
 			if failAt == "data" {
 				src = "snapshot:missing" // no such [snapshots] table: materialization fails
 			}
-			spec.Data["store"] = &config.Data{Name: "store", Kind: config.DataDir, Service: "db",
-				Path: "{{ state.dir }}/data/store", Source: src, Fork: "auto", Quiesce: "auto"}
+			addVolume(spec, "store", "db", src)
 			if failAt == "app" {
-				web.Ready = ready(config.Ready{HTTP: "/", Log: "never printed", Timeout: 300 * time.Millisecond})
+				web.Healthcheck = healthcheck(config.Healthcheck{HTTP: "/", Log: "never printed", Timeout: 300 * time.Millisecond})
 			}
 			ctx := context.Background()
 			s, err := e.Up(ctx, UpOptions{Caller: caller(root), Spec: spec})
@@ -665,4 +755,86 @@ func TestAlreadyUp(t *testing.T) {
 	env.Owner = nil
 	_ = e.deps.Store.Put(ctx, &env)
 	_ = e.Down(ctx, DownOptions{Caller: caller(root), Worktree: root, Spec: spec})
+}
+
+// TestProfiles is PRD 014 FR-20: a profiled service starts only when its profile is selected; without it the service
+// is absent from status and its volume is not materialized; the selection is recorded and a live env refuses another.
+func TestProfiles(t *testing.T) {
+	root := t.TempDir()
+	e := newTestEngine(t, t.TempDir())
+	src := `version = 1
+name = "prof"
+
+[services.web]
+run = ` + helperBin + `
+environment = { SPWN_ENGINE_HELPER = "sleep" }
+healthcheck = { log = "sleeping" }
+
+[services.worker]
+run = ` + helperBin + `
+environment = { SPWN_ENGINE_HELPER = "sleep" }
+healthcheck = { log = "sleeping" }
+volumes = ["queue"]
+profiles = ["full"]
+`
+	path := filepath.Join(root, "spwn.toml")
+	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	load := func(profiles ...string) *config.Spec {
+		t.Helper()
+		spec, diags, err := config.Load(context.Background(), path, config.LoadOptions{Profiles: profiles})
+		if err != nil || spec == nil {
+			t.Fatalf("load %v: %v %v", profiles, err, diags)
+		}
+		return spec
+	}
+	ctx := context.Background()
+
+	plain := load()
+	s, err := e.Up(ctx, UpOptions{Caller: caller(root), Spec: plain})
+	if err != nil {
+		t.Fatalf("up: %v", err)
+	}
+	st, err := e.Status(ctx, "", root, plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Services) != 1 || st.Services[0].Name != "web" || len(st.Volumes) != 0 || len(st.Profiles) != 0 {
+		t.Errorf("without the profile: services %+v volumes %+v profiles %v", st.Services, st.Volumes, st.Profiles)
+	}
+	if exists(filepath.Join(s.Env().DataRoot, "queue")) {
+		t.Errorf("the unselected service's volume was materialized")
+	}
+	// A live env refuses another selection.
+	full := load("full")
+	if _, err := e.Up(ctx, UpOptions{Caller: caller(root), Spec: full, Profiles: []string{"full"}}); err == nil ||
+		!strings.Contains(err.Error(), "profiles none") || !strings.Contains(err.Error(), "selects full") {
+		t.Errorf("up with another selection on a running env: %v", err)
+	}
+	_ = s.Stop(ctx)
+
+	// Down, then up with the profile: the worker starts, its volume exists, the selection is recorded.
+	if err := e.Down(ctx, DownOptions{Caller: caller(root), Worktree: root, Spec: plain}); err != nil {
+		t.Fatal(err)
+	}
+	s, err = e.Up(ctx, UpOptions{Caller: caller(root), Spec: full, Profiles: []string{"full"}})
+	if err != nil {
+		t.Fatalf("up --profile full: %v", err)
+	}
+	defer cleanupEnv(t, e, s, full)
+	st, _ = e.Status(ctx, "", root, full)
+	if len(st.Services) != 2 || len(st.Volumes) != 1 || st.Volumes[0].Name != "queue" || !reflect.DeepEqual(st.Profiles, []string{"full"}) {
+		t.Errorf("with the profile: services %+v volumes %+v profiles %v", st.Services, st.Volumes, st.Profiles)
+	}
+	if got := e.RecordedProfiles(ctx, Target{Worktree: root}); !reflect.DeepEqual(got, []string{"full"}) {
+		t.Errorf("recorded profiles = %v", got)
+	}
+	// A re-up with the same selection is fine; the spec loaded with the recorded selection keeps the worker.
+	_ = s.Stop(ctx)
+	again := load(e.RecordedProfiles(ctx, Target{Worktree: root})...)
+	s, err = e.Up(ctx, UpOptions{Caller: caller(root), Spec: again, Profiles: []string{"full"}})
+	if err != nil || again.Services["worker"] == nil {
+		t.Fatalf("re-up with the recorded selection: %v", err)
+	}
 }

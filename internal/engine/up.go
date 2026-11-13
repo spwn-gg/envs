@@ -65,24 +65,22 @@ func (s *Session) URLs() map[string]string { return urls(s.spec, s.env, s.e) }
 
 // CheckSupported reports the first spec feature this build cannot run, naming the requirement or milestone that
 // adds it (PRD 002 FR-22).
-func CheckSupported(spec *config.Spec, profile string) error {
-	if profile != "" {
-		return fmt.Errorf("--profile: %w (arrives with R22)", ErrUnsupported)
-	}
+func CheckSupported(spec *config.Spec) error {
 	for _, name := range spec.ServiceNames() {
 		switch spec.Services[name].Driver {
 		case config.DriverCompose:
 			return fmt.Errorf("services.%s: compose services %w (arrive with R4)", name, ErrUnsupported)
 		}
 	}
-	for _, name := range sortedKeys(spec.Data) {
-		d := spec.Data[name]
-		if d.Kind == config.DataSQLite {
-			return fmt.Errorf("data.%s: sqlite entries %w (arrive with R18)", name, ErrUnsupported)
+	for _, name := range spec.VolumeNames() {
+		if spec.Volumes[name].Kind == config.VolumeSQLite {
+			return fmt.Errorf("volumes.%s: sqlite volumes %w (arrive with R18)", name, ErrUnsupported)
 		}
 	}
-	if (len(spec.Secrets.Refs) > 0 || len(spec.Secrets.Generate) > 0) && spec.Secrets.Provider != "env" {
-		return fmt.Errorf("secrets provider %q %w (arrives with R20)", spec.Secrets.Provider, ErrUnsupported)
+	for _, name := range sortedKeys(spec.Secrets) {
+		if src := spec.Secrets[name].Source(); src == "file" || src == "ref" {
+			return fmt.Errorf("secrets.%s: %s secrets %w (arrive with R20)", name, src, ErrUnsupported)
+		}
 	}
 	return nil
 }
@@ -101,7 +99,7 @@ func (e *Engine) Up(ctx context.Context, opts UpOptions) (*Session, error) {
 	if spec == nil {
 		return nil, errors.New("up: no spec")
 	}
-	if err := CheckSupported(spec, opts.Profile); err != nil {
+	if err := CheckSupported(spec); err != nil {
 		return nil, err
 	}
 	if err := e.checkRuntime(ctx, spec, opts.Caller); err != nil {
@@ -122,7 +120,7 @@ func (e *Engine) Up(ctx context.Context, opts UpOptions) (*Session, error) {
 			return s, nil
 		}
 	}
-	env, err := e.allocate(ctx, spec)
+	env, err := e.allocateFor(ctx, spec, "", opts.Profiles)
 	if err != nil {
 		return nil, err
 	}
@@ -194,14 +192,10 @@ func (e *Engine) checkNotFrozen(ctx context.Context, env *registry.Env, cliEnv [
 	return nil
 }
 
-// allocate finds or creates the env record for the worktree under the machine-wide lock and claims it for Self.
-func (e *Engine) allocate(ctx context.Context, spec *config.Spec) (*registry.Env, error) {
-	return e.allocateFor(ctx, spec, "")
-}
-
-// allocateFor is allocate for the env with id, or for the worktree's primary env when id is empty. A resumed child
-// that shares its parent's worktree is found by id (PRD 013).
-func (e *Engine) allocateFor(ctx context.Context, spec *config.Spec, id string) (*registry.Env, error) {
+// allocateFor finds or creates the env record for the worktree (or the env with id: a resumed child that shares its
+// parent's worktree, PRD 013) under the machine-wide lock and claims it for Self. profiles is the selection the
+// spec was loaded with; it is recorded, and a live env with another selection is refused (PRD 014 FR-20).
+func (e *Engine) allocateFor(ctx context.Context, spec *config.Spec, id string, profiles []string) (*registry.Env, error) {
 	release, err := e.deps.Store.Lock(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("locking registry: %w", err)
@@ -234,10 +228,15 @@ func (e *Engine) allocateFor(ctx context.Context, spec *config.Spec, id string) 
 		if err := e.claimable(ctx, env, nil); err != nil {
 			return nil, err
 		}
+		if liveState(env.State) && !sameProfiles(env.Profiles, profiles) {
+			return nil, fmt.Errorf("env %s is %s with profiles %s; this up selects %s (bring it down to change the selection)",
+				env.Slug, env.State, describeProfiles(env.Profiles), describeProfiles(profiles))
+		}
 	}
 	if env == nil {
 		env = e.newEnv(spec, all, now)
 	}
+	env.Profiles = append([]string(nil), profiles...)
 	if err := checkMaxEnvs(spec, all, env.ID); err != nil {
 		return nil, err
 	}
@@ -360,15 +359,7 @@ func (s *Session) bringUp(ctx context.Context, caller Caller, lc lifecycle) erro
 			return err
 		}
 	}
-	if err := s.startStage(ctx, config.StageInfra); err != nil {
-		return err
-	}
-	s.setState(ctx, registry.StateProvisioning)
-	if err := s.runHooks(ctx, config.HookProvision); err != nil {
-		return err
-	}
-	s.setState(ctx, registry.StateStarting)
-	if err := s.startStage(ctx, config.StageApp); err != nil {
+	if err := s.startWorld(ctx); err != nil {
 		return err
 	}
 	if lc.postReset {
@@ -438,7 +429,7 @@ func (s *Session) fail(err error) {
 
 // runHooks runs every hook at point with rendered fields and the env's environment.
 func (s *Session) runHooks(ctx context.Context, point config.HookPoint) error {
-	list, err := s.e.renderHooks(s.spec, s.wc, point)
+	list, err := s.e.renderHooks(s.spec, s.wc, point, s.spec.Hooks[point]...)
 	if err != nil {
 		return &StepError{Step: string(point), Err: err}
 	}
@@ -448,9 +439,10 @@ func (s *Session) runHooks(ctx context.Context, point config.HookPoint) error {
 	return s.e.execHooks(ctx, s.spec, s.wc, point, list, s.log)
 }
 
-func (e *Engine) renderHooks(spec *config.Spec, wc *worldContext, point config.HookPoint) ([]hooks.Hook, error) {
+// renderHooks renders the given hooks of point (all of them, for most callers) into runnable hooks.
+func (e *Engine) renderHooks(spec *config.Spec, wc *worldContext, point config.HookPoint, list ...config.Hook) ([]hooks.Hook, error) {
 	var out []hooks.Hook
-	for _, h := range spec.Hooks[point] {
+	for _, h := range list {
 		if h.Disabled {
 			continue
 		}
@@ -459,40 +451,31 @@ func (e *Engine) renderHooks(spec *config.Spec, wc *worldContext, point config.H
 			return nil, fmt.Errorf("hook %q run: %w", h.Name, err)
 		}
 		out = append(out, hooks.Hook{Name: h.Name, Run: run, HashKey: h.Run, Inputs: h.Inputs, Timeout: h.Timeout,
-			OnFail: hooks.OnFail(h.OnFail), Secrets: h.Secrets})
+			OnFail: hooks.OnFail(h.OnFail), Secrets: len(h.Secrets) > 0})
 		last := &out[len(out)-1]
-		if h.In != "" {
-			if last.Exec, err = e.inHookExec(wc, h, wc.caller); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		if last.Dir, err = wc.render(h.Cwd, false); err != nil {
-			return nil, fmt.Errorf("hook %q cwd: %w", h.Name, err)
+		if last.Dir, err = wc.render(h.WorkingDir, nil); err != nil {
+			return nil, fmt.Errorf("hook %q working_dir: %w", h.Name, err)
 		}
 		if last.Dir != "" && !filepath.IsAbs(last.Dir) {
 			last.Dir = filepath.Join(spec.Root, last.Dir)
 		}
-		for _, k := range sortedKeys(h.Env) {
-			v, err := wc.render(h.Env[k], h.Secrets)
+		for _, k := range sortedKeys(h.Environment) {
+			v, err := wc.render(h.Environment[k], h.Secrets)
 			if err != nil {
-				return nil, fmt.Errorf("hook %q env.%s: %w", h.Name, k, err)
+				return nil, fmt.Errorf("hook %q environment.%s: %w", h.Name, k, err)
 			}
 			last.Env = append(last.Env, k+"="+v)
 		}
-		if h.Secrets {
-			for _, k := range sortedKeys(wc.secrets) {
-				last.Env = append(last.Env, k+"="+wc.secrets[k])
-			}
-		}
+		last.Env = append(last.Env, wc.secretEnv(h.Secrets)...)
 	}
 	return out, nil
 }
 
-// hashDir is where a hook point's inputs hashes live: provision hashes describe the data, so they live in the
-// env's data root and travel with it (PRD 003 decision); the rest live in the env's state directory.
+// hashDir is where a hook point's inputs hashes live: provision and post_start hashes describe the data, so they
+// live in the env's data root and travel with it (PRD 003 decision, PRD 014 FR-15); the rest live in the env's
+// state directory.
 func hashDir(env *registry.Env, point config.HookPoint) string {
-	if point == config.HookProvision && env.DataRoot != "" {
+	if (point == config.HookProvision || point == postStartPoint) && env.DataRoot != "" {
 		return filepath.Join(env.DataRoot, ".hooks")
 	}
 	return filepath.Join(stateDirOf(env), "hooks")
@@ -539,60 +522,92 @@ func (e *Engine) execHooks(ctx context.Context, spec *config.Spec, wc *worldCont
 	return nil
 }
 
-// startStage starts every process service in stage, honouring depends_on, and waits for readiness. Services whose
-// dependencies are ready start together.
-func (s *Session) startStage(ctx context.Context, stage config.Stage) error {
-	pending := map[string]*config.Service{}
-	for _, name := range s.spec.ServiceNames() {
-		svc := s.spec.Services[name]
-		if svc.Stage == stage && (svc.Driver == config.DriverProcess || svc.Driver == config.DriverContainer) {
-			pending[name] = svc
+// startWorld starts the env's services and runs its provision hooks in one dependency graph (PRD 014 FR-14): a
+// node starts as soon as every node it depends on is done, independent nodes run together, a service is done once
+// its health check has passed. The env is provisioning from the first provision hook to the last.
+func (s *Session) startWorld(ctx context.Context) error {
+	g := s.spec.StartGraph()
+	type result struct {
+		node string
+		err  error
+	}
+	results := make(chan result)
+	pending := map[string]bool{}
+	done := map[string]bool{}
+	hooksLeft := 0
+	for _, n := range g.Nodes {
+		pending[n] = true
+		if config.IsHook(n) {
+			hooksLeft++
 		}
 	}
-	ready := map[string]bool{}
-	for name, svc := range s.spec.Services {
-		if svc.Stage != stage || svc.Driver == config.DriverExternal {
-			ready[name] = true // earlier stages are ready by now; external services are never started
-		}
-	}
-	for len(pending) > 0 {
-		var batch []*config.Service
-		for _, name := range sortedKeys(pending) {
-			svc := pending[name]
-			ok := true
-			for _, dep := range svc.DependsOn {
-				if !ready[dep] {
-					ok = false
+	s.setState(ctx, registry.StateStarting)
+	running := 0
+	provisioning := false
+	var firstErr error
+	for len(pending) > 0 || running > 0 {
+		if firstErr == nil {
+			for _, n := range g.Nodes {
+				if !pending[n] {
+					continue
 				}
+				ready := true
+				for _, d := range g.Deps[n] {
+					if !done[d] {
+						ready = false
+						break
+					}
+				}
+				if !ready {
+					continue
+				}
+				delete(pending, n)
+				running++
+				if i := config.HookIndex(n); i >= 0 {
+					if !provisioning {
+						provisioning = true
+						s.setState(ctx, registry.StateProvisioning)
+					}
+					go func() { results <- result{n, s.runProvisionHook(ctx, i)} }()
+					continue
+				}
+				svc := s.spec.Services[n]
+				go func() { results <- result{n, s.startService(ctx, svc)} }()
 			}
-			if ok {
-				batch = append(batch, svc)
+			if running == 0 && len(pending) > 0 {
+				return &StepError{Step: "start", Err: errors.New("depends_on cycle or unknown dependency")}
 			}
 		}
-		if len(batch) == 0 {
-			return &StepError{Step: "start " + string(stage), Err: errors.New("depends_on cycle or unknown dependency")}
+		if running == 0 {
+			break
 		}
-		errs := make([]error, len(batch))
-		var wg sync.WaitGroup
-		for i, svc := range batch {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				errs[i] = s.startService(ctx, svc)
-			}()
+		r := <-results
+		running--
+		done[r.node] = true
+		if r.err != nil && firstErr == nil {
+			firstErr = r.err
 		}
-		wg.Wait()
-		for _, err := range errs {
-			if err != nil {
-				return err
+		if config.IsHook(r.node) {
+			if hooksLeft--; hooksLeft == 0 && firstErr == nil {
+				provisioning = false
+				s.setState(ctx, registry.StateStarting)
 			}
-		}
-		for _, svc := range batch {
-			ready[svc.Name] = true
-			delete(pending, svc.Name)
 		}
 	}
-	return nil
+	return firstErr
+}
+
+// runProvisionHook runs the i-th provision hook (skipping a disabled one) with the point's hashing and logging.
+func (s *Session) runProvisionHook(ctx context.Context, i int) error {
+	h := s.spec.Hooks[config.HookProvision][i]
+	if h.Disabled {
+		return nil
+	}
+	list, err := s.e.renderHooks(s.spec, s.wc, config.HookProvision, h)
+	if err != nil {
+		return &StepError{Step: string(config.HookProvision), Err: err}
+	}
+	return s.e.execHooks(ctx, s.spec, s.wc, config.HookProvision, list, s.log)
 }
 
 // buildService renders a service into a driver service.
@@ -604,14 +619,14 @@ func (s *Session) buildService(svc *config.Service) (drivers.Service, error) {
 	if err != nil {
 		return drivers.Service{}, fmt.Errorf("run: %w", err)
 	}
-	cwd, err := s.wc.render(svc.Cwd, false)
+	cwd, err := s.wc.render(svc.WorkingDir, nil)
 	if err != nil {
-		return drivers.Service{}, fmt.Errorf("cwd: %w", err)
+		return drivers.Service{}, fmt.Errorf("working_dir: %w", err)
 	}
 	if cwd != "" && !filepath.IsAbs(cwd) {
 		cwd = filepath.Join(s.spec.Root, cwd)
 	}
-	environ, err := s.wc.environ(svc.Env, svc.Secrets)
+	environ, err := s.wc.environ(svc.Environment, svc.Secrets)
 	if err != nil {
 		return drivers.Service{}, err
 	}
@@ -619,7 +634,7 @@ func (s *Session) buildService(svc *config.Service) (drivers.Service, error) {
 	return drivers.Service{
 		Name: svc.Name, EnvID: s.env.ID, Run: argv, Dir: cwd, Env: environ, Ports: s.env.Ports,
 		LogPath:    filepath.Join(stateDirOf(s.env), "logs", svc.Name+".log"),
-		StopSignal: svc.StopSignal, StopTimeout: svc.StopTimeout,
+		StopSignal: svc.StopSignal, StopTimeout: svc.StopGracePeriod,
 	}, nil
 }
 
@@ -660,6 +675,14 @@ func (s *Session) startService(ctx context.Context, svc *config.Service) error {
 	s.mu.Unlock()
 	_ = s.persist(ctx, false)
 	logf(s.log, "start    %s ready in %s", svc.Name, time.Since(begin).Round(100*time.Millisecond))
+	// post_start runs inside the service once it is healthy; dependents wait for it (PRD 014 FR-15).
+	if err := s.runServiceHooks(ctx, svc, config.PostStart); err != nil {
+		var se *StepError
+		if errors.As(err, &se) {
+			return err
+		}
+		return &StepError{Step: step, Err: err}
+	}
 	return nil
 }
 
@@ -682,6 +705,40 @@ func (s *Session) recordStart(name string, ds *drivers.Service, st drivers.Statu
 	s.env.Services[name] = rec
 }
 
+// sameProfiles reports whether two selections name the same profiles, whatever the order.
+func sameProfiles(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, p := range a {
+		seen[p] = true
+	}
+	for _, p := range b {
+		if !seen[p] {
+			return false
+		}
+	}
+	return true
+}
+
+func describeProfiles(ps []string) string {
+	if len(ps) == 0 {
+		return "none"
+	}
+	return strings.Join(ps, ",")
+}
+
+// RecordedProfiles returns the profile selection the env for target was brought up with, or nil when there is no
+// env; re-up, fork and resume load the spec with it (PRD 014 FR-20).
+func (e *Engine) RecordedProfiles(ctx context.Context, target Target) []string {
+	env, err := e.lookup(ctx, target.ID, target.Worktree)
+	if err != nil || env == nil {
+		return nil
+	}
+	return append([]string(nil), env.Profiles...)
+}
+
 func slicesContains(xs []string, x string) bool {
 	for _, v := range xs {
 		if v == x {
@@ -701,7 +758,7 @@ func (s *Session) tail(ds drivers.Service) []string {
 
 // waitReady runs every readiness check of svc concurrently and fails fast if the process exits first.
 func (s *Session) waitReady(ctx context.Context, svc *config.Service, ds drivers.Service, logOffset int64) error {
-	if svc.Ready == nil {
+	if svc.Healthcheck == nil {
 		return nil
 	}
 	checks, err := s.readyChecks(svc, ds, logOffset)
@@ -738,18 +795,18 @@ func (s *Session) readyChecks(svc *config.Service, ds drivers.Service, logOffset
 	if ds.Container != nil {
 		return s.containerReadyChecks(svc, ds)
 	}
-	r := svc.Ready
+	r := svc.Healthcheck
 	base := probe.Check{Env: ds.Env, Dir: ds.Dir, Interval: r.Interval, Timeout: r.Timeout}
 	var out []probe.Check
 	if r.HTTP != "" {
-		target, err := s.wc.render(r.HTTP, false)
+		target, err := s.wc.render(r.HTTP, nil)
 		if err != nil {
-			return nil, fmt.Errorf("ready.http: %w", err)
+			return nil, fmt.Errorf("healthcheck.http: %w", err)
 		}
 		if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
 			port, ok := s.httpPortFor(svc.Name)
 			if !ok {
-				return nil, fmt.Errorf("ready.http %q: no http port for service %s", r.HTTP, svc.Name)
+				return nil, fmt.Errorf("healthcheck.http %q: service %s declares no http port", r.HTTP, svc.Name)
 			}
 			if !strings.HasPrefix(target, "/") {
 				target = "/" + target
@@ -768,7 +825,7 @@ func (s *Session) readyChecks(svc *config.Service, ds drivers.Service, logOffset
 	if r.Cmd != "" {
 		cmd, err := s.wc.render(r.Cmd, svc.Secrets)
 		if err != nil {
-			return nil, fmt.Errorf("ready.cmd: %w", err)
+			return nil, fmt.Errorf("healthcheck.cmd: %w", err)
 		}
 		c := base
 		c.Kind, c.Target = probe.KindCmd, cmd
@@ -782,13 +839,9 @@ func (s *Session) readyChecks(svc *config.Service, ds drivers.Service, logOffset
 	return out, nil
 }
 
-// httpPortFor picks the port a path-only http check targets: the http port named like the service, else the first
-// http port in declaration order. (PRD 002 decision.)
+// httpPortFor picks the port a path-only http check targets: the service's first http port (spec, PRD 014 FR-11).
 func (s *Session) httpPortFor(service string) (int, bool) {
-	if p, ok := s.spec.Port(service); ok && p.Protocol == config.ProtocolHTTP {
-		return s.env.Ports[p.Name], true
-	}
-	for _, p := range s.spec.Ports {
+	for _, p := range s.spec.PortsOf(service) {
 		if p.Protocol == config.ProtocolHTTP {
 			return s.env.Ports[p.Name], true
 		}
@@ -994,35 +1047,39 @@ func tailFile(path string, n int) []string {
 	return lines
 }
 
-// sortServicesReverseDeps orders names so that dependents come before their dependencies.
+// sortServicesReverseDeps orders the spec's services for stopping: the reverse of the start order (PRD 014 FR-14),
+// so dependents stop before what they depend on.
 func sortServicesReverseDeps(spec *config.Spec) []string {
+	g := spec.StartGraph()
+	batches, ok := g.Order()
 	var order []string
-	seen := map[string]bool{}
-	var visit func(string)
-	visit = func(n string) {
-		if seen[n] {
-			return
+	if ok {
+		for _, batch := range batches {
+			for _, n := range batch {
+				if !config.IsHook(n) {
+					order = append(order, n)
+				}
+			}
 		}
-		seen[n] = true
-		svc, ok := spec.Services[n]
-		if !ok {
-			return
+	} else {
+		// A cycle (which spwn check refuses): a depth-first order over depends_on still stops dependents first.
+		seen := map[string]bool{}
+		var visit func(string)
+		visit = func(n string) {
+			if seen[n] {
+				return
+			}
+			seen[n] = true
+			if svc, ok := spec.Services[n]; ok {
+				for _, d := range svc.DependsOn {
+					visit(d)
+				}
+				order = append(order, n)
+			}
 		}
-		for _, d := range svc.DependsOn {
-			visit(d)
+		for _, n := range spec.ServiceNames() {
+			visit(n)
 		}
-		order = append(order, n)
-	}
-	infra, app := []string{}, []string{}
-	for _, n := range spec.ServiceNames() {
-		if spec.Services[n].Stage == config.StageInfra {
-			infra = append(infra, n)
-		} else {
-			app = append(app, n)
-		}
-	}
-	for _, n := range append(infra, app...) {
-		visit(n)
 	}
 	for i, j := 0, len(order)-1; i < j; i, j = i+1, j-1 {
 		order[i], order[j] = order[j], order[i]

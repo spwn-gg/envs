@@ -27,7 +27,7 @@ func TestMaxEnvs(t *testing.T) {
 		spec := testSpec(root)
 		spec.Limits.MaxEnvs = 2
 		w := addService(spec, "w", "sleep", nil)
-		w.Ready = ready(config.Ready{Log: "sleeping"})
+		w.Healthcheck = healthcheck(config.Healthcheck{Log: "sleeping"})
 		ws = append(ws, &world{root: root, spec: spec})
 	}
 	for _, w := range ws[:2] {

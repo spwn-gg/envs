@@ -492,11 +492,18 @@ func (d *daemon) stream(w http.ResponseWriter, r *http.Request, id string) {
 // jobFor turns a request into a job function and the key that serializes it with other jobs on the same env.
 func (d *daemon) jobFor(ctx context.Context, req api.Request) (job.Func, string, error) {
 	caller := engine.Caller{Environ: req.Environ, Cwd: req.Cwd}
-	loadSpec := func(path string) (*config.Spec, error) {
+	// recorded is the profile selection the env for t was brought up with (PRD 014 FR-20).
+	recorded := func(t api.Target) []string {
+		if env, err := d.lookup(ctx, t); err == nil {
+			return env.Profiles
+		}
+		return nil
+	}
+	loadSpecWith := func(path string, profiles []string) (*config.Spec, error) {
 		if path == "" {
 			return nil, nil
 		}
-		spec, diags, err := config.Load(ctx, path, config.LoadOptions{})
+		spec, diags, err := config.Load(ctx, path, config.LoadOptions{Profiles: profiles, LocalOverrides: true})
 		if err != nil {
 			return nil, err
 		}
@@ -517,7 +524,11 @@ func (d *daemon) jobFor(ctx context.Context, req api.Request) (job.Func, string,
 		if err := json.Unmarshal(req.Args, &a); err != nil {
 			return nil, "", err
 		}
-		spec, err := loadSpec(a.Spec)
+		profiles := a.Profiles
+		if len(profiles) == 0 && a.Spec != "" {
+			profiles = recorded(api.Target{Worktree: filepath.Dir(a.Spec)})
+		}
+		spec, err := loadSpecWith(a.Spec, profiles)
 		if err != nil {
 			return nil, "", err
 		}
@@ -526,7 +537,7 @@ func (d *daemon) jobFor(ctx context.Context, req api.Request) (job.Func, string,
 			return nil, "", err
 		}
 		return func(ctx context.Context, log func(string)) (any, error) {
-			sess, err := d.eng.Up(ctx, engine.UpOptions{Caller: caller, Spec: spec, Profile: a.Profile, Log: lineWriter(log),
+			sess, err := d.eng.Up(ctx, engine.UpOptions{Caller: caller, Spec: spec, Profiles: profiles, Log: lineWriter(log),
 				Lock: &engine.LockRequest{NoWait: a.NoWait, Timeout: timeout}})
 			if err != nil {
 				return nil, err
@@ -541,7 +552,7 @@ func (d *daemon) jobFor(ctx context.Context, req api.Request) (job.Func, string,
 		if err := json.Unmarshal(req.Args, &a); err != nil {
 			return nil, "", err
 		}
-		spec, err := loadSpec(a.Spec)
+		spec, err := loadSpecWith(a.Spec, recorded(a.Target))
 		if err != nil {
 			return nil, "", err
 		}
@@ -562,7 +573,7 @@ func (d *daemon) jobFor(ctx context.Context, req api.Request) (job.Func, string,
 		if err := json.Unmarshal(req.Args, &a); err != nil {
 			return nil, "", err
 		}
-		spec, err := loadSpec(a.Spec)
+		spec, err := loadSpecWith(a.Spec, recorded(a.Target))
 		if err != nil {
 			return nil, "", err
 		}
@@ -584,7 +595,7 @@ func (d *daemon) jobFor(ctx context.Context, req api.Request) (job.Func, string,
 		if err := json.Unmarshal(req.Args, &a); err != nil {
 			return nil, "", err
 		}
-		spec, err := loadSpec(a.Spec)
+		spec, err := loadSpecWith(a.Spec, recorded(a.Target))
 		if err != nil {
 			return nil, "", err
 		}
@@ -598,7 +609,7 @@ func (d *daemon) jobFor(ctx context.Context, req api.Request) (job.Func, string,
 		if err := json.Unmarshal(req.Args, &a); err != nil {
 			return nil, "", err
 		}
-		spec, _ := loadSpec(a.Spec) // a spec that no longer loads only skips teardown hooks
+		spec, _ := loadSpecWith(a.Spec, recorded(a.Target)) // a spec that no longer loads only skips teardown hooks
 		return func(ctx context.Context, log func(string)) (any, error) {
 			err := d.eng.Down(ctx, engine.DownOptions{Caller: caller, ID: a.ID, Worktree: a.Target.Worktree, Spec: spec,
 				Force: a.Force, RemoveWorktree: a.RemoveWorktree, Log: lineWriter(log)})
@@ -612,7 +623,7 @@ func (d *daemon) jobFor(ctx context.Context, req api.Request) (job.Func, string,
 		if err := json.Unmarshal(req.Args, &a); err != nil {
 			return nil, "", err
 		}
-		spec, err := loadSpec(a.Spec)
+		spec, err := loadSpecWith(a.Spec, recorded(a.Target))
 		if err != nil {
 			return nil, "", err
 		}

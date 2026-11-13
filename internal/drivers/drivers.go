@@ -95,6 +95,8 @@ type PortPublish struct {
 type Mount struct {
 	Source string
 	Target string
+	// ReadOnly mounts the path read-only (a ":ro" volume entry).
+	ReadOnly bool
 }
 
 // Status is a driver's view of one service.

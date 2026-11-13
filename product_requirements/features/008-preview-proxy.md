@@ -105,6 +105,9 @@ api.p2xd.localhost      -> 127.0.0.1:41240   p2xd  api
 
 ## Open questions / decisions
 
+- **2026-11-12:** the schema moved to the Compose shape with [PRD 014](014-compose-shaped-schema.md); `[ports.<name>]`
+  is now an entry of the owning service's `ports` array, with the same `proxy` key.
+
 - **Decision (proposed):** keep the original `Host` header (FR-6). Redirects, cookies and absolute URLs the app
   builds then point back at the preview URL. Some dev servers check the host (Vite's `server.allowedHosts`, webpack
   `allowedHosts`); `spwn init` and the docs will tell users to allow `.localhost`.

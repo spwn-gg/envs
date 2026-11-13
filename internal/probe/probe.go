@@ -24,7 +24,7 @@ var ErrTimeout = errors.New("readiness check timed out")
 // Kind is the type of a readiness check.
 type Kind string
 
-// Readiness check kinds, as in spwn.toml's ready = { ... }.
+// Readiness check kinds, as in spwn.toml's healthcheck = { ... }.
 const (
 	KindHTTP Kind = "http"
 	KindTCP  Kind = "tcp"

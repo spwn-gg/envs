@@ -1,0 +1,121 @@
+# spwn.toml — example: Go API + worker, Postgres, Redis
+# Spec v1 (draft). Every env gets its own ports, a forked Postgres, a
+# fresh Redis, per-env secrets and http://api.<slug>.localhost.
+
+version = 1
+name = "orders"
+
+# ── Ports ──
+[ports.api]
+env = "PORT"                     # api listens on $PORT
+
+[ports.metrics]
+proxy = false                    # http, but no preview URL
+
+[ports.pg]
+protocol = "tcp"
+env = "PGPORT"
+
+[ports.redis]
+protocol = "tcp"
+
+# ── Hooks ──
+[[hooks.create]]
+name = "go deps"
+run = "go mod download"
+inputs = ["go.sum"]              # skipped when go.sum is unchanged
+
+[[hooks.provision]]
+name = "migrate"
+run = "go run ./cmd/migrate up"  # DATABASE_URL comes from [env_file]
+inputs = ["db/migrations/**"]
+
+[[hooks.post_fork]]
+name = "rekey tenants"
+run = "go run ./cmd/devtools rekey --env {{ env.slug }}"
+
+[[hooks.teardown]]
+name = "keep test artifacts"
+run = "mkdir -p artifacts && cp -r .spwn/logs artifacts/{{ env.slug }}"
+on_fail = "warn"
+
+# ── Services ──
+[services.postgres]
+stage = "infra"
+image = "postgres:17"
+ports = { 5432 = "pg" }
+env = { POSTGRES_PASSWORD = "dev", POSTGRES_DB = "orders" }
+data = "pgdata"
+ready = { cmd = "pg_isready -h 127.0.0.1 -p {{ ports.pg }}" }
+
+[services.redis]
+stage = "infra"
+image = "redis:7"
+ports = { 6379 = "redis" }
+data = "redisdata"
+ready = { tcp = "redis" }
+
+[services.api]
+run = "go run ./cmd/api"
+secrets = true
+ready = { http = "/healthz", timeout = "90s" }
+
+[services.worker]
+run = "go run ./cmd/worker"
+depends_on = ["api"]
+secrets = true
+ready = { log = "worker started" }
+
+# ── Data ──
+[data.pgdata]
+kind = "dir"
+service = "postgres"
+mount = "/var/lib/postgresql/data"
+source = "snapshot:seeded"       # new envs fork the golden snapshot
+fork = "auto"                    # zfs/btrfs snapshot, else APFS/reflink clone
+url = "postgres://postgres:dev@127.0.0.1:{{ ports.pg }}/orders?sslmode=disable"
+
+[data.redisdata]
+kind = "dir"
+service = "redis"
+mount = "/data"
+fork = "empty"                   # cache: children start cold
+
+[snapshots.seeded]
+data = ["pgdata"]
+steps = ["go run ./cmd/seed --fixtures db/seeds/dev.yaml"]
+inputs = ["db/migrations/**", "db/seeds/**", "cmd/seed/**"]
+
+[fork]
+worktree = "clone"               # CoW copy incl. build cache, new branch spwn/<slug>
+
+# ── Secrets and env file ──
+[secrets]
+provider = "1password"
+refs = { STRIPE_KEY = "op://dev/stripe/test-key", SENDGRID_KEY = "op://dev/sendgrid/sandbox" }
+generate = ["SESSION_SECRET"]
+
+[env_file]
+vars = { DATABASE_URL = "{{ data.pgdata.url }}", REDIS_URL = "redis://127.0.0.1:{{ ports.redis }}/0", API_URL = "{{ proxy.api.url }}" }
+
+# ── Agent ──
+[agent]
+include_in = ["CLAUDE.md"]
+notes = """
+Integration tests run against this env: `make test-int` reads .spwn/env.
+Before a risky migration, call env_fork with worktree = "shared" and try it on the copy.
+"""
+
+# ── Limits, profiles, integrations ──
+[limits]
+max_envs = 6
+active = 1
+lock_idle = "20m"
+idle = "2h"
+
+[profiles.light.services]
+worker = false                   # spwn up --profile light
+
+[integrations]
+claude_code = true
+herdr = true

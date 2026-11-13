@@ -1,14 +1,25 @@
-// Package config loads and validates spwn.toml (R1, feature PRD 001).
+// Package config loads and validates spwn.toml (R1, feature PRD 001; Compose-shaped since PRD 014).
 //
 // Responsibility: decode spwn.toml with go-toml/v2, index the position of every
 // key with go-toml's AST parser, decode strictly into Spec with every spec
 // default applied, and run the cross-reference, graph and template checks. All
 // problems come back as Diagnostics with the file, line and column that caused
-// them, collected in one pass.
+// them, collected in one pass. Keys of the earlier shape ([ports.*], [data.*],
+// stage, ready, in, one [secrets] table) get a diagnostic that names their
+// replacement (PRD 014 FR-13).
 //
-// Layering: [profiles.X] tables and spwn.local.toml are parsed and checked for
-// known top-level keys only; merging them arrives with R22. extends is
-// reported as unsupported.
+// Shape: anything a service uses is declared on the service (ports, volume
+// mounts, environment, secrets, profiles, post_start and pre_stop); top-level
+// tables are shared or env-wide things. Spec keeps flat Ports and Volumes with
+// their owning service so the engine and drivers read one place.
+//
+// Layering (merge.go): the .toml bases a file's include lists merge before it,
+// depth first; spwn.local.toml merges last when LoadOptions.LocalOverrides is
+// set. Tables merge key by key, arrays of tables (hooks, ports, post_start,
+// pre_stop) append, other values are replaced, and services.<name> = false
+// disables a service. Every key keeps the file and line of the layer that set
+// it, so diagnostics name that layer. Compose files in include arrive with
+// PRD 010.
 //
 // Invariants:
 //   - Unknown keys are errors, not warnings.

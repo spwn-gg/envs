@@ -174,6 +174,9 @@ installed (and Linux for the ZFS and btrfs numbers), so this PRD stays In progre
 
 ## Open questions / decisions
 
+- **2026-11-12:** the schema moved to the Compose shape with [PRD 014](014-compose-shaped-schema.md); "infra services"
+  (FR-9) now means the services a `provision` hook depends on, and `[data.<name>]` is `[volumes.<name>]`.
+
 - **Decision (approved 2026-11-08):** `pause` (SIGSTOP of the whole process group, `sync`, clone, SIGCONT) is the default
   quiesce on per-file backends, as the design and the spec's decisions section already state.
 - **Decision (approved 2026-11-08):** `stop` quiesce waits for the daemon (FR-4), because in this milestone another process

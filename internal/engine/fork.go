@@ -17,7 +17,7 @@ import (
 	"github.com/spwn-gg/envs/internal/worktree"
 )
 
-// Fork copies the parent env's whole world (data entries, worktree, new ports and URLs) into a child env and brings
+// Fork copies the parent env's whole world (volumes, worktree, new ports and URLs) into a child env and brings
 // the child up, returning the session this process owns for it (PRD 005).
 func (e *Engine) Fork(ctx context.Context, opts ForkOptions) (*Session, *ForkResult, error) {
 	parent, err := e.lookup(ctx, opts.Parent.ID, opts.Parent.Worktree)
@@ -44,7 +44,7 @@ func (e *Engine) Fork(ctx context.Context, opts ForkOptions) (*Session, *ForkRes
 	if pspec == nil {
 		return nil, nil, errors.New("fork: no spec")
 	}
-	if err := CheckSupported(pspec, ""); err != nil {
+	if err := CheckSupported(pspec); err != nil {
 		return nil, nil, err
 	}
 	if err := e.checkRuntime(ctx, pspec, opts.Caller); err != nil {
@@ -61,11 +61,11 @@ func (e *Engine) Fork(ctx context.Context, opts ForkOptions) (*Session, *ForkRes
 	default:
 		return nil, nil, fmt.Errorf("--worktree %q: want clone or shared", mode)
 	}
-	for _, n := range sortedKeys(pspec.Data) {
+	for _, n := range pspec.VolumeNames() {
 		// Stopping a service on purpose needs its supervisor's cooperation, which only a session this process
 		// keeps can give (PRD 007 FR-13).
-		if pspec.Data[n].Quiesce == "stop" && e.session(parent.ID) == nil && !parked {
-			return nil, nil, fmt.Errorf("data.%s: quiesce = \"stop\" needs the env to be supervised by the daemon; it is %w for an env a foreground process owns (use \"pause\")", n, ErrUnsupported)
+		if pspec.Volumes[n].Quiesce == "stop" && e.session(parent.ID) == nil && !parked {
+			return nil, nil, fmt.Errorf("volumes.%s: quiesce = \"stop\" needs the env to be supervised by the daemon; it is %w for an env a foreground process owns (use \"pause\")", n, ErrUnsupported)
 		}
 	}
 
@@ -85,7 +85,7 @@ func (e *Engine) Fork(ctx context.Context, opts ForkOptions) (*Session, *ForkRes
 	if err != nil {
 		return nil, nil, &StepError{Step: "fork", Err: err}
 	}
-	if list, err := e.renderHooks(pspec, pwc, config.HookPreFork); err != nil {
+	if list, err := e.renderHooks(pspec, pwc, config.HookPreFork, pspec.Hooks[config.HookPreFork]...); err != nil {
 		return nil, nil, &StepError{Step: "pre_fork", Err: err}
 	} else if len(list) > 0 {
 		if err := e.execHooks(ctx, pspec, pwc, config.HookPreFork, list, opts.Log); err != nil {
@@ -130,10 +130,10 @@ func (e *Engine) Fork(ctx context.Context, opts ForkOptions) (*Session, *ForkRes
 	var copied, emptied []string
 	for _, n := range sortedKeys(parent.Data) {
 		rec := parent.Data[n]
-		d := pspec.Data[n]
+		v := pspec.Volumes[n]
 		strategy := "auto"
-		if d != nil {
-			strategy = d.Fork
+		if v != nil {
+			strategy = v.Fork
 		}
 		switch strategy {
 		case "shared":
@@ -243,6 +243,7 @@ func (e *Engine) allocateChild(ctx context.Context, spec *config.Spec, parent *r
 	}
 	child := e.newEnv(spec, all, e.deps.Clock.Now())
 	child.Parent, child.Label, child.ForkMode = parent.ID, label, mode
+	child.Profiles = append([]string(nil), parent.Profiles...) // a fork keeps its parent's selection (PRD 014 FR-20)
 	if mode == "clone" {
 		child.Worktree = worktree.Sibling(parent.Worktree, child.Slug)
 		child.StateDir = filepath.Join(child.Worktree, stateDirName)

@@ -4,13 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/spwn-gg/envs/internal/template"
 )
 
-// validate runs the cross-reference and graph checks (FR-8, FR-9) on a decoded spec.
+// validate runs the cross-reference and graph checks (PRD 001 FR-8, FR-9; PRD 014 FR-11) on a decoded spec.
 func (d *decoder) validate(s *Spec, disabled map[string]bool) {
 	services := s.ServiceNames()
 	refService := func(key, posPath, name string) bool {
@@ -25,20 +24,18 @@ func (d *decoder) validate(s *Spec, disabled map[string]bool) {
 		return false
 	}
 	portNames := make([]string, len(s.Ports))
-	hasHTTPPort := false
 	for i, p := range s.Ports {
 		portNames[i] = p.Name
-		hasHTTPPort = hasHTTPPort || p.Protocol == ProtocolHTTP
 	}
 	refPort := func(key, posPath, name string) {
 		if _, ok := s.Port(name); !ok {
 			d.errorAt(key, posPath, "unknown port %q%s", name, suggest(name, portNames))
 		}
 	}
-	dataNames := sortedKeys(s.Data)
-	refData := func(key, posPath, name string) {
-		if s.Data[name] == nil {
-			d.errorAt(key, posPath, "unknown data entry %q%s", name, suggest(name, dataNames))
+	volumeNames := s.VolumeNames()
+	refVolume := func(key, posPath, name string) {
+		if s.Volumes[name] == nil {
+			d.errorAt(key, posPath, "unknown volume %q%s", name, suggest(name, volumeNames))
 		}
 	}
 	snapNames := sortedKeys(s.Snapshots)
@@ -47,55 +44,98 @@ func (d *decoder) validate(s *Spec, disabled map[string]bool) {
 			d.errorAt(key, posPath, "unknown snapshot %q%s", name, suggest(name, snapNames))
 		}
 	}
+	secretNames := sortedKeys(s.Secrets)
+	refSecrets := func(key string, names []string) {
+		seen := map[string]bool{}
+		for i, n := range names {
+			switch {
+			case s.Secrets[n] == nil:
+				d.errorAt(key, elem(key, i), "unknown secret %q; declare it as [secrets.%s]%s", n, n, suggest(n, secretNames))
+			case seen[n]:
+				d.errorAt(key, elem(key, i), "%q is listed twice", n)
+			}
+			seen[n] = true
+		}
+	}
+
+	// Provision hooks by name, for services' depends_on; a name two hooks share is ambiguous.
+	provision := s.Hooks[HookProvision]
+	hookByName := map[string]int{}
+	ambiguous := map[string]bool{}
+	for i, h := range provision {
+		if _, dup := hookByName[h.Name]; dup {
+			ambiguous[h.Name] = true
+			continue
+		}
+		hookByName[h.Name] = i
+	}
+	for name := range ambiguous {
+		delete(hookByName, name)
+	}
+	otherHookPoint := func(name string) HookPoint {
+		for _, point := range HookPoints {
+			if point == HookProvision {
+				continue
+			}
+			for _, h := range s.Hooks[point] {
+				if h.Name == name {
+					return point
+				}
+			}
+		}
+		return ""
+	}
 
 	for _, name := range services {
 		svc := s.Services[name]
 		path := "services." + name
 		dep := joinPath(path, "depends_on")
 		for i, other := range svc.DependsOn {
-			if other == name {
-				d.errorAt(dep, elem(dep, i), "a service cannot depend on itself")
-				continue
-			}
-			if refService(dep, elem(dep, i), other) && svc.Stage == StageInfra && s.Services[other].Stage == StageApp {
-				d.errorAt(dep, elem(dep, i), "infra service %q cannot depend on app service %q; infra starts first", name, other)
+			pos := elem(dep, i)
+			_, isHook := hookByName[other]
+			switch {
+			case other == name:
+				d.errorAt(dep, pos, "a service cannot depend on itself")
+			case s.Services[other] != nil && isHook:
+				d.errorAt(dep, pos, "%q names both a service and a provision hook; rename one", other)
+			case s.Services[other] != nil, isHook:
+			case ambiguous[other]:
+				d.errorAt(dep, pos, "ambiguous hook name %q: two provision hooks share it; set name on them", other)
+			case disabled[other]:
+				d.errorAt(dep, pos, "service %q is disabled", other)
+			case otherHookPoint(other) != "":
+				d.errorAt(dep, pos, "%q is a %s hook; a service can only depend on services and provision hooks", other, otherHookPoint(other))
+			default:
+				d.errorAt(dep, pos, "unknown service or provision hook %q%s", other, suggest(other, append(services, sortedKeys(hookByName)...)))
 			}
 		}
-		for _, cport := range sortedInts(svc.PortMap) {
-			k := joinPath(joinPath(path, "ports"), strconv.Itoa(cport))
-			refPort(k, k, svc.PortMap[cport])
-		}
-		if r := svc.Ready; r != nil {
+		if r := svc.Healthcheck; r != nil {
 			if r.TCP != "" {
-				refPort(joinPath(path, "ready.tcp"), joinPath(path, "ready.tcp"), r.TCP)
+				refPort(joinPath(path, "healthcheck.tcp"), joinPath(path, "healthcheck.tcp"), r.TCP)
 			}
-			if strings.HasPrefix(r.HTTP, "/") && !hasHTTPPort {
-				d.errorf(joinPath(path, "ready.http"), "a path needs an http port in [ports]; use a full URL or declare one")
+			if strings.HasPrefix(r.HTTP, "/") && !hasHTTPPort(s, name) {
+				d.errorf(joinPath(path, "healthcheck.http"), "a path needs an http port on service %q; use a full URL or declare one in its ports", name)
 			}
 		}
-		if svc.Data != "" {
-			refData(joinPath(path, "data"), joinPath(path, "data"), svc.Data)
+		refSecrets(joinPath(path, "secrets"), svc.Secrets)
+		for _, kind := range []ServiceHookKind{PostStart, PreStop} {
+			list := svc.PostStart
+			if kind == PreStop {
+				list = svc.PreStop
+			}
+			for i, h := range list {
+				refSecrets(joinPath(elem(joinPath(path, string(kind)), i), "secrets"), h.Secrets)
+			}
 		}
 	}
 
-	for _, name := range dataNames {
-		e := s.Data[name]
-		path := "data." + name
-		if e.Service != "" {
-			refService(joinPath(path, "service"), joinPath(path, "service"), e.Service)
+	for _, name := range volumeNames {
+		v := s.Volumes[name]
+		path := "volumes." + name
+		if v.Service == "" {
+			d.errorf(path, "is not mounted by any service; add %q to the volumes of the service that owns it", name+":<mount>")
 		}
-		// A container service sees its data only through a bind mount (PRD 006 FR-3).
-		if e.Kind == DataDir && e.Mount == "" {
-			for _, svcName := range sortedKeys(s.Services) {
-				svc := s.Services[svcName]
-				if (svc.Data == name || e.Service == svcName) && (svc.Driver == DriverContainer || svc.Driver == DriverCompose) {
-					d.errorf(path, "is used by %s service %q, which sees it only through a mount; set mount to the path inside the container",
-						svc.Driver, svcName)
-					break
-				}
-			}
-		}
-		if snap := e.SourceSnapshot(); snap != "" {
+		if snap := v.SourceSnapshot(); snap != "" {
 			refSnapshot(joinPath(path, "source"), joinPath(path, "source"), snap)
 		}
 	}
@@ -106,8 +146,8 @@ func (d *decoder) validate(s *Spec, disabled map[string]bool) {
 		if snap.From != "empty" {
 			refSnapshot(joinPath(path, "from"), joinPath(path, "from"), snap.From)
 		}
-		for i, n := range snap.Data {
-			refData(joinPath(path, "data"), elem(joinPath(path, "data"), i), n)
+		for i, n := range snap.Volumes {
+			refVolume(joinPath(path, "volumes"), elem(joinPath(path, "volumes"), i), n)
 		}
 		for i, n := range snap.Services {
 			refService(joinPath(path, "services"), elem(joinPath(path, "services"), i), n)
@@ -116,94 +156,59 @@ func (d *decoder) validate(s *Spec, disabled map[string]bool) {
 
 	for _, point := range HookPoints {
 		for i, h := range s.Hooks[point] {
-			if h.In == "" {
-				continue
+			hp := elem("hooks."+string(point), i)
+			dep := joinPath(hp, "depends_on")
+			for j, n := range h.DependsOn {
+				refService(dep, elem(dep, j), n)
 			}
-			k := joinPath(elem("hooks."+string(point), i), "in")
-			if point == HookCreate {
-				// create hooks run before any service starts, so there is no container to run in (PRD 006 FR-11).
-				d.errorf(k, "create hooks run before services start; use provision or a later hook point to run inside %q", h.In)
-				continue
-			}
-			if refService(k, k, h.In) {
-				if drv := s.Services[h.In].Driver; drv != DriverContainer && drv != DriverCompose {
-					d.errorf(k, "service %q is a %s service; in needs a container or compose service", h.In, drv)
-				}
+			refSecrets(joinPath(hp, "secrets"), h.Secrets)
+			if point == HookProvision && len(h.DependsOn) == 0 && len(s.Services) > 0 {
+				d.warnf(hp, "provision hook %q has no depends_on, so no service is up when it runs and every service waits for it; add depends_on = [\"<service>\"] if it needs one", h.Name)
 			}
 		}
 	}
+	refSecrets("env_file.secrets", s.EnvFile.Secrets)
 
 	for i, n := range s.Agent.ExecServices {
 		refService("agent.exec_services", elem("agent.exec_services", i), n)
 	}
 
-	points := make([]string, len(HookPoints))
-	for i, p := range HookPoints {
-		points[i] = string(p)
-	}
-	for _, name := range sortedKeys(s.Profiles) {
-		path := "profiles." + name
-		raw := s.Profiles[name].Raw
-		if m, ok := raw["services"].(map[string]any); ok {
-			for _, svc := range sortedKeys(m) {
-				k := joinPath(joinPath(path, "services"), svc)
-				if s.Services[svc] == nil && !disabled[svc] {
-					d.errorf(k, "unknown service %q%s", svc, suggest(svc, services))
-				}
-			}
-		}
-		if m, ok := raw["hooks"].(map[string]any); ok {
-			for _, p := range sortedKeys(m) {
-				if !contains(points, p) {
-					d.errorf(joinPath(joinPath(path, "hooks"), p), "unknown hook point %q%s", p, suggest(p, points))
-				}
-			}
-		}
-	}
-
-	d.checkDependsOnCycles(s)
+	d.checkStartCycles(s)
 	d.checkSnapshotCycles(s)
 }
 
-func (d *decoder) checkDependsOnCycles(s *Spec) {
-	const (
-		unvisited = iota
-		visiting
-		done
-	)
-	state := map[string]int{}
-	reported := map[string]bool{}
-	var stack []string
-	var visit func(name string)
-	visit = func(name string) {
-		state[name] = visiting
-		stack = append(stack, name)
-		for _, dep := range s.Services[name].DependsOn {
-			if s.Services[dep] == nil || dep == name {
-				continue
-			}
-			switch state[dep] {
-			case visiting:
-				i := indexOf(stack, dep)
-				cycle := append(append([]string(nil), stack[i:]...), dep)
-				members := append([]string(nil), stack[i:]...)
-				sort.Strings(members)
-				if key := strings.Join(members, ","); !reported[key] {
-					reported[key] = true
-					d.errorf("services."+cycle[0]+".depends_on", "depends_on cycle: %s", strings.Join(cycle, " -> "))
-				}
-			case unvisited:
-				visit(dep)
-			}
-		}
-		stack = stack[:len(stack)-1]
-		state[name] = done
-	}
-	for _, name := range s.ServiceNames() {
-		if state[name] == unvisited {
-			visit(name)
+// hasHTTPPort reports whether the service declares an http port (the spec: a path uses the service's first one).
+func hasHTTPPort(s *Spec, service string) bool {
+	for _, p := range s.PortsOf(service) {
+		if p.Protocol == ProtocolHTTP {
+			return true
 		}
 	}
+	return false
+}
+
+// checkStartCycles reports a cycle in the start graph, naming its chain.
+func (d *decoder) checkStartCycles(s *Spec) {
+	g := s.StartGraph()
+	cycle := g.Cycle()
+	if cycle == nil {
+		return
+	}
+	display := func(n string) string {
+		if i := HookIndex(n); i >= 0 {
+			return fmt.Sprintf("provision hook %q", s.Hooks[HookProvision][i].Name)
+		}
+		return n
+	}
+	names := make([]string, len(cycle))
+	for i, n := range cycle {
+		names[i] = display(n)
+	}
+	key := "services." + cycle[0] + ".depends_on"
+	if IsHook(cycle[0]) {
+		key = cycle[0] + ".depends_on"
+	}
+	d.errorf(key, "depends_on cycle: %s", strings.Join(names, " -> "))
 }
 
 func (d *decoder) checkSnapshotCycles(s *Spec) {
@@ -229,20 +234,24 @@ func (d *decoder) checkSnapshotCycles(s *Spec) {
 
 // templateScope says which names a string may use besides the static ones.
 type templateScope struct {
-	// secrets is "" when secrets are allowed, otherwise the message explaining why not.
-	secrets string
+	// target describes the owner of the string for secret diagnostics ("service \"api\""); empty when secrets are
+	// not available at all.
+	target string
+	// secrets are the secret names the target lists.
+	secrets map[string]bool
 	extras  map[string]bool
 }
 
 // contextOnly are names that exist only inside one key.
-var contextOnly = map[string]string{"route": "proxy.host", "domain": "proxy.host", "ref": "secrets.run", "name": "compose.project"}
+var contextOnly = map[string]string{"route": "proxy.host", "domain": "proxy.host"}
 
-const secretsElsewhere = "secrets are only available in services and hooks with secrets = true, or in [env_file] vars with include_secrets = true"
+const secretsElsewhere = "secrets are only available in services, hooks, post_start and pre_stop entries that list them in secrets, and in [env_file] environment for the secrets [env_file] lists"
 
-// checkTemplates validates every {{ name }} in every string of the document against the spec (FR-10).
-func (d *decoder) checkTemplates(s *Spec, raw map[string]any, hookSecrets map[string]bool) {
+// checkTemplates validates every {{ name }} in every string of the document against the spec (PRD 001 FR-10,
+// PRD 014 FR-10).
+func (d *decoder) checkTemplates(s *Spec, raw map[string]any) {
 	known := map[string]bool{
-		"env.id": true, "env.slug": true, "env.parent": true, "worktree.path": true,
+		"name": true, "env.id": true, "env.slug": true, "env.parent": true, "worktree.path": true,
 		"git.branch": true, "git.sha": true, "state.dir": true,
 	}
 	for _, p := range s.Ports {
@@ -254,22 +263,22 @@ func (d *decoder) checkTemplates(s *Spec, raw map[string]any, hookSecrets map[st
 	for name := range s.Services {
 		known["services."+name+".host"] = true
 	}
-	for name, e := range s.Data {
-		if e.Kind == DataDir || e.Kind == DataSQLite {
-			known["data."+name+".path"] = true
+	for name, v := range s.Volumes {
+		known["volumes."+name+".path"] = true
+		if v.URL != "" {
+			known["volumes."+name+".url"] = true
 		}
-		if e.URL != "" {
-			known["data."+name+".url"] = true
-		}
-	}
-	secretNames := map[string]bool{}
-	for n := range s.Secrets.Refs {
-		secretNames[n] = true
-	}
-	for _, n := range s.Secrets.Generate {
-		secretNames[n] = true
 	}
 	knownList := sortedKeys(known)
+	// A file in the earlier shape has its ports under [ports.*], already reported (FR-13); their templates are not
+	// also unknown names.
+	if legacyPorts, ok := raw["ports"].(map[string]any); ok {
+		for name := range legacyPorts {
+			known["ports."+name] = true
+			known["proxy."+name+".url"] = true
+		}
+	}
+	secretNames := sortedKeys(s.Secrets)
 
 	checkString := func(path, str string, scope templateScope) {
 		exprs, err := template.Parse(str)
@@ -291,19 +300,25 @@ func (d *decoder) checkTemplates(s *Spec, raw map[string]any, hookSecrets map[st
 				d.add(SeverityError, path, pos, "{{ %s }} is only available in %s", name, contextOnly[name])
 			case strings.HasPrefix(name, "secrets."):
 				secret := strings.TrimPrefix(name, "secrets.")
-				if scope.secrets != "" {
-					d.add(SeverityError, path, pos, "{{ %s }}: %s", name, scope.secrets)
-				} else if !secretNames[secret] {
-					d.add(SeverityError, path, pos, "unknown secret %q; declare it in [secrets] refs or generate%s", secret, suggest(secret, sortedKeys(secretNames)))
+				switch {
+				case s.Secrets[secret] == nil:
+					d.add(SeverityError, path, pos, "unknown secret %q; declare it as [secrets.%s]%s", secret, secret, suggest(secret, secretNames))
+				case scope.target == "":
+					d.add(SeverityError, path, pos, "{{ %s }}: %s", name, secretsElsewhere)
+				case !scope.secrets[secret]:
+					d.add(SeverityError, path, pos, "{{ %s }}: %q is not in the secrets list of %s; add secrets = [%q]", name, secret, scope.target, secret)
 				}
-			case name == path: // e.g. data.pg.url = "{{ data.pg.url }}"
+			case name == path: // e.g. volumes.pg.url = "{{ volumes.pg.url }}"
 				d.add(SeverityError, path, pos, "{{ %s }} refers to itself", name)
 			case known[name]:
+			case strings.HasPrefix(name, "data."):
+				rest := strings.TrimPrefix(name, "data.")
+				d.add(SeverityError, path, pos, "{{ %s }} is now {{ volumes.%s }}", name, rest)
 			default:
-				if strings.HasPrefix(name, "data.") && strings.HasSuffix(name, ".url") {
-					entry := strings.TrimSuffix(strings.TrimPrefix(name, "data."), ".url")
-					if s.Data[entry] != nil {
-						d.add(SeverityError, path, pos, "data.%s has no url; set url in [data.%s]", entry, entry)
+				if strings.HasPrefix(name, "volumes.") && strings.HasSuffix(name, ".url") {
+					entry := strings.TrimSuffix(strings.TrimPrefix(name, "volumes."), ".url")
+					if s.Volumes[entry] != nil {
+						d.add(SeverityError, path, pos, "volumes.%s has no url; set url in [volumes.%s]", entry, entry)
 						continue
 					}
 				}
@@ -327,31 +342,60 @@ func (d *decoder) checkTemplates(s *Spec, raw map[string]any, hookSecrets map[st
 			}
 		}
 	}
+	withSecrets := func(target string, names []string) templateScope {
+		sc := templateScope{target: target, secrets: map[string]bool{}}
+		for _, n := range names {
+			sc.secrets[n] = true
+		}
+		return sc
+	}
 
-	none := templateScope{secrets: secretsElsewhere}
+	none := templateScope{}
 	for _, top := range sortedKeys(raw) {
 		v := raw[top]
 		switch top {
-		case "profiles", "remote":
-			continue
+		case "remote", "ports", "data", "compose", "profiles":
+			continue // reserved, or the earlier shape (already reported)
 		case "services":
 			m, _ := v.(map[string]any)
 			for _, name := range sortedKeys(m) {
-				scope := templateScope{secrets: fmt.Sprintf("needs secrets = true on service %q", name)}
-				if svc := s.Services[name]; svc != nil && svc.Secrets {
-					scope.secrets = ""
+				svc := s.Services[name]
+				svcTable, _ := m[name].(map[string]any)
+				var svcSecrets []string
+				if svc != nil {
+					svcSecrets = svc.Secrets
 				}
-				walk(joinPath("services", name), m[name], scope)
+				scope := withSecrets(fmt.Sprintf("service %q", name), svcSecrets)
+				for _, k := range sortedKeys(svcTable) {
+					kp := joinPath(joinPath("services", name), k)
+					if (k == "post_start" || k == "pre_stop") && svc != nil {
+						arr, _ := svcTable[k].([]any)
+						list := svc.PostStart
+						if k == "pre_stop" {
+							list = svc.PreStop
+						}
+						for i, h := range arr {
+							hs := scope
+							if i < len(list) {
+								hs = withSecrets(fmt.Sprintf("%s entry %q of service %q", k, list[i].Name, name), list[i].Secrets)
+							}
+							walk(elem(kp, i), h, hs)
+						}
+						continue
+					}
+					walk(kp, svcTable[k], scope)
+				}
 			}
 		case "hooks":
 			m, _ := v.(map[string]any)
 			for _, point := range sortedKeys(m) {
 				arr, _ := m[point].([]any)
+				list := s.Hooks[HookPoint(point)]
 				for i, h := range arr {
 					hp := elem(joinPath("hooks", point), i)
-					scope := templateScope{secrets: "needs secrets = true on this hook"}
-					if hookSecrets[hp] {
-						scope.secrets = ""
+					scope := none
+					if i < len(list) {
+						scope = withSecrets(fmt.Sprintf("hook %q", list[i].Name), list[i].Secrets)
 					}
 					walk(hp, h, scope)
 				}
@@ -360,26 +404,18 @@ func (d *decoder) checkTemplates(s *Spec, raw map[string]any, hookSecrets map[st
 			m, _ := v.(map[string]any)
 			for _, k := range sortedKeys(m) {
 				scope := none
-				if k == "vars" {
-					scope = templateScope{secrets: "needs include_secrets = true in [env_file]"}
-					if s.EnvFile.IncludeSecrets {
-						scope.secrets = ""
-					}
+				if k == "environment" {
+					scope = withSecrets("[env_file]", s.EnvFile.Secrets)
 				}
 				walk(joinPath("env_file", k), m[k], scope)
 			}
-		case "proxy", "secrets", "compose":
+		case "proxy":
 			m, _ := v.(map[string]any)
 			for _, k := range sortedKeys(m) {
 				path := joinPath(top, k)
 				scope := none
-				switch path {
-				case "proxy.host":
-					scope = templateScope{secrets: secretsElsewhere, extras: map[string]bool{"route": true, "domain": true}}
-				case "secrets.run":
-					scope = templateScope{secrets: secretsElsewhere, extras: map[string]bool{"ref": true}}
-				case "compose.project":
-					scope = templateScope{secrets: secretsElsewhere, extras: map[string]bool{"name": true}}
+				if path == "proxy.host" {
+					scope = templateScope{extras: map[string]bool{"route": true, "domain": true}}
 				}
 				walk(path, m[k], scope)
 			}
@@ -404,14 +440,5 @@ func sortedKeys[V any](m map[string]V) []string {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	return keys
-}
-
-func sortedInts(m map[int]string) []int {
-	keys := make([]int, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Ints(keys)
 	return keys
 }

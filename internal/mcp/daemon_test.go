@@ -68,11 +68,10 @@ func (w *world) up(t *testing.T) (string, *config.Spec) {
 	if err := os.WriteFile(path, []byte(`version = 1
 name = "mcplock"
 
-[ports.web]
-
 [services.worker]
 run = "echo up; exec sleep 1000"
-ready = { log = "up" }
+ports = ["web"]
+healthcheck = { log = "up" }
 
 [limits]
 active = 1

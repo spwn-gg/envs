@@ -79,11 +79,10 @@ func writeSpec(t *testing.T, root string) string {
 	err := os.WriteFile(p, []byte(`version = 1
 name = "dtest"
 
-[ports.web]
-
 [services.worker]
 run = "echo up; exec sleep 1000"
-ready = { log = "up" }
+ports = ["web"]
+healthcheck = { log = "up" }
 `), 0o644)
 	if err != nil {
 		t.Fatal(err)
@@ -304,30 +303,25 @@ func TestFailureAtEachStepThroughDaemon(t *testing.T) {
 			body := fmt.Sprintf(`version = 1
 name = "fail"
 
-[ports.web]
-
 [[hooks.create]]
 run = %q
 
 [[hooks.provision]]
 run = %q
+depends_on = ["db"]
 
 [[hooks.ready]]
 run = %q
 
 [services.db]
-stage = "infra"
 run = "echo up; exec sleep 1000"
-data = "store"
-ready = %s
+volumes = ["store"]
+healthcheck = %s
 
 [services.web]
 run = "echo up; exec sleep 1000"
-ready = %s
-
-[data.store]
-kind = "dir"
-service = "db"
+ports = ["web"]
+healthcheck = %s
 `, hook("create"), hook("provision"), hook("ready"), readyLog("infra"), readyLog("app"))
 			if err := os.WriteFile(spec, []byte(body), 0o644); err != nil {
 				t.Fatal(err)
@@ -368,7 +362,7 @@ func TestRoutesRebuildOnlyOnChange(t *testing.T) {
 		prx: proxy.New(proxy.Options{Addr: "127.0.0.1:0"})}
 	ctx := context.Background()
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "spwn.toml"), []byte("version = 1\nname = \"r\"\n[ports.web]\n[services.web]\nrun = \"true\"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "spwn.toml"), []byte("version = 1\nname = \"r\"\n[services.web]\nrun = \"true\"\nports = [\"web\"]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	d.refreshRoutes(ctx, false)

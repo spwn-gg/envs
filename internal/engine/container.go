@@ -13,6 +13,7 @@ import (
 	"github.com/spwn-gg/envs/internal/config"
 	"github.com/spwn-gg/envs/internal/drivers"
 	"github.com/spwn-gg/envs/internal/drivers/container"
+	"github.com/spwn-gg/envs/internal/hooks"
 	"github.com/spwn-gg/envs/internal/probe"
 	"github.com/spwn-gg/envs/internal/registry"
 )
@@ -79,7 +80,7 @@ func (s *Session) buildContainerService(svc *config.Service) (drivers.Service, e
 			return drivers.Service{}, fmt.Errorf("command: %w", err)
 		}
 	}
-	env, err := s.wc.insideEnviron(svc.Env, svc.Secrets)
+	env, err := s.wc.insideEnviron(svc.Name, svc.Environment, svc.Secrets)
 	if err != nil {
 		return drivers.Service{}, err
 	}
@@ -87,20 +88,19 @@ func (s *Session) buildContainerService(svc *config.Service) (drivers.Service, e
 	for _, cport := range sortedInts(svc.PortMap) {
 		c.Publish = append(c.Publish, drivers.PortPublish{Host: s.env.Ports[svc.PortMap[cport]], Container: cport})
 	}
-	for _, name := range sortedKeys(s.spec.Data) {
-		d := s.spec.Data[name]
-		if d.Mount == "" || (d.Service != svc.Name && svc.Data != name) {
+	for _, v := range s.spec.VolumesOf(svc.Name) {
+		if v.Mount == "" {
 			continue
 		}
-		c.Mounts = append(c.Mounts, drivers.Mount{Source: s.env.Data[name].Path, Target: d.Mount})
+		c.Mounts = append(c.Mounts, drivers.Mount{Source: s.env.Data[v.Name].Path, Target: v.Mount, ReadOnly: v.ReadOnly})
 	}
-	return drivers.Service{Name: svc.Name, EnvID: s.env.ID, Env: s.caller.Environ, StopTimeout: svc.StopTimeout, Container: c}, nil
+	return drivers.Service{Name: svc.Name, EnvID: s.env.ID, Env: s.caller.Environ, StopTimeout: svc.StopGracePeriod, Container: c}, nil
 }
 
 // containerReadyChecks are a container service's readiness checks: tcp and http dial the published host port; cmd
 // and log run inside the container (PRD 006 FR-10).
 func (s *Session) containerReadyChecks(svc *config.Service, ds drivers.Service) ([]probe.Check, error) {
-	r := svc.Ready
+	r := svc.Healthcheck
 	base := probe.Check{Interval: r.Interval, Timeout: r.Timeout}
 	var out []probe.Check
 	if r.HTTP != "" {
@@ -114,7 +114,7 @@ func (s *Session) containerReadyChecks(svc *config.Service, ds drivers.Service) 
 				}
 			}
 			if port == 0 {
-				return nil, fmt.Errorf("ready.http %q: service %s publishes no http port", r.HTTP, svc.Name)
+				return nil, fmt.Errorf("healthcheck.http %q: service %s publishes no http port", r.HTTP, svc.Name)
 			}
 			if !strings.HasPrefix(target, "/") {
 				target = "/" + target
@@ -122,8 +122,8 @@ func (s *Session) containerReadyChecks(svc *config.Service, ds drivers.Service) 
 			target = fmt.Sprintf("http://127.0.0.1:%d%s", port, target)
 		} else {
 			var err error
-			if target, err = s.wc.render(target, false); err != nil {
-				return nil, fmt.Errorf("ready.http: %w", err)
+			if target, err = s.wc.render(target, nil); err != nil {
+				return nil, fmt.Errorf("healthcheck.http: %w", err)
 			}
 		}
 		c := base
@@ -138,7 +138,7 @@ func (s *Session) containerReadyChecks(svc *config.Service, ds drivers.Service) 
 	if r.Cmd != "" {
 		cmd, err := s.wc.renderInside(r.Cmd, svc.Secrets)
 		if err != nil {
-			return nil, fmt.Errorf("ready.cmd: %w", err)
+			return nil, fmt.Errorf("healthcheck.cmd: %w", err)
 		}
 		c := base
 		c.Kind, c.Target = probe.KindCmd, cmd
@@ -157,7 +157,7 @@ func (s *Session) containerReadyChecks(svc *config.Service, ds drivers.Service) 
 	if r.Log != "" {
 		re, err := regexp.Compile(r.Log)
 		if err != nil {
-			return nil, fmt.Errorf("ready.log: %w", err)
+			return nil, fmt.Errorf("healthcheck.log: %w", err)
 		}
 		c := base
 		c.Kind, c.Target = probe.KindLog, r.Log
@@ -197,32 +197,67 @@ func recordedContainer(env *registry.Env, name string, rec registry.ServiceRecor
 	ds := drivers.Service{Name: name, EnvID: env.ID, Env: cliEnv, StopTimeout: 10 * time.Second,
 		Container: &drivers.ContainerSpec{ID: rec.ContainerID, Name: containerName(env, name)}}
 	if spec != nil {
-		if svc, ok := spec.Services[name]; ok && svc.StopTimeout > 0 {
-			ds.StopTimeout = svc.StopTimeout
+		if svc, ok := spec.Services[name]; ok && svc.StopGracePeriod > 0 {
+			ds.StopTimeout = svc.StopGracePeriod
 		}
 	}
 	return ds
 }
 
-// inHookExec runs a hook inside a service's container (PRD 006 FR-11).
-func (e *Engine) inHookExec(wc *worldContext, h config.Hook, caller Caller) (func(ctx context.Context, out io.Writer) (int, error), error) {
-	rec, ok := wc.env.Services[h.In]
+// Pseudo hook points for a service's lifecycle hooks: post_start hashes live with the data (hashDir), pre_stop
+// hashes in the state directory.
+const (
+	postStartPoint config.HookPoint = "post_start"
+	preStopPoint   config.HookPoint = "pre_stop"
+)
+
+// serviceHooks renders a service's post_start or pre_stop entries into hooks that exec inside its container
+// (PRD 014 FR-15): templates and environment are the container's view, SPWN_PHASE names the kind.
+func (e *Engine) serviceHooks(wc *worldContext, svc *config.Service, kind config.ServiceHookKind, caller Caller) ([]hooks.Hook, error) {
+	list := svc.PostStart
+	if kind == config.PreStop {
+		list = svc.PreStop
+	}
+	if len(list) == 0 {
+		return nil, nil
+	}
+	rec, ok := wc.env.Services[svc.Name]
 	if !ok || rec.ContainerID == "" {
-		return nil, fmt.Errorf("hook %q runs in %s, which is not running", h.Name, h.In)
+		return nil, fmt.Errorf("%s of %s: the service has no running container", kind, svc.Name)
 	}
-	run, err := wc.renderInside(h.Run, h.Secrets)
+	ds := recordedContainer(wc.env, svc.Name, rec, caller.Environ, wc.spec)
+	var out []hooks.Hook
+	for _, h := range list {
+		cmd, err := wc.renderInside(h.Command, h.Secrets)
+		if err != nil {
+			return nil, fmt.Errorf("%s %q of %s: command: %w", kind, h.Name, svc.Name, err)
+		}
+		env, err := wc.insideEnviron(svc.Name, h.Environment, h.Secrets)
+		if err != nil {
+			return nil, fmt.Errorf("%s %q of %s: %w", kind, h.Name, svc.Name, err)
+		}
+		env = append(env, "SPWN_PHASE="+string(kind))
+		out = append(out, hooks.Hook{
+			Name: svc.Name + "/" + h.Name, Run: cmd, HashKey: h.Command, Inputs: h.Inputs, Timeout: h.Timeout,
+			OnFail: hooks.OnFail(h.OnFail), Secrets: len(h.Secrets) > 0,
+			Exec: func(ctx context.Context, out io.Writer) (int, error) {
+				return e.containers.Exec(ctx, ds, drivers.ExecRequest{Argv: []string{"sh", "-c", cmd}, Env: env, Stdout: out, Stderr: out})
+			},
+		})
+	}
+	return out, nil
+}
+
+// runServiceHooks runs a service's post_start (after its health check) or pre_stop (before it stops) entries.
+func (s *Session) runServiceHooks(ctx context.Context, svc *config.Service, kind config.ServiceHookKind) error {
+	list, err := s.e.serviceHooks(s.wc, svc, kind, s.caller)
 	if err != nil {
-		return nil, fmt.Errorf("hook %q run: %w", h.Name, err)
+		return err
 	}
-	env, err := wc.insideEnviron(h.Env, h.Secrets)
-	if err != nil {
-		return nil, fmt.Errorf("hook %q: %w", h.Name, err)
+	if len(list) == 0 {
+		return nil
 	}
-	ds := recordedContainer(wc.env, h.In, rec, caller.Environ, wc.spec)
-	return func(ctx context.Context, out io.Writer) (int, error) {
-		return e.containers.Exec(ctx, ds, drivers.ExecRequest{Argv: []string{"sh", "-c", run},
-			Env: append(env, "SPWN_PHASE="+string(h.Point)), Stdout: out, Stderr: out})
-	}, nil
+	return s.e.execHooks(ctx, s.spec, s.wc, config.HookPoint(kind), list, s.log)
 }
 
 // checkpointInContainer runs CHECKPOINT with the container's own psql (PRD 006 FR-12).

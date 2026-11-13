@@ -747,13 +747,13 @@ func (e *Engine) resumeFailed(ctx context.Context, env *registry.Env, cause erro
 // upExisting brings a registered env up by id: the resume path of up, which also serves forks' children that share
 // their parent's worktree. Hook points left pending while the env was parked run now.
 func (e *Engine) upExisting(ctx context.Context, spec *config.Spec, env *registry.Env, caller Caller, log io.Writer) (*Session, error) {
-	if err := CheckSupported(spec, ""); err != nil {
+	if err := CheckSupported(spec); err != nil {
 		return nil, err
 	}
 	if err := e.checkRuntime(ctx, spec, caller); err != nil {
 		return nil, err
 	}
-	rec, err := e.allocateFor(ctx, spec, env.ID)
+	rec, err := e.allocateFor(ctx, spec, env.ID, env.Profiles) // a resume keeps the recorded selection
 	if err != nil {
 		return nil, err
 	}

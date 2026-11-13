@@ -143,12 +143,11 @@ func TestDaemonUp(t *testing.T) {
 	spec := fmt.Sprintf(`version = 1
 name = "e2e"
 
-[ports.web]
-
 [services.web]
 run = %q
-env = { E2E_HELPER = "serve" }
-ready = { http = "/" }
+ports = ["web"]
+environment = { E2E_HELPER = "serve" }
+healthcheck = { http = "/" }
 
 [[hooks.create]]
 run = "echo \"$FROM_CLIENT\" >> %s"

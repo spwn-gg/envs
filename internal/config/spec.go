@@ -5,10 +5,14 @@ import (
 	"time"
 )
 
-// This file is the typed form of spwn.toml v1 (product_requirements/spec/spwn-toml-v1.md). It is the contract
-// between the parser (feature 001) and every consumer (engine, drivers, hooks, agentctx, mcp). Load returns a Spec
-// with every spec default already applied, so consumers never test for zero values; fields documented as
-// "resolved" are filled by Load from other fields.
+// This file is the typed form of spwn.toml v1 (product_requirements/spec/spwn-toml-v1.md), Compose-shaped since
+// PRD 014. It is the contract between the parser (feature 001) and every consumer (engine, drivers, hooks,
+// agentctx, mcp). Load returns a Spec with every spec default already applied, so consumers never test for zero
+// values; fields documented as "resolved" are filled by Load from other fields.
+//
+// The file puts everything a service uses on the service (ports, volume mounts, environment, secrets, profiles,
+// post_start and pre_stop); the Spec keeps the flat Ports slice and Volumes map the engine and drivers read, each
+// entry carrying its owning service (PRD 014, internal Spec recommendation).
 
 // Spec is a fully loaded, validated and defaulted spwn.toml.
 type Spec struct {
@@ -19,29 +23,34 @@ type Spec struct {
 	Version int
 	// Name defaults to the base name of Root.
 	Name string
+	// Include lists the files merged before this one, as written.
+	Include []string
 	// Shell is how run strings are executed, split into argv; default ["sh", "-c"].
 	Shell []string
 
-	// Ports in declaration order. Offset is resolved (declaration order unless set) and unique.
+	// Ports in declaration order (file order of services, then of each service's ports). Offset is resolved
+	// (declaration order unless set) and unique; Service is the owner.
 	Ports []Port
 	Proxy Proxy
 	// Hooks by point, each in file order. Points with no hooks are absent.
 	Hooks    map[HookPoint][]Hook
 	Services map[string]*Service
-	Compose  Compose
-	Data     map[string]*Data
+	// Volumes are the named volumes, declared under [volumes.<name>] or implied by a service's volumes entry.
+	Volumes map[string]*Volume
 	// Snapshots are golden snapshots, by name.
-	Snapshots    map[string]*Snapshot
-	Fork         Fork
-	Secrets      Secrets
-	EnvFile      EnvFile
-	Agent        Agent
-	Limits       Limits
-	Profiles     map[string]Profile
+	Snapshots map[string]*Snapshot
+	Fork      Fork
+	// Secrets by name, one [secrets.<NAME>] table each.
+	Secrets map[string]*Secret
+	EnvFile EnvFile
+	Agent   Agent
+	Limits  Limits
+	// Profiles are the profile names the file's services declare, sorted (resolved).
+	Profiles     []string
 	Integrations Integrations
 	Remote       Remote
 
-	// Origin maps a dotted key path (e.g. "services.api.ready.http") to where it was set.
+	// Origin maps a dotted key path (e.g. "services.api.healthcheck.http") to where it was set.
 	Origin map[string]Position
 }
 
@@ -49,6 +58,16 @@ type Spec struct {
 func (s *Spec) ServiceNames() []string {
 	names := make([]string, 0, len(s.Services))
 	for n := range s.Services {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// VolumeNames returns the volume names sorted.
+func (s *Spec) VolumeNames() []string {
+	names := make([]string, 0, len(s.Volumes))
+	for n := range s.Volumes {
 		names = append(names, n)
 	}
 	sort.Strings(names)
@@ -63,6 +82,28 @@ func (s *Spec) Port(name string) (Port, bool) {
 		}
 	}
 	return Port{}, false
+}
+
+// PortsOf returns the ports a service declares, in declaration order.
+func (s *Spec) PortsOf(service string) []Port {
+	var out []Port
+	for _, p := range s.Ports {
+		if p.Service == service {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// VolumesOf returns the named volumes a service mounts, sorted by name.
+func (s *Spec) VolumesOf(service string) []*Volume {
+	var out []*Volume
+	for _, n := range s.VolumeNames() {
+		if v := s.Volumes[n]; v.Service == service {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // BlockSize is the number of host ports an env of this spec needs: the named ports rounded up to 10, and at least
@@ -89,9 +130,13 @@ const (
 	ProtocolTCP  Protocol = "tcp"
 )
 
-// Port is a [ports.<name>] entry.
+// Port is one entry of a service's ports array.
 type Port struct {
 	Name string
+	// Service is the service that listens on it (resolved).
+	Service string
+	// Target is the container port; 0 for a host process.
+	Target int
 	// Env is the variable the host port is exported as; default "<NAME>_PORT" (upper-cased name).
 	Env string
 	// Offset is the fixed position in the env's block (resolved).
@@ -136,21 +181,22 @@ const (
 	OnFailWarn  OnFail = "warn"
 )
 
-// Hook is one [[hooks.<point>]] entry.
+// Hook is one [[hooks.<point>]] entry: a command on the host.
 type Hook struct {
 	Point HookPoint
 	// Name defaults to the run string, truncated to 40 characters.
 	Name string
 	Run  string
-	// Cwd is a template; default "{{ worktree.path }}".
-	Cwd string
-	// In is a service name to run inside; empty means the host.
-	In      string
-	Env     map[string]string
-	Inputs  []string
-	Timeout time.Duration // default 10m
-	OnFail  OnFail        // default abort
-	Secrets bool
+	// DependsOn names services that must be healthy (post_start done) before the hook runs; provision hooks only.
+	DependsOn []string
+	// WorkingDir is a template; default "{{ worktree.path }}".
+	WorkingDir  string
+	Environment map[string]string
+	Inputs      []string
+	Timeout     time.Duration // default 10m
+	OnFail      OnFail        // default abort
+	// Secrets names the secrets injected into the hook's environment.
+	Secrets []string
 	// Disabled is set when a layer set this hook to false (R22); disabled hooks never run.
 	Disabled bool
 }
@@ -162,17 +208,8 @@ type Driver string
 const (
 	DriverProcess   Driver = "process"   // run
 	DriverContainer Driver = "container" // image
-	DriverCompose   Driver = "compose"   // compose
+	DriverCompose   Driver = "compose"   // a service of an included Compose file (PRD 010)
 	DriverExternal  Driver = "external"  // url
-)
-
-// Stage orders services relative to provision hooks.
-type Stage string
-
-// Stages.
-const (
-	StageInfra Stage = "infra"
-	StageApp   Stage = "app"
 )
 
 // Restart is a service's restart policy.
@@ -186,41 +223,69 @@ const (
 
 // Service is a [services.<name>] entry.
 type Service struct {
-	Name      string
-	Driver    Driver
-	Stage     Stage // default app
+	Name   string
+	Driver Driver
+	// DependsOn names services, or provision hooks by name, that must be ready or finished first.
 	DependsOn []string
-	// Ready is nil when the service has no readiness checks.
-	Ready   *Ready
-	Env     map[string]string
-	Data    string
-	Restart Restart // default on-failure
-	Secrets bool
+	// Healthcheck is nil when the service has no readiness checks.
+	Healthcheck *Healthcheck
+	Environment map[string]string
+	Restart     Restart // default on-failure
+	// Secrets names the secrets injected into the service's environment.
+	Secrets []string
+	// Profiles are the profiles the service belongs to; empty means always on.
+	Profiles []string
+	// PostStart and PreStop run inside the service (container and compose services only).
+	PostStart []ServiceHook
+	PreStop   []ServiceHook
 
 	// process
-	Run         string
-	Cwd         string        // template; default "{{ worktree.path }}"
-	StopSignal  string        // default "SIGTERM"
-	StopTimeout time.Duration // default 10s
+	Run             string
+	WorkingDir      string        // template; default "{{ worktree.path }}"
+	StopSignal      string        // default "SIGTERM"
+	StopGracePeriod time.Duration // default 10s
 
-	// container and compose: container port -> named port.
+	// container and compose: container port -> named port (resolved from the service's ports).
 	PortMap map[int]string
 	// container
 	Image   string
 	Command string
+	// Volumes are the bind mounts of the service's volumes array, passed through to the driver unchanged; named
+	// volumes are in Spec.Volumes with Service set to this service.
 	Volumes []string
 	CPUs    float64
 	Memory  string
-
-	// compose: the service name in the Compose file.
-	ComposeService string
 
 	// external
 	URL string
 }
 
-// Ready is a service's readiness checks; every non-empty check must pass.
-type Ready struct {
+// ServiceHookKind is which of a service's lifecycle hook arrays an entry belongs to.
+type ServiceHookKind string
+
+// Service lifecycle hook kinds.
+const (
+	PostStart ServiceHookKind = "post_start"
+	PreStop   ServiceHookKind = "pre_stop"
+)
+
+// ServiceHook is one [[services.<name>.post_start]] or [[services.<name>.pre_stop]] entry: a command inside the
+// service's container.
+type ServiceHook struct {
+	Service string
+	Kind    ServiceHookKind
+	// Name defaults to the command, truncated to 40 characters.
+	Name        string
+	Command     string
+	Environment map[string]string
+	Inputs      []string
+	Timeout     time.Duration // default 10m
+	OnFail      OnFail        // default abort
+	Secrets     []string
+}
+
+// Healthcheck is a service's readiness checks; every non-empty check must pass.
+type Healthcheck struct {
 	HTTP     string // path or full URL
 	TCP      string // named port
 	Cmd      string
@@ -229,29 +294,27 @@ type Ready struct {
 	Interval time.Duration // default 500ms
 }
 
-// Compose is the [compose] table.
-type Compose struct {
-	Files   []string // default ["docker-compose.yml"]
-	Project string   // template; default "{{ name }}-{{ env.slug }}"
-	Include string   // "listed" (default) or "all"
-}
+// VolumeKind is a volume's kind.
+type VolumeKind string
 
-// DataKind is a data entry's kind.
-type DataKind string
-
-// Data kinds.
+// Volume kinds.
 const (
-	DataDir    DataKind = "dir"
-	DataSQLite DataKind = "sqlite"
+	VolumeDir    VolumeKind = "dir"
+	VolumeSQLite VolumeKind = "sqlite"
 )
 
-// Data is a [data.<name>] entry.
-type Data struct {
-	Name    string
-	Kind    DataKind
+// Volume is a named volume: a [volumes.<name>] table (or the defaults, when a service mounts a name with no
+// table) plus the owner and mount from the one service's volumes entry that names it.
+type Volume struct {
+	Name string
+	Kind VolumeKind // default dir
+	// Service is the owning service (resolved from the mount).
 	Service string
-	Path    string // template; default "{{ state.dir }}/data/<name>"
-	Mount   string
+	// Mount is the path inside the owner's container; empty for a host process, which uses {{ volumes.<name>.path }}.
+	Mount string
+	// ReadOnly is set by a ":ro" suffix on the mount.
+	ReadOnly bool
+	Path     string // template; default "{{ state.dir }}/data/<name>"
 	// Source is "empty" (default) or "snapshot:<name>".
 	Source  string
 	Fork    string // auto (default), snapshot, clone, copy, empty, shared
@@ -260,10 +323,10 @@ type Data struct {
 }
 
 // SourceSnapshot returns the golden snapshot named by Source, or "" when the source is empty.
-func (d *Data) SourceSnapshot() string {
+func (v *Volume) SourceSnapshot() string {
 	const prefix = "snapshot:"
-	if len(d.Source) > len(prefix) && d.Source[:len(prefix)] == prefix {
-		return d.Source[len(prefix):]
+	if len(v.Source) > len(prefix) && v.Source[:len(prefix)] == prefix {
+		return v.Source[len(prefix):]
 	}
 	return ""
 }
@@ -272,8 +335,8 @@ func (d *Data) SourceSnapshot() string {
 type Snapshot struct {
 	Name     string
 	From     string   // "empty" (default) or another snapshot's name
-	Data     []string // default: every data entry
-	Services []string // default: every infra service
+	Volumes  []string // default: every named volume
+	Services []string // default: the owners of the captured volumes and what they depend on
 	Steps    []string
 	Inputs   []string
 	Keep     int    // default 3
@@ -287,22 +350,40 @@ type Fork struct {
 	RerunCreate bool   // resolved: false for clone, true otherwise, unless set
 }
 
-// Secrets is the [secrets] table.
-type Secrets struct {
-	Provider string // default "env"
-	File     string // default ".env.secrets"
-	Run      string
-	Refs     map[string]string
-	Generate []string
+// Secret is a [secrets.<NAME>] table. Exactly one of Environment, File, Ref and Generate is set.
+type Secret struct {
+	Name string
+	// Environment is the variable read from the invoking shell; default the secret's own name.
+	Environment string
+	// File is a dotenv file the key of the same name is read from.
+	File string
+	// Ref is a provider reference: op://, doppler://, infisical://, vault:// or cmd:<command>.
+	Ref string
+	// Generate asks for a fresh random value per env.
+	Generate bool
 	Required bool // default true
+}
+
+// Source names the secret's source: "environment", "file", "ref" or "generate".
+func (s *Secret) Source() string {
+	switch {
+	case s.Generate:
+		return "generate"
+	case s.Ref != "":
+		return "ref"
+	case s.File != "":
+		return "file"
+	}
+	return "environment"
 }
 
 // EnvFile is the [env_file] table.
 type EnvFile struct {
-	Path           string // default ".spwn/env"
-	Format         string // "dotenv" (default) or "json"
-	Vars           map[string]string
-	IncludeSecrets bool
+	Path        string // default ".spwn/env"
+	Format      string // "dotenv" (default) or "json"
+	Environment map[string]string
+	// Secrets names the secrets written into the file; empty by default.
+	Secrets []string
 }
 
 // Agent is the [agent] table.
@@ -327,12 +408,6 @@ type Limits struct {
 	TTL      time.Duration // default 7d
 	CPUs     float64
 	Memory   string
-}
-
-// Profile is a [profiles.<name>] table: a partial spwn.toml, kept raw until layering ships (R22).
-type Profile struct {
-	Name string
-	Raw  map[string]any
 }
 
 // Integrations is the [integrations] table.

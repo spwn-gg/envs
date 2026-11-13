@@ -1,0 +1,27 @@
+testdata/legacy_full.toml:9:8: error: ports.api: ports moved onto services: declare ports = ["api"] (or [[services.<svc>.ports]] with name = "api") on the service that listens on it
+testdata/legacy_full.toml:12:8: error: ports.metrics: ports moved onto services: declare ports = ["metrics"] (or [[services.<svc>.ports]] with name = "metrics") on the service that listens on it
+testdata/legacy_full.toml:15:8: error: ports.pg: ports moved onto services: declare ports = ["pg"] (or [[services.postgres.ports]] with name = "pg") on the service that listens on it
+testdata/legacy_full.toml:19:8: error: ports.redis: ports moved onto services: declare ports = ["redis"] (or [[services.redis.ports]] with name = "redis") on the service that listens on it
+testdata/legacy_full.toml:28:9: warning: hooks.provision[0]: provision hook "migrate" has no depends_on, so no service is up when it runs and every service waits for it; add depends_on = ["<service>"] if it needs one
+testdata/legacy_full.toml:44:1: error: services.postgres.stage: was removed; a service a provision hook depends_on starts before provisioning, every other service after it
+testdata/legacy_full.toml:46:1: error: services.postgres.ports: is now an array: ports = ["pg:5432"]
+testdata/legacy_full.toml:47:1: error: services.postgres.env: is now environment
+testdata/legacy_full.toml:48:1: error: services.postgres.data: is now volumes = ["pgdata:/var/lib/postgresql/data"] (or ["pgdata"] for a host process)
+testdata/legacy_full.toml:49:1: error: services.postgres.ready: is now healthcheck
+testdata/legacy_full.toml:52:1: error: services.redis.stage: was removed; a service a provision hook depends_on starts before provisioning, every other service after it
+testdata/legacy_full.toml:54:1: error: services.redis.ports: is now an array: ports = ["redis:6379"]
+testdata/legacy_full.toml:55:1: error: services.redis.data: is now volumes = ["redisdata:/data"] (or ["redisdata"] for a host process)
+testdata/legacy_full.toml:56:1: error: services.redis.ready: is now healthcheck
+testdata/legacy_full.toml:60:1: error: services.api.secrets: is now a list of secret names: secrets = ["NAME"]
+testdata/legacy_full.toml:61:1: error: services.api.ready: is now healthcheck
+testdata/legacy_full.toml:66:1: error: services.worker.secrets: is now a list of secret names: secrets = ["NAME"]
+testdata/legacy_full.toml:67:1: error: services.worker.ready: is now healthcheck
+testdata/legacy_full.toml:70:7: error: data.pgdata: is now [volumes.pgdata], mounted by its service with volumes = ["pgdata:/var/lib/postgresql/data"]; service and mount move to that entry
+testdata/legacy_full.toml:78:7: error: data.redisdata: is now [volumes.redisdata], mounted by its service with volumes = ["redisdata:/data"]; service and mount move to that entry
+testdata/legacy_full.toml:85:1: error: snapshots.seeded.data: is now volumes
+testdata/legacy_full.toml:94:1: error: secrets.provider: is now one table per secret: [secrets.NAME] with environment, file, ref or generate
+testdata/legacy_full.toml:95:1: error: secrets.refs: is now one table per secret: [secrets.NAME] with environment, file, ref or generate
+testdata/legacy_full.toml:96:1: error: secrets.generate: is now one table per secret: [secrets.NAME] with environment, file, ref or generate
+testdata/legacy_full.toml:99:1: error: env_file.vars: is now environment
+testdata/legacy_full.toml:99:26: error: env_file.vars.DATABASE_URL: {{ data.pgdata.url }} is now {{ volumes.pgdata.url }}
+testdata/legacy_full.toml:116:11: error: profiles.light: profile overlays were removed; put profiles = ["light"] on each service of the profile, or use spwn.local.toml

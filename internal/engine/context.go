@@ -30,11 +30,11 @@ type worldContext struct {
 	vars       map[string]string
 	secretVars map[string]string
 	secrets    map[string]string
-	// base is the environment every hook and service starts from: caller env, env_file vars, spwn vars.
+	// base is the environment every hook and service starts from: caller env, spwn vars, [env_file] environment.
 	base []string
 	// inside* are the same, seen from inside a container on the env's network (PRD 006 FR-9): container ports
-	// for ports a container maps, service aliases as hosts, mounts as data paths. insideBase carries no caller
-	// environment, which means nothing inside an image (FR-4).
+	// for ports a container maps, service aliases as hosts, mounts as volume paths. insideBase is only the
+	// automatic SPWN_* variables: a container gets no caller environment and no [env_file] (PRD 014 FR-16).
 	insideVars, insideSecretVars map[string]string
 	insideBase                   []string
 }
@@ -60,17 +60,17 @@ func (e *Engine) newWorldContext(ctx context.Context, spec *config.Spec, env *re
 	for name := range spec.Services {
 		v["services."+name+".host"] = "127.0.0.1"
 	}
-	// Data paths first (urls may use them), then urls (PRD 003 FR-2).
-	for _, name := range sortedKeys(spec.Data) {
-		v["data."+name+".path"] = env.Data[name].Path
+	// Volume paths first (urls may use them), then urls (PRD 003 FR-2).
+	for _, name := range spec.VolumeNames() {
+		v["volumes."+name+".path"] = env.Data[name].Path
 	}
-	for _, name := range sortedKeys(spec.Data) {
-		if u := spec.Data[name].URL; u != "" {
+	for _, name := range spec.VolumeNames() {
+		if u := spec.Volumes[name].URL; u != "" {
 			val, err := template.Render(u, v)
 			if err != nil {
-				return nil, fmt.Errorf("data.%s.url: %w", name, err)
+				return nil, fmt.Errorf("volumes.%s.url: %w", name, err)
 			}
-			v["data."+name+".url"] = val
+			v["volumes."+name+".url"] = val
 		}
 	}
 
@@ -98,20 +98,11 @@ func (e *Engine) newWorldContext(ctx context.Context, spec *config.Spec, env *re
 		port := strconv.Itoa(env.Ports[p.Name])
 		base = append(base, "SPWN_PORT_"+envName(p.Name)+"="+port, p.Env+"="+port)
 	}
-	fileVars := spec.EnvFile.Vars
-	keys := sortedKeys(fileVars)
-	for _, k := range keys {
-		vars := wc.vars
-		if spec.EnvFile.IncludeSecrets {
-			vars = wc.secretVars
-		}
-		val, err := template.Render(fileVars[k], vars)
-		if err != nil {
-			return nil, fmt.Errorf("env_file.vars.%s: %w", k, err)
-		}
-		base = append(base, k+"="+val)
+	fileVars, err := wc.envFileVars(wc.secretVars)
+	if err != nil {
+		return nil, err
 	}
-	wc.base = base
+	wc.base = append(base, fileVars...)
 	if err := wc.buildInside(); err != nil {
 		return nil, err
 	}
@@ -143,18 +134,18 @@ func (wc *worldContext) buildInside() error {
 			iv["services."+name+".host"] = name
 		}
 	}
-	for name, d := range spec.Data {
-		if d.Mount != "" {
-			iv["data."+name+".path"] = d.Mount
+	for name, vol := range spec.Volumes {
+		if vol.Mount != "" {
+			iv["volumes."+name+".path"] = vol.Mount
 		}
 	}
-	for _, name := range sortedKeys(spec.Data) {
-		if u := spec.Data[name].URL; u != "" {
+	for _, name := range spec.VolumeNames() {
+		if u := spec.Volumes[name].URL; u != "" {
 			val, err := template.Render(u, iv)
 			if err != nil {
-				return fmt.Errorf("data.%s.url: %w", name, err)
+				return fmt.Errorf("volumes.%s.url: %w", name, err)
 			}
-			iv["data."+name+".url"] = val
+			iv["volumes."+name+".url"] = val
 		}
 	}
 	isv := make(map[string]string, len(iv)+len(wc.secrets))
@@ -166,51 +157,76 @@ func (wc *worldContext) buildInside() error {
 	}
 	wc.insideVars, wc.insideSecretVars = iv, isv
 
-	base := []string{"SPWN_ENV_ID=" + env.ID, "SPWN_ENV_SLUG=" + env.Slug, "SPWN_PARENT_ID=" + env.Parent}
-	for _, p := range spec.Ports {
-		port := iv["ports."+p.Name]
-		base = append(base, "SPWN_PORT_"+envName(p.Name)+"="+port, p.Env+"="+port)
-	}
-	vars := iv
-	if spec.EnvFile.IncludeSecrets {
-		vars = isv
-	}
-	for _, k := range sortedKeys(spec.EnvFile.Vars) {
-		val, err := template.Render(spec.EnvFile.Vars[k], vars)
-		if err != nil {
-			return fmt.Errorf("env_file.vars.%s: %w", k, err)
-		}
-		base = append(base, k+"="+val)
-	}
-	wc.insideBase = base
+	wc.insideBase = []string{"SPWN_ENV_ID=" + env.ID, "SPWN_ENV_SLUG=" + env.Slug, "SPWN_PARENT_ID=" + env.Parent}
 	return nil
 }
 
-// renderInside expands a template as seen from inside a container.
-func (wc *worldContext) renderInside(s string, allowSecrets bool) (string, error) {
-	if allowSecrets {
+// insidePortEnv is a container's port variables: SPWN_PORT_<NAME> and the env name of each port the service itself
+// declares, with the container-side value (PRD 014 FR-16; decision 5).
+func (wc *worldContext) insidePortEnv(service string) []string {
+	var out []string
+	for _, p := range wc.spec.PortsOf(service) {
+		port := wc.insideVars["ports."+p.Name]
+		out = append(out, "SPWN_PORT_"+envName(p.Name)+"="+port, p.Env+"="+port)
+	}
+	return out
+}
+
+// envFileVars renders [env_file] environment with vars (which include every secret; the parser only lets the
+// listed ones through) and appends the values of the secrets [env_file] lists.
+func (wc *worldContext) envFileVars(vars map[string]string) ([]string, error) {
+	ef := wc.spec.EnvFile
+	var out []string
+	for _, k := range sortedKeys(ef.Environment) {
+		val, err := template.Render(ef.Environment[k], vars)
+		if err != nil {
+			return nil, fmt.Errorf("env_file.environment.%s: %w", k, err)
+		}
+		out = append(out, k+"="+val)
+	}
+	for _, k := range ef.Secrets {
+		if v, ok := wc.secrets[k]; ok {
+			out = append(out, k+"="+v)
+		}
+	}
+	return out, nil
+}
+
+// renderInside expands a template as seen from inside a container. Secrets are available when the target lists
+// any: the parser has already checked that a string only names the secrets of its own target.
+func (wc *worldContext) renderInside(s string, secrets []string) (string, error) {
+	if len(secrets) > 0 {
 		return template.Render(s, wc.insideSecretVars)
 	}
 	return template.Render(s, wc.insideVars)
 }
 
-// insideEnviron is a container's environment: the in-container base, extra (rendered inside), and secrets when
-// allowed. Later entries win.
-func (wc *worldContext) insideEnviron(extra map[string]string, allowSecrets bool) ([]string, error) {
+// insideEnviron is the environment of a command inside service's container: the automatic variables, the
+// service's own port variables, extra (rendered inside), and the listed secrets; later entries win. Nothing from
+// the caller's environment or [env_file] reaches a container (PRD 014 FR-16).
+func (wc *worldContext) insideEnviron(service string, extra map[string]string, secrets []string) ([]string, error) {
 	out := append([]string(nil), wc.insideBase...)
+	out = append(out, wc.insidePortEnv(service)...)
 	for _, k := range sortedKeys(extra) {
-		val, err := wc.renderInside(extra[k], allowSecrets)
+		val, err := wc.renderInside(extra[k], secrets)
 		if err != nil {
-			return nil, fmt.Errorf("env.%s: %w", k, err)
+			return nil, fmt.Errorf("environment.%s: %w", k, err)
 		}
 		out = append(out, k+"="+val)
 	}
-	if allowSecrets {
-		for _, k := range sortedKeys(wc.secrets) {
-			out = append(out, k+"="+wc.secrets[k])
+	out = append(out, wc.secretEnv(secrets)...)
+	return dedupeEnv(out), nil
+}
+
+// secretEnv returns NAME=value for the listed secrets that resolved (FR-17: a target gets exactly its list).
+func (wc *worldContext) secretEnv(secrets []string) []string {
+	var out []string
+	for _, k := range secrets {
+		if v, ok := wc.secrets[k]; ok {
+			out = append(out, k+"="+v)
 		}
 	}
-	return dedupeEnv(out), nil
+	return out
 }
 
 // dedupeEnv keeps the last value of each name, in first-seen order.
@@ -243,30 +259,25 @@ func (e *Engine) proxyURL(spec *config.Spec, route, slug string) string {
 	return "http://" + host + ":" + strconv.Itoa(e.deps.ProxyListen)
 }
 
-// render expands a template, with secrets available only when allowSecrets is true.
-func (wc *worldContext) render(s string, allowSecrets bool) (string, error) {
-	if allowSecrets {
+// render expands a template, with secrets available when the target lists any (see renderInside).
+func (wc *worldContext) render(s string, secrets []string) (string, error) {
+	if len(secrets) > 0 {
 		return template.Render(s, wc.secretVars)
 	}
 	return template.Render(s, wc.vars)
 }
 
-// environ returns base plus extra (rendered "K=V" pairs) plus secrets when allowed.
-func (wc *worldContext) environ(extra map[string]string, allowSecrets bool) ([]string, error) {
+// environ returns base plus extra (rendered "K=V" pairs) plus the listed secrets.
+func (wc *worldContext) environ(extra map[string]string, secrets []string) ([]string, error) {
 	out := append([]string(nil), wc.base...)
 	for _, k := range sortedKeys(extra) {
-		val, err := wc.render(extra[k], allowSecrets)
+		val, err := wc.render(extra[k], secrets)
 		if err != nil {
-			return nil, fmt.Errorf("env.%s: %w", k, err)
+			return nil, fmt.Errorf("environment.%s: %w", k, err)
 		}
 		out = append(out, k+"="+val)
 	}
-	if allowSecrets {
-		for _, k := range sortedKeys(wc.secrets) {
-			out = append(out, k+"="+wc.secrets[k])
-		}
-	}
-	return out, nil
+	return append(out, wc.secretEnv(secrets)...), nil
 }
 
 // writeContextFile writes .spwn/context.json: every template variable except secrets (FR-14).
@@ -295,32 +306,35 @@ func prepareStateDir(env *registry.Env) error {
 	return nil
 }
 
+// resolveSecrets fills out with every [secrets.<NAME>]: environment secrets from the caller's environment,
+// generated ones with a fresh value per env. file and ref secrets are refused until R20 (PRD 014 FR-17). A missing
+// required secret fails; an optional one is absent from every target.
 func resolveSecrets(spec *config.Spec, caller Caller, out map[string]string) error {
-	s := spec.Secrets
-	if len(s.Refs) == 0 && len(s.Generate) == 0 {
-		return nil
-	}
-	if s.Provider != "" && s.Provider != "env" {
-		return fmt.Errorf("secrets provider %q: %w (arrives with R20)", s.Provider, ErrUnsupported)
-	}
 	var missing []string
-	for _, name := range sortedKeys(s.Refs) {
-		val, ok := caller.Getenv(s.Refs[name])
-		if !ok {
-			missing = append(missing, fmt.Sprintf("%s (from $%s)", name, s.Refs[name]))
-			continue
+	for _, name := range sortedKeys(spec.Secrets) {
+		sec := spec.Secrets[name]
+		switch sec.Source() {
+		case "environment":
+			val, ok := caller.Getenv(sec.Environment)
+			if !ok {
+				if sec.Required {
+					missing = append(missing, fmt.Sprintf("%s (from $%s)", name, sec.Environment))
+				}
+				continue
+			}
+			out[name] = val
+		case "generate":
+			buf := make([]byte, 32)
+			if _, err := rand.Read(buf); err != nil {
+				return fmt.Errorf("generating secret %s: %w", name, err)
+			}
+			out[name] = hex.EncodeToString(buf)
+		default:
+			return fmt.Errorf("secrets.%s: %s secrets %w (arrive with R20)", name, sec.Source(), ErrUnsupported)
 		}
-		out[name] = val
 	}
-	if len(missing) > 0 && s.Required {
+	if len(missing) > 0 {
 		return fmt.Errorf("unresolved secrets: %s", strings.Join(missing, ", "))
-	}
-	for _, name := range s.Generate {
-		buf := make([]byte, 32)
-		if _, err := rand.Read(buf); err != nil {
-			return fmt.Errorf("generating secret %s: %w", name, err)
-		}
-		out[name] = hex.EncodeToString(buf)
 	}
 	return nil
 }

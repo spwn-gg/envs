@@ -2,87 +2,65 @@
 # Every service comes from an image (design §0): the host needs only spwn and a container runtime.
 #
 # Seeding is a golden snapshot: the first `spwn up` builds it (pgbench at scale 140, about 2 GB, plus
-# 1,000 uploads of 100 KB); every later env, and every fork, clones it. Seeding runs as provision
-# hooks inside the containers, so their skip-hashes travel with the snapshot and clones skip them.
+# 1,000 uploads of 100 KB); every later env, and every fork, clones it. Seeding runs as post_start
+# entries inside the containers, so their skip-hashes travel with the snapshot and clones skip them.
 
 version = 1
 name = "bench-world"
 
-[ports.api]
-
-[ports.pg]
-protocol = "tcp"
-
-[ports.redis]
-protocol = "tcp"
-
 [services.postgres]
-stage = "infra"
 image = "postgres:17"
-ports = { 5432 = "pg" }
-env = { POSTGRES_HOST_AUTH_METHOD = "trust" }
-data = "pgdata"
-ready = { cmd = "pg_isready -q -h 127.0.0.1 -U postgres -p {{ ports.pg }}", timeout = "120s" }
+ports = ["pg:5432/tcp"]
+environment = { POSTGRES_HOST_AUTH_METHOD = "trust" }
+volumes = ["pgdata:/var/lib/postgresql/data"]
+healthcheck = { cmd = "pg_isready -q -h 127.0.0.1 -U postgres -p {{ ports.pg }}", timeout = "120s" }
+
+[[services.postgres.post_start]]
+name = "create bench db"
+command = "psql -q -U postgres -tc \"select 1 from pg_database where datname = 'bench'\" | grep -q 1 || createdb -U postgres bench"
+inputs = ["spwn.toml"]
+
+[[services.postgres.post_start]]
+name = "pgbench init"
+command = "pgbench -q -i -s ${BENCH_SCALE:-140} -U postgres bench"
+inputs = ["spwn.toml"]
 
 [services.redis]
-stage = "infra"
 image = "redis:7"
 command = "redis-server --appendonly yes"
-ports = { 6379 = "redis" }
-data = "redisdata"
-ready = { tcp = "redis" }
+ports = ["redis:6379/tcp"]
+volumes = ["redisdata:/data"]
+healthcheck = { tcp = "redis" }
 
-# Serves the uploads directory, standing in for the API; it owns the uploads entry.
+# Serves the uploads directory, standing in for the API; it owns the uploads volume.
 [services.api]
-stage = "infra"
 image = "nginx:1.27-alpine"
-ports = { 80 = "api" }
-data = "uploads"
+ports = ["api:80"]
+volumes = ["uploads:/usr/share/nginx/html"]
+
+[[services.api.post_start]]
+name = "uploads"
+command = "echo bench-world > {{ volumes.uploads.path }}/index.html && for i in $(seq 1 1000); do head -c 100000 /dev/urandom > {{ volumes.uploads.path }}/upload-$i.bin; done"
+inputs = ["spwn.toml"]
 
 # Keeps writing while the benchmark forks, so every fork is taken mid-run. Forks idle (they see
 # SPWN_PARENT_ID), so each fork is measured against the same load rather than one more per earlier fork.
 [services.load]
 image = "postgres:17"
+depends_on = ["postgres"]
 command = "sh -c '[ -n \"$SPWN_PARENT_ID\" ] && exec sleep 86400; until pg_isready -q -h {{ services.postgres.host }} -U postgres; do sleep 0.2; done; exec pgbench -n -c 2 -T 86400 -h {{ services.postgres.host }} -U postgres bench'"
 
-[data.pgdata]
-kind = "dir"
-service = "postgres"
-mount = "/var/lib/postgresql/data"
+[volumes.pgdata]
 source = "snapshot:seeded"
 url = "postgres://postgres@127.0.0.1:{{ ports.pg }}/bench?sslmode=disable"
 
-[data.redisdata]
-kind = "dir"
-service = "redis"
-mount = "/data"
+[volumes.redisdata]
 
-[data.uploads]
-kind = "dir"
-service = "api"
-mount = "/usr/share/nginx/html"
+[volumes.uploads]
 source = "snapshot:seeded"
 
-[[hooks.provision]]
-name = "create bench db"
-in = "postgres"
-run = "psql -q -U postgres -tc \"select 1 from pg_database where datname = 'bench'\" | grep -q 1 || createdb -U postgres bench"
-inputs = ["spwn.toml"]
-
-[[hooks.provision]]
-name = "pgbench init"
-in = "postgres"
-run = "pgbench -q -i -s ${BENCH_SCALE:-140} -U postgres bench"
-inputs = ["spwn.toml"]
-
-[[hooks.provision]]
-name = "uploads"
-in = "api"
-run = "echo bench-world > {{ data.uploads.path }}/index.html && for i in $(seq 1 1000); do head -c 100000 /dev/urandom > {{ data.uploads.path }}/upload-$i.bin; done"
-inputs = ["spwn.toml"]
-
 [snapshots.seeded]
-data = ["pgdata", "uploads"]
+volumes = ["pgdata", "uploads"]
 inputs = ["spwn.toml"]
 
 [fork]

@@ -4,7 +4,6 @@ import (
 	"context"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/spwn-gg/envs/internal/agentctx"
 	"github.com/spwn-gg/envs/internal/config"
@@ -17,17 +16,15 @@ func (s *Session) writeAgentContext(ctx context.Context) error {
 	env := cloneEnv(s.env)
 	s.mu.Unlock()
 	in := agentctx.Input{Dir: stateDirOf(env), Worktree: env.Worktree, EnvID: env.ID, Slug: env.Slug, Project: env.Project,
-		Ports: env.Ports, URLs: urls(s.spec, env, s.e), DataURLs: map[string]string{}, Tools: agentTools(s.spec),
+		Ports: env.Ports, URLs: urls(s.spec, env, s.e), VolumeURLs: map[string]string{}, Tools: agentTools(s.spec),
 		Notes: s.spec.Agent.Notes, LockActive: s.spec.Limits.Active}
 	if env.Parent != "" {
 		if p, err := s.e.deps.Store.Get(ctx, env.Parent); err == nil {
 			in.Parent = p.Slug
 		}
 	}
-	for k, v := range s.wc.vars {
-		if strings.HasPrefix(k, "data.") && strings.HasSuffix(k, ".url") {
-			in.DataURLs[strings.TrimSuffix(strings.TrimPrefix(k, "data."), ".url")] = v
-		}
+	for k, v := range dataURLs(s.wc) {
+		in.VolumeURLs[k] = v
 	}
 	if env.ForkMode != "shared" {
 		in.Path = s.spec.Agent.ContextFile

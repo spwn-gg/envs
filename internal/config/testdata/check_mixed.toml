@@ -5,4 +5,4 @@ legacy = false
 
 [services.api]
 run = "serve --port {{ ports.api }}"
-stage = "infr"
+restart = "on-failur"

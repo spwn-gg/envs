@@ -108,12 +108,11 @@ func newE2E(t *testing.T) *e2e {
 	toml := fmt.Sprintf(`version = 1
 name = "e2e"
 
-[ports.web]
-
 [services.web]
 run = %q
-env = { E2E_HELPER = "serve" }
-ready = { http = "/" }
+ports = ["web"]
+environment = { E2E_HELPER = "serve" }
+healthcheck = { http = "/" }
 `, os.Args[0])
 	if err := os.WriteFile(filepath.Join(repo, "spwn.toml"), []byte(toml), 0o644); err != nil {
 		t.Fatal(err)
@@ -134,23 +133,17 @@ func (x *e2e) dataSpec() {
 	toml := fmt.Sprintf(`version = 1
 name = "e2edata"
 
-[ports.web]
-
 [services.web]
 run = %q
-env = { E2E_HELPER = "serve" }
-ready = { http = "/" }
+ports = ["web"]
+environment = { E2E_HELPER = "serve" }
+healthcheck = { http = "/" }
 
 [services.counter]
-stage = "infra"
 run = %q
-env = { E2E_HELPER = "write", E2E_FILE = "{{ data.store.path }}/n" }
-data = "store"
-ready = { log = "writing" }
-
-[data.store]
-kind = "dir"
-service = "counter"
+environment = { E2E_HELPER = "write", E2E_FILE = "{{ volumes.store.path }}/n" }
+volumes = ["store"]
+healthcheck = { log = "writing" }
 `, os.Args[0], os.Args[0])
 	if err := os.WriteFile(filepath.Join(x.repo, "spwn.toml"), []byte(toml), 0o644); err != nil {
 		x.t.Fatal(err)
@@ -362,17 +355,17 @@ func TestResetTakesOverRunningUp(t *testing.T) {
 		}
 	}()
 	var st struct {
-		ID   string `json:"id"`
-		Data []struct {
+		ID      string `json:"id"`
+		Volumes []struct {
 			Path string `json:"path"`
-		} `json:"data"`
+		} `json:"volumes"`
 		OwnerPID int `json:"owner_pid"`
 	}
 	out, _ := x.run("status", "--json")
-	if err := json.Unmarshal([]byte(out), &st); err != nil || len(st.Data) != 1 {
+	if err := json.Unmarshal([]byte(out), &st); err != nil || len(st.Volumes) != 1 {
 		t.Fatalf("status: %v\n%s", err, out)
 	}
-	counter := filepath.Join(st.Data[0].Path, "n")
+	counter := filepath.Join(st.Volumes[0].Path, "n")
 	time.Sleep(200 * time.Millisecond)
 	before, _ := os.ReadFile(counter)
 
@@ -485,18 +478,15 @@ func TestKilledSnapshotBuild(t *testing.T) {
 name = "killbuild"
 
 [services.db]
-stage = "infra"
 run = %q
-env = { E2E_HELPER = "sleep" }
-data = "store"
+environment = { E2E_HELPER = "sleep" }
+volumes = ["store"]
 
-[data.store]
-kind = "dir"
-service = "db"
+[volumes.store]
 source = "snapshot:seeded"
 
 [snapshots.seeded]
-steps = ["touch %s; [ -n \"$FAST\" ] || sleep 60", "echo seeded > {{ data.store.path }}/seed"]
+steps = ["touch %s; [ -n \"$FAST\" ] || sleep 60", "echo seeded > {{ volumes.store.path }}/seed"]
 inputs = ["spwn.toml"]
 `, os.Args[0], marker)
 	if err := os.WriteFile(filepath.Join(x.repo, "spwn.toml"), []byte(toml), 0o644); err != nil {
