@@ -324,57 +324,64 @@ names") and its TOML examples are rewritten.
 
 Verified by `go test -race ./...` (names below are the tests to add or change) or by the named manual check.
 
-- [ ] The spec's minimal and full examples and the migrated `testdata/bench-world/spwn.toml` pass `spwn check` with
+- [x] The spec's minimal and full examples and the migrated `testdata/bench-world/spwn.toml` pass `spwn check` with
       zero errors and zero warnings. (`config.TestExamplesPass`, extended with bench-world)
-- [ ] `internal/config/testdata/legacy_full.toml` (today's `full.toml`) reports one diagnostic per earlier-shape key,
+- [x] `internal/config/testdata/legacy_full.toml` (today's `full.toml`) reports one diagnostic per earlier-shape key,
       each naming the replacement, none of them the generic "unknown key", matching a golden file.
       (`config.TestLegacyShapeDiagnostics`)
-- [ ] Short-form ports decode: `"pg:5432/tcp"`, `"api:80"`, `"web"`, `{ name = "web", env = "PORT" }`,
+- [x] Short-form ports decode: `"pg:5432/tcp"`, `"api:80"`, `"web"`, `{ name = "web", env = "PORT" }`,
       `[[services.x.ports]]`; `"pg:x"`, `"pg:5432/udp"`, a duplicate name across two services, a `target` on a
       `run` service and a missing `target` on a container service are errors at the element's line.
       (`config.TestDiagnostics` cases, `config.TestPortsResolved`)
-- [ ] Volumes decode: a named volume with and without a `[volumes.*]` table, `:ro`, a bind mount passed through, a
+- [x] Volumes decode: a named volume with and without a `[volumes.*]` table, `:ro`, a bind mount passed through, a
       `run` service's `["store"]`; two owners, an unmounted `[volumes.x]`, a path on a `run` service's named volume
       are errors. (`config.TestDiagnostics`, `config.TestVolumesResolved`)
-- [ ] `post_start` on a `run` service, `in` on a hook, `depends_on` on a `create` hook, a service depending on a
+- [x] `post_start` on a `run` service, `in` on a hook, `depends_on` on a `create` hook, a service depending on a
       hook that is not a `provision` hook, and a service → hook → service cycle are errors with the specified
       messages. (`config.TestDiagnostics`)
-- [ ] `[secrets.X]` with two sources, an unknown `ref` scheme, `secrets = ["Y"]` naming an undeclared secret, and
+- [x] `[secrets.X]` with two sources, an unknown `ref` scheme, `secrets = ["Y"]` naming an undeclared secret, and
       `{{ secrets.X }}` in a service whose list lacks `X` are errors; `{{ secrets.X }}` in a listed target passes.
       (`config.TestDiagnostics`, `config.TestSecretsAllowed`)
-- [ ] `include = ["base.toml"]` merges tables, appends hook arrays, honours `services.x = false`, and a diagnostic
+- [x] `include = ["base.toml"]` merges tables, appends hook arrays, honours `services.x = false`, and a diagnostic
       about a value set in the base reports the base's file and line; a nested include cycle and a `.yml` include
       are errors. (`config.TestIncludeMerge`, `config.TestIncludeDiagnosticsNameTheLayer`)
-- [ ] Every default in FR-12 is asserted on the typed spec of the minimal and full examples.
+- [x] Every default in FR-12 is asserted on the typed spec of the minimal and full examples.
       (`config.TestMinimalDefaults`, `config.TestFullExampleResolved`)
-- [ ] Start order (FR-14): with a `provision` hook that `depends_on` `db`, `db` starts and its `post_start` runs
+- [x] Start order (FR-14): with a `provision` hook that `depends_on` `db`, `db` starts and its `post_start` runs
       before the hook; `api` (no `depends_on`) and `worker` (`depends_on = ["api"]`) start after the hook, `api`
       first; with no `provision` hooks, `depends_on` alone orders the start; `down` stops in reverse.
       (`engine.TestProvisionOrder`, replacing `TestStageAndDependsOnOrder`)
-- [ ] A container service receives its `environment`, its own ports' variables, the automatic variables and its
+- [x] A container service receives its `environment`, its own ports' variables, the automatic variables and its
       listed secrets, and nothing from `[env_file]`; a `run` service and a host hook receive `[env_file]` too.
       Checked against the fake runtime's recorded `docker run` environment. (`engine.TestContainerEnvironmentScoped`,
       `engine.TestHostEnvironmentIncludesEnvFile`)
 - [ ] A target receives exactly the secrets its list names; a secret not listed anywhere is resolved but reaches no
       process; `[env_file] secrets = ["X"]` writes `X` into `.spwn/env` and nothing else does.
-      (`engine.TestSecretsPerTarget`)
-- [ ] `post_start` runs through the driver's exec after the health check and before a dependent starts, skips when
+      (`engine.TestSecretsPerTarget` verifies the lists and that `X` reaches host processes through the env file's
+      variables; `.spwn/env` itself is not written yet (R10, see decision 8), so that part stays open.)
+- [x] `post_start` runs through the driver's exec after the health check and before a dependent starts, skips when
       its `inputs` hash is unchanged, and its hash travels with a fork; `pre_stop` runs before the container stops on
       `down`. (`engine.TestPostStartAndPreStop`, replacing `TestContainerInHook`)
-- [ ] `spwn up --profile full` starts a `profiles = ["full"]` service; without it the service is absent from
+- [x] `spwn up --profile full` starts a `profiles = ["full"]` service; without it the service is absent from
       `status`, its volume is not materialized, and an always-on service that `depends_on` it fails `spwn check`.
       (`engine.TestProfiles`, `config.TestDiagnostics`)
-- [ ] The golden snapshot id changes when a `post_start` entry of a captured volume's owner changes and when a
+- [x] The golden snapshot id changes when a `post_start` entry of a captured volume's owner changes and when a
       `provision` hook's `depends_on` changes, and is stable across a re-`up`. (`engine.TestGoldenHashInputs`)
-- [ ] `status`, `status --json`, `.spwn/AGENT.md` and MCP `env_status` say "volumes"; an env recorded by the
+- [x] `status`, `status --json`, `.spwn/AGENT.md` and MCP `env_status` say "volumes"; an env recorded by the
       previous binary (registry fixture with `"data"`) is read, adopted and torn down. (`cli.TestStatusVolumes`,
       `engine.TestAdoptLegacyRecord`)
 - [ ] The migrated bench-world comes up, forks and resets against real Docker.
       (manual: `go test -tags integration_docker ./internal/engine -run 'TestDockerPostgresRedis|TestDockerForkConsistency'`
-      on Docker Desktop, plus one `spwn up` / `spwn fork` / `spwn down` of `testdata/bench-world` by hand)
-- [ ] No fixture or PRD outside 012 and this PRD's diagnostics table still uses the earlier shape. (manual:
-      `grep -rnE '^\[(ports|data|profiles|compose)[.\]]|^(stage|ready|cwd|stop_timeout|in|include_secrets|vars) *=|secrets *= *true' testdata internal cmd product_requirements/features/00*.md design` prints nothing)
-- [ ] `gofmt -l .` prints nothing; `go vet ./...` and `go test -race ./...` pass without Docker.
+      on Docker Desktop, plus one `spwn up` / `spwn fork` / `spwn down` of `testdata/bench-world` by hand. Not run on
+      2026-11-12: the build session was not to start containers without asking; the integration tests compile under
+      `go vet -tags integration_docker`.)
+- [x] No fixture or PRD outside 012 and this PRD's diagnostics table still uses the earlier shape. (manual:
+      `grep -rnE '^\[(ports|data|profiles|compose)[.\]]|^(stage|ready|cwd|stop_timeout|in|include_secrets|vars) *=|secrets *= *true' testdata internal cmd product_requirements/features/00*.md design` prints nothing
+      besides the diagnostics table's own fixtures: `internal/config/testdata/legacy_full.toml` and the two FR-13
+      cases in `internal/config/config_test.go` whose source text is the earlier shape by design.)
+- [x] `gofmt -l .` prints nothing; `go vet ./...` and `go test -race ./...` pass without Docker.
+- [x] `spwn check` on the full example runs in well under 100 ms (NFR-1; measured with the built binary on
+      2026-11-12: the process completes in a few milliseconds).
 
 ## Out of scope
 
@@ -446,10 +453,34 @@ secret provider comes from the `ref` scheme; `include` replaces `[compose]`; the
 5. **Decided (2026-11-12, user, via build request): a container gets variables for its own ports only** (FR-16),
    as in Compose. Templates such as `{{ ports.pg }}` still render everywhere, so a container that needs another
    service's port writes it into `environment`.
-6. **Recommendation: suggested commit order**, each small and green on `go test ./...`: (a) `config` types,
+6. **Decided while building (2026-11-12):**
+   - **`.spwn/env` is not written yet** (R10; PRD 013 notes it), so FR-16's "as today" means no file. `[env_file]
+     environment` and `[env_file] secrets` reach host processes and host hooks as variables, which is what the file
+     will carry once R10 writes it. The `.spwn/env` half of the per-target secrets criterion stays open until then.
+   - **Profiles are applied after the whole file is validated.** `spwn check` reads every service as written; the
+     unselected ones are then dropped with the ports, volumes and `post_start` entries they own, the defaults that
+     listed them (`snapshots.*.volumes`, `snapshots.*.services`, `agent.exec_services`) are recomputed, and anything
+     explicit that still names them is an error. A snapshot that explicitly lists a volume owned by an unselected
+     service is therefore an error until the profile is selected, instead of the implicit selection the edge case
+     above sketched: `spwn check` and `spwn up` then agree on what the file means under a given selection.
+   - **`--profile` flags replace `SPWN_PROFILE`** rather than add to it; with neither, `up` reuses the env's recorded
+     selection, as do fork, reset, snapshot, down and resume. A live env refuses an `up` with another selection and
+     names both; a stopped env accepts the new one.
+   - **A `provision` hook with no `depends_on` warns** when the file has services (edge case above); the warning is
+     silenced by naming the services the hook needs.
+   - **`down` resolves secrets like `up`** when the spec has `teardown` hooks or `pre_stop` entries, since those run
+     with the env's environment; a missing required secret then fails `down` before anything stops (`--force` skips
+     them).
+   - **Start order is a scheduler, not stages.** Every node of the start graph starts as soon as its dependencies
+     are done; the registry shows `starting` → `provisioning` (first to last provision hook) → `starting` → `running`.
+   - **`post_start` hashes live in the data root** with the provision hashes, under the phase name `post_start`,
+     so a re-up skips them and a fork's copy skips them too; `pre_stop` hashes live in the state directory.
+   - **Legacy diagnostics keep templates quiet.** A file in the earlier shape does not also get "unknown template
+     name" for the ports its `[ports.*]` table declared.
+7. **Recommendation: suggested commit order**, each small and green on `go test ./...`: (a) `config` types,
    decoder, validation and the FR-13 table with the new fixtures; (b) engine start order (FR-14) and stop order;
    (c) environment scoping and per-target secrets (FR-16, FR-17); (d) `post_start`/`pre_stop` (FR-15, FR-19);
    (e) `include` merge (FR-8); (f) profiles (FR-9, FR-20); (g) bench-world, test fixtures, output wording; (h) PRDs
    001 to 009 and the design doc (FR-22). Each commit message references `014`.
-7. **Note:** while the spec lives on the branch `claude/spwn-toml-structure-9f734f` (uncommitted there on
-   2026-11-12), this PRD was drafted against that copy; the links above resolve once that branch is merged.
+8. **Note:** this PRD was drafted against the spec on branch `claude/spwn-toml-structure-9f734f`; both landed on the
+   build branch on 2026-11-12, so the links above resolve.
