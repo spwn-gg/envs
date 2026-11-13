@@ -453,6 +453,14 @@ Recorded here and in the spec's "Decisions" section.
     without touching the tools. `spwn install` registers the SessionStart and SessionEnd hooks and `.mcp.json` now,
     and the worktree hooks only once `spwn worktree create` exists (R11), because `WorktreeCreate` replaces Claude
     Code's own worktree creation.
+22. **`spwn.toml` is Compose-shaped** (2026-11-12, user). Anything a service uses is declared on the service
+    (ports, `volumes` mounts, `environment`, `secrets`, `profiles`, `post_start`/`pre_stop`); top-level tables are
+    only shared or env-wide things (`volumes`, `secrets`, host `hooks`, `env_file`, `snapshots`, `proxy`, `fork`,
+    `agent`, `limits`). `stage` is replaced by `depends_on` plus one default: services no `provision` hook depends
+    on start after provisioning. Containers get only their declared environment; host processes also get the env
+    file. Mapping and alternatives: `product_requirements/spec/proposal-compose-shape.md`. `internal/config` still
+    decodes the earlier shape; the migration gets its own PRD and should land before PRD 010 and 011. The internal
+    `Spec` can keep flat `Ports` and `Data` maps with an owner field so the engine and drivers change little.
 
 ## 11. Build order (P0)
 

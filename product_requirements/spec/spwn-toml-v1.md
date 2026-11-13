@@ -1,9 +1,11 @@
 # spwn.toml — Environment Spec v1 (draft)
 
 **Status:** Draft (spec v1)  
-Nov 7, 2026 · @Mark
+Nov 7, 2026 · @Mark · reshaped on Docker Compose's structure Nov 12, 2026
 
-> Source: the Claude Doc "spwn.toml — Environment Spec v1 (draft)" (https://claude.ai/artifact/UueXpy6M6i7befFTSj3n67), exported 2026-11-08. This file is the checked-in copy that R1 (`spwn.toml` parser and `spwn check`) implements against; the decisions recorded at the end amend the draft. Keep the two in sync when either changes.
+> Source: the Claude Doc "spwn.toml — Environment Spec v1 (draft)" (https://claude.ai/artifact/UueXpy6M6i7befFTSj3n67), exported 2026-11-08. On 2026-11-12 the schema was reshaped on Docker Compose's structure; [`proposal-compose-shape.md`](proposal-compose-shape.md) holds the mapping from the earlier shape and the decisions behind it, and the Claude Doc predates the reshape. This file is the checked-in copy that R1 (`spwn.toml` parser and `spwn check`) implements against; the decisions recorded at the end amend the draft.
+>
+> **Implementation note.** As of 2026-11-12 `internal/config` still decodes the earlier shape (`[ports.*]`, `[data.*]`, `ready`, `stage`, `in`). Migrating the parser, engine, fixtures and the earlier PRDs to this schema is a PRD of its own, to be drafted before PRD 010 and PRD 011 are written.
 
 ## Overview
 
@@ -14,46 +16,47 @@ The file is the product's contract. The CLI, the MCP server, the Claude Code hoo
 Design principles:
 
 - **Repo-defined.** The environment lives next to the code and is reviewed like code. Machine-specific overrides go in a gitignored `spwn.local.toml`.
+- **Compose-shaped.** A key that means what a Compose key means has the Compose name (`environment`, `volumes`, `healthcheck`, `depends_on`, `profiles`, `include`). Anything a service uses is declared on that service. A top-level table exists only for something shared or env-wide. `run` always means a command on the host, `command` a command inside a container.
 - **Host-agnostic.** spwn never runs the agent. Whatever creates the worktree (Claude Code, Herdr, Cursor, a human) calls `spwn up`; whatever removes it calls `spwn down`.
 - **Reuse, don't replace.** Compose files and existing scripts are first-class. spwn adds namespacing, port rewriting and state forking around them.
 - **Fork is a first-class verb.** Every stateful thing declares how it forks. A forked session gets a forked world in seconds, not a fresh one in minutes.
 - **Agent-callable, least privilege.** The agent can inspect, reset and fork its own environment over MCP. Secrets and destructive actions are opt-in.
-- **Boring defaults.** A five-line file should work. Every key below has a default unless marked required.
+- **Boring defaults.** A short file should work. Every key below has a default unless marked required.
 
 ## Minimal example
 
-A web app with one dev server needs five lines. spwn allocates a free port, writes it to `PORT`, installs dependencies once, starts the server and waits for it to answer.
+A web app with one dev server needs one service and one hook. spwn allocates a free port, writes it to `PORT`, installs dependencies once, starts the server and waits for it to answer.
 
 ```toml
 version = 1
-
-[ports.web]
-env = "PORT"
 
 [[hooks.create]]
 run = "npm ci"
 
 [services.web]
 run = "npm run dev"
-ready = { http = "/" }
+ports = [{ name = "web", env = "PORT" }]
+healthcheck = { http = "/" }
 ```
 
 Running `spwn up` in a worktree prints the environment id and `http://web.<env>.localhost`. `spwn down` stops the server and frees the port.
 
 ## Files, layering and templating
 
-spwn looks for `spwn.toml` at the git root of the current worktree. Three layers merge in order, later wins: `spwn.toml`, then the selected `[profiles.<name>]` table, then `spwn.local.toml` (gitignored).
+spwn looks for `spwn.toml` at the git root of the current worktree. Two layers merge, later wins: `spwn.toml`, then `spwn.local.toml` (gitignored), which plays the role of `compose.override.yml`. Shared bases and Compose files come in through `include`.
 
-Merge rules: tables merge key by key; arrays of tables (hooks) append; a key set to `false` on a service or hook disables it, e.g. `services.worker = false`.
+Merge rules: tables merge key by key; arrays of tables (hooks, ports, `post_start`) append; a service set to `false` is disabled, e.g. `services.worker = false` in `spwn.local.toml`.
 
 ### Top-level keys
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `version` | int | required | Spec version. This document is `1`. |
-| `name` | string | repo dir name | Project name, used in env slugs and URLs. |
-| `extends` | string | none | Path to a shared base file, e.g. a monorepo root `spwn.base.toml`. |
+| `name` | string | repo dir name | Project name, used in env slugs, URLs and as the Compose project name (`{{ name }}-{{ env.slug }}`). |
+| `include` | array of paths | `[]` | Files merged before this one. A `.toml` is a shared spwn base (e.g. a monorepo root `spwn.base.toml`); a Compose file is read exactly as Docker reads it and its services appear by name (see "Including Compose files"). |
 | `shell` | string | `"sh -c"` | How `run` strings are executed. |
+
+Top-level tables: `services`, `volumes`, `secrets`, `hooks`, `env_file`, `snapshots`, `proxy`, `fork`, `agent`, `limits`, `integrations`, `remote`. Everything else lives on a service.
 
 ### Template syntax
 
@@ -66,10 +69,12 @@ Any string value may contain `{{ expr }}`. Braces were picked so templates survi
 | `git` | `{{ git.branch }}`, `{{ git.sha }}` | Branch and commit at `up` time |
 | `ports` | `{{ ports.api }}` | Host port allocated to a named port |
 | `services` | `{{ services.redis.host }}` | Host a service is reachable on |
-| `data` | `{{ data.appdb.url }}`, `{{ data.appdb.path }}` | Connection URL or data path |
+| `volumes` | `{{ volumes.pgdata.url }}`, `{{ volumes.pgdata.path }}` | Connection URL or host path of a volume |
 | `proxy` | `{{ proxy.api.url }}` | Preview URL for a route |
 | `secrets` | `{{ secrets.STRIPE_KEY }}` | Resolved secret (only where secrets are allowed) |
 | `state` | `{{ state.dir }}` | Per-env scratch dir, `.spwn/` in the worktree |
+
+Templates render from the consumer's point of view: inside a container `{{ ports.pg }}` is the container port and `{{ services.<name>.host }}` the service's network alias (PRD 006).
 
 State lives in two places: `.spwn/` inside the worktree (env file, logs, agent context) and `$XDG_STATE_HOME/spwn/envs/<id>.json` for the port and data registry.
 
@@ -79,48 +84,50 @@ An environment moves through seven verbs: `up`, `fork`, `snapshot`, `reset`, `do
 
 > _Diagram not included in this export: env lifecycle · 6 states. See `design/001-architecture.md` §3 for the state machine._
 
-Fork, snapshot and reset all leave the env running. A fork also creates a child env that starts at Provisioning, with its data copied from the parent instead of the golden snapshot.
+Fork, snapshot and reset all leave the env running. A fork also creates a child env that starts at Provisioning, with its volumes copied from the parent instead of the golden snapshot.
 
 ### What `spwn up` does, in order
 
 - **Allocate** (internal): env id, slug, port block, `.spwn/` dir.
 - **`create` hooks**: dependency installs, cache links. No services are running yet.
-- **Materialize data** (internal): each `[data.*]` is forked from its source snapshot.
-- **Start `stage = "infra"` services** and wait for their readiness checks.
-- **`provision` hooks**: migrations, extra seed, anything that needs the database up.
-- **Start `stage = "app"` services** (the default stage) and wait for readiness.
+- **Materialize volumes** (internal): each `[volumes.*]` is forked from its source snapshot.
+- **Start services and run `provision` hooks, in dependency order.** A service that a `provision` hook `depends_on` starts first, its `post_start` hooks run, and then the hook runs. Every service that no `provision` hook depends on starts after all `provision` hooks have finished. Within those constraints `depends_on` sets the order and a service waits for the health check and `post_start` hooks of each dependency.
 - **`ready` hooks**: warmups, notifications. Then `.spwn/env` and `.spwn/AGENT.md` are written and the env is `running`.
+
+There is no `stage` key: migrations declare `depends_on = ["postgres"]`, which makes Postgres infra and holds the API until the migration is done. A service that needs nothing from provisioning still waits for it, which is the safe default; to start a service alongside infra, list it in a `provision` hook's `depends_on`.
 
 A failing step marks the env `failed`, keeps its logs and exits non-zero. Nothing is torn down automatically, so the agent or human can inspect it.
 
 ### Hook points
 
+Host-side hooks live at the top level, one array of tables per point. A command that must run *inside* a container is a `post_start` or `pre_stop` entry on that service (see "Service lifecycle hooks").
+
 | Hook | Runs | Typical use |
 | --- | --- | --- |
-| `create` | After allocation, before data | `npm ci`, `go mod download`, link shared caches |
-| `provision` | After infra services are ready | Migrations, idempotent seed |
+| `create` | After allocation, before volumes | `npm ci`, `go mod download`, link shared caches |
+| `provision` | After the services it `depends_on` are healthy | Migrations, idempotent seed |
 | `ready` | After all services are ready | Warm caches, print URLs |
 | `pre_fork` | In the parent, before state is cloned | Flush queues, pause workers |
 | `post_fork` | In the child, after clone, before services start | Rename buckets, rotate per-env ids |
 | `pre_snapshot` | Before a snapshot is taken | Vacuum, truncate logs |
-| `post_reset` | After data is restored to the base snapshot | Re-run fast fixtures |
+| `post_reset` | After volumes are restored to the base snapshot | Re-run fast fixtures |
 | `teardown` | Before services stop on `down` | Export logs or test artifacts |
 
 ### Hook keys
 
-Each hook point is an array of tables: `[[hooks.provision]]`. Hooks in one point run in file order.
+Each hook point is an array of tables: `[[hooks.provision]]`. Hooks in one point run in file order, subject to `depends_on`.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `run` | string | required | Command, run with `shell` in `cwd`. |
-| `name` | string | derived from `run` | Shown in logs and `status`. |
-| `cwd` | string | `{{ worktree.path }}` | Working directory. |
-| `in` | string | host | Run inside this service's container instead of on the host. |
-| `env` | table | `{}` | Extra env vars; templates allowed. |
+| `run` | string | required | Command, run on the host with `shell` in `working_dir`. |
+| `name` | string | derived from `run` | Shown in logs and `status`; the name other things `depends_on`. |
+| `depends_on` | array | `[]` | Services that must be healthy (and whose `post_start` hooks must have run) first. |
+| `working_dir` | string | `{{ worktree.path }}` | Working directory. |
+| `environment` | table | `{}` | Extra env vars; templates allowed. |
 | `inputs` | array of globs | none | Skip the hook when these files hash the same as the last success. Makes `npm ci` free on re-`up`. |
 | `timeout` | duration | `"10m"` | Kill and fail after this long. |
 | `on_fail` | `"abort"` \| `"warn"` | `"abort"` | Whether failure fails the env. |
-| `secrets` | bool | `false` | Inject resolved secrets into this hook's env. |
+| `secrets` | array | `[]` | Names of secrets injected into this hook's environment. |
 
 Every hook also receives `SPWN_ENV_ID`, `SPWN_ENV_SLUG`, `SPWN_PARENT_ID`, `SPWN_PHASE`, `SPWN_WORKTREE`, one `SPWN_PORT_<NAME>` per named port, every var from `[env_file]`, and `SPWN_CONTEXT`: the path to a JSON file with the full resolved context.
 
@@ -130,14 +137,28 @@ Every env gets one contiguous block of host ports, and every named port gets a f
 
 **Allocation.** The machine-wide range lives in user config (`~/.config/spwn/config.toml`, default `41000-49999`), not in the repo. Block size defaults to the number of named ports rounded up to 10. spwn starts at `hash(env.id) mod blocks`, takes the first block with no registered env and no foreign listener (a bind test), and records it. Re-running `up` in the same worktree reuses the same env id and, if still free, the same block. Forks always get a new block.
 
-### `[ports.<name>]`
+### `services.<name>.ports`
+
+A port belongs to the service that listens on it. The short form mirrors Compose's `HOST:CONTAINER`, with the port name standing in for the host port spwn allocates:
+
+```toml
+[services.postgres]
+ports = ["pg:5432/tcp"]        # name:container-port[/protocol]
+
+[services.web]
+ports = ["web"]                # a host process: no container port; it reads $WEB_PORT
+```
+
+The long form is an array of tables with the keys below. Inline tables in the array (`ports = [{ name = "web", env = "PORT" }]`) and `[[services.<name>.ports]]` headers are both fine.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `env` | string | `<NAME>_PORT` | Env var the host port is exported as. |
-| `offset` | int | declaration order | Fixed position in the block, for stable debugging. |
+| `name` | string | required | Port name, unique across the file. `{{ ports.<name> }}`, `SPWN_PORT_<NAME>` and `tcp = "<name>"` health checks use it. |
+| `target` | int | none | Container port (container and Compose services). |
 | `protocol` | `"http"` \| `"tcp"` | `"http"` | Only `http` ports get a proxy route. |
+| `env` | string | `<NAME>_PORT` | Env var the host port is exported as. |
 | `proxy` | string \| `false` | port name | Route name for the preview URL; `false` hides it. |
+| `offset` | int | declaration order | Fixed position in the block, for stable debugging. |
 
 ### `[proxy]`
 
@@ -154,40 +175,69 @@ The proxy is what makes agent-driven browser testing work: a Playwright run in e
 
 ## Services
 
-A service is anything long-running in the env. The driver is inferred from the keys: `run` means a host process, `image` a container, `compose` a service from an existing Compose file, `url` an external shared dependency spwn does not start.
+A service is anything long-running in the env. The driver is inferred from the keys: `run` means a host process, `image` a container, `url` an external shared dependency spwn does not start, and a service that exists only in an included Compose file is a Compose service.
 
 ### Common keys, `[services.<name>]`
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `stage` | `"infra"` \| `"app"` | `"app"` | Infra starts before `provision` hooks, app after. |
-| `depends_on` | array | `[]` | Start order within a stage. |
-| `ready` | inline table | none | Readiness checks; see below. |
-| `env` | table | `{}` | Env vars; templates allowed. `[env_file]` vars are always included. |
-| `data` | string | none | Name of a `[data.*]` volume this service owns. |
+| `depends_on` | array | `[]` | Services, or host hooks by `name`, that must be healthy or finished first. |
+| `healthcheck` | inline table | none | Readiness checks; see below. |
+| `environment` | table | `{}` | Env vars; templates allowed. |
+| `ports` | array | `[]` | Named ports this service listens on; see "Ports". |
+| `volumes` | array | `[]` | Mounts, Compose syntax: `"pgdata:/var/lib/postgresql/data"` for a named volume, `"./fixtures:/fixtures:ro"` for a bind mount. A host process lists a named volume with no target and uses `{{ volumes.<name>.path }}`. |
+| `secrets` | array | `[]` | Names of secrets injected into this service's environment. |
+| `profiles` | array | `[]` | Start this service only when one of these profiles is selected. |
 | `restart` | `"no"` \| `"on-failure"` | `"on-failure"` | Up to 3 restarts, then the env is `degraded`. |
-| `secrets` | bool | `false` | Inject resolved secrets into this service's env. |
+| `post_start` | array of tables | `[]` | Commands run inside the service after it is healthy; see "Service lifecycle hooks". |
+| `pre_stop` | array of tables | `[]` | Commands run inside the service before it stops on `down`. |
+| `cpus` / `memory` | number / string | none | Caps for container services. |
 
 ### Driver-specific keys
 
 | Driver | Keys |
 | --- | --- |
-| process | `run` (required), `cwd`, `stop_signal` (default `SIGTERM`), `stop_timeout` (default `"10s"`) |
-| container | `image` (required), `command`, `ports` (container port → named port, e.g. `{ 5432 = "pg" }`), `volumes`, `cpus`, `memory` |
-| compose | `compose` (service name in the Compose file), `ports` (same mapping as container) |
+| process | `run` (required), `working_dir`, `stop_signal` (default `SIGTERM`), `stop_grace_period` (default `"10s"`) |
+| container | `image` (required), `command`, `cpus`, `memory`; `ports` entries carry `target`, `volumes` entries carry a container path |
+| compose | none in `spwn.toml`: the service is defined in the included Compose file; `[services.<name>]` may add any common key |
 | external | `url` (required). Shared, not isolated: spwn only templates its URL. |
 
-### Compose interop, `[compose]`
+### Environment of a service
+
+A container receives its own `environment`, its listed `secrets`, the automatic `SPWN_*` variables and one variable per port it declares, and nothing else, as in Compose. A host process (`run`) also receives the `[env_file]` variables, because it runs in the worktree like the shell does. Precedence, later wins: automatic vars, env file (host processes only), the service's own `environment`, its secrets.
+
+### Service lifecycle hooks, `post_start` and `pre_stop`
+
+```toml
+[[services.postgres.post_start]]
+name = "create bench db"
+command = "createdb -U postgres bench"
+inputs = ["spwn.toml"]
+```
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `files` | array | `["docker-compose.yml"]` | Compose files to load. |
-| `project` | template | `"{{ name }}-{{ env.slug }}"` | Compose project name, which namespaces containers, networks and volumes. |
-| `include` | `"listed"` \| `"all"` | `"listed"` | Start only services named in `spwn.toml`, or all of them. |
+| `command` | string | required | Command run inside the container (via the driver's exec). |
+| `name` | string | derived from `command` | Shown in logs and `status`. |
+| `environment` | table | `{}` | Extra env vars; templates render from inside the container. |
+| `inputs` | array of globs | none | Skip when unchanged since the last success; hashes travel with the service's volumes (PRD 003). |
+| `timeout` | duration | `"10m"` | Kill and fail after this long. |
+| `on_fail` | `"abort"` \| `"warn"` | `"abort"` | Whether failure fails the env. |
+| `secrets` | array | `[]` | Names of secrets injected. |
 
-spwn writes `.spwn/compose.override.yml`: host ports are remapped to the env's block, and named volumes backed by a `[data.*]` entry are swapped for that entry's forked path. The original Compose file is never edited.
+`post_start` entries run in file order after the service's health check passes; anything that `depends_on` the service waits for them. `pre_stop` entries run before the service stops on `down`. Host processes have no `post_start`: use a `provision` hook that `depends_on` the service.
 
-### Readiness, `ready = { … }`
+### Including Compose files
+
+```toml
+include = ["docker-compose.yml"]
+```
+
+A Compose file in `include` is loaded with compose-go exactly as `docker compose` loads it, under the project name `{{ name }}-{{ env.slug }}`, which namespaces containers, networks and volumes per env. Its services appear by their Compose names and start with the env; `[services.<name>]` in `spwn.toml` may add any common key to one of them (a `healthcheck` spwn can read, `profiles`, `post_start`), and `[volumes.<name>]` adds fork settings to a Compose named volume. Published host ports are remapped into the env's block and named after the service (`db`, then `db-5433` for a second one). Compose health checks are honoured as `healthcheck.cmd`.
+
+spwn writes `.spwn/compose.override.yml`: host ports are remapped to the env's block, and named volumes backed by a `[volumes.*]` entry are swapped for that entry's forked path. The original Compose file is never edited. The driver is PRD 010.
+
+### Health checks, `healthcheck = { … }`
 
 All keys given must pass. Defaults: `timeout = "60s"`, `interval = "500ms"`.
 
@@ -195,39 +245,48 @@ All keys given must pass. Defaults: `timeout = "60s"`, `interval = "500ms"`.
 | --- | --- | --- |
 | `http` | `"/healthz"` or a full URL | A 2xx or 3xx comes back. A path uses the service's first `http` port. |
 | `tcp` | `"pg"` | The named port accepts a connection. |
-| `cmd` | `"pg_isready -p {{ ports.pg }}"` | The command exits 0. |
+| `cmd` | `"pg_isready -p {{ ports.pg }}"` | The command exits 0. For a container service it runs inside the container (PRD 006). `test` is accepted as an alias. |
 | `log` | `"listening on"` | A regex matches a line on stdout or stderr. |
 
 Service output goes to `.spwn/logs/<service>.log`, which is what `spwn logs` and the MCP `logs` tool read.
 
-## Data, snapshots and forking
+## Volumes, snapshots and forking
 
-Every stateful thing is a `[data.*]` entry that says where it comes from and how it forks. Envs start from a golden snapshot built once per change to migrations and seeds. Forks copy-on-write the parent's live state, so a child env starts with the exact rows the parent had.
+Every stateful thing is a named volume: declared once under `[volumes.<name>]` and mounted by the one service that owns it, exactly as in Compose. Envs start from a golden snapshot built once per change to migrations and seeds. Forks copy-on-write the parent's live state, so a child env starts with the exact rows the parent had.
 
-### `[data.<name>]`
+```toml
+[services.postgres]
+volumes = ["pgdata:/var/lib/postgresql/data"]
+
+[volumes.pgdata]
+source = "snapshot:seeded"
+url = "postgres://postgres:dev@127.0.0.1:{{ ports.pg }}/orders?sslmode=disable"
+```
+
+### `[volumes.<name>]`
+
+A named volume used in a service's `volumes` with no `[volumes.<name>]` table gets the defaults below, so `volumes = ["cache:/data"]` alone is valid. Two services mounting the same volume is a `spwn check` error.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `kind` | `"dir"` \| `"sqlite"` | required | A data directory owned by a service, or a single SQLite file. |
-| `service` | string | required for `dir` | The owning service. |
-| `path` | template | `{{ state.dir }}/data/<name>` | Host path (`dir`, `sqlite`). |
-| `mount` | string | none | Container path the dir is mounted at (container and compose drivers). |
+| `kind` | `"dir"` \| `"sqlite"` | `"dir"` | A data directory, or a single SQLite file. |
+| `path` | template | env data root, linked from `.spwn/data/<name>` | Host path. |
 | `source` | string | `"empty"` | Where a fresh env's data comes from: `"empty"` or `"snapshot:<name>"`. |
 | `fork` | strategy | `"auto"` | How a fork copies it; see below. |
-| `quiesce` | `"auto"` \| `"stop"` \| `"checkpoint"` \| `"none"` | `"auto"` | How the parent is made consistent before the copy. |
-| `url` | template | none | Connection string, exposed as `{{ data.<name>.url }}`. |
+| `quiesce` | `"auto"` \| `"pause"` \| `"stop"` \| `"checkpoint"` \| `"none"` | `"auto"` | How the owning service is made consistent before the copy. |
+| `url` | template | none | Connection string, exposed as `{{ volumes.<name>.url }}`. |
 
 ### Fork strategies
 
 | Strategy | Mechanism | Consistency | Cost |
 | --- | --- | --- | --- |
 | `snapshot` | ZFS snapshot + clone, btrfs subvolume snapshot | Atomic across the whole dir, so `checkpoint` is enough | Constant time |
-| `clone` | APFS `clonefile`, btrfs/XFS reflink | Per file, not atomic: the owning service must be stopped | Proportional to file count, sub-second for a typical dev DB |
+| `clone` | APFS `clonefile`, btrfs/XFS reflink | Per file, not atomic: the owning service is paused or stopped | Proportional to file count, sub-second for a typical dev DB |
 | `copy` | Recursive copy, or dump and restore | Same as `clone` | Slow; fallback only, with a warning |
 | `empty` | Fresh, then `provision` hooks seed it | n/a | Seed time |
 | `shared` | Child points at the parent's data | None: both see the same rows | Free |
 
-`auto` picks `snapshot` on ZFS or a btrfs subvolume, `clone` on any filesystem with clone support, otherwise `copy`. `quiesce = "auto"` means `checkpoint` (Postgres `CHECKPOINT`, Redis `BGSAVE`) for `snapshot` and `stop` for `clone`. A `stop` pauses the parent's service for the duration of the clone, then restarts it.
+`auto` picks `snapshot` on ZFS or a btrfs subvolume, `clone` on any filesystem with clone support, otherwise `copy`. `quiesce = "auto"` means `checkpoint` (Postgres `CHECKPOINT`, Redis `BGSAVE`) on atomic backends and `pause` (checkpoint, then `SIGSTOP`/`docker pause`, `sync`, clone, resume) on per-file backends; `stop` stays available for engines that are not crash-safe.
 
 Copy-on-write only works within one filesystem. spwn keeps env data and snapshots under one `data_root` (user config) and refuses to fork across volumes rather than silently copying.
 
@@ -238,8 +297,8 @@ A golden snapshot is a seeded starting point that every new env forks from. spwn
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `from` | string | `"empty"` | Base: `"empty"` or another snapshot, so layers stack (`base` → `fixtures`). |
-| `data` | array | all `[data.*]` | Which data entries it captures. |
-| `services` | array | infra services | Services started while building. |
+| `volumes` | array | all `[volumes.*]` | Which volumes it captures. |
+| `services` | array | the owners of those volumes and what they depend on | Services started while building. |
 | `steps` | array of strings | `[]` | Commands run after `provision` hooks, before the snapshot is taken. |
 | `inputs` | array of globs | required | Cache key, e.g. `db/migrations/**`, `db/seeds/**`. |
 | `keep` | int | `3` | Old versions retained. |
@@ -257,31 +316,42 @@ Snapshot ids look like `base@3f9a1c`. `spwn snapshot` also saves a running env's
 
 `shared` covers a common agent move: "let me try this destructive migration on a copy of the database" without touching code.
 
-## Secrets and env files
+## Secrets and env file
 
-Secrets are resolved at `up`, held in memory, and injected only into services and hooks that set `secrets = true`. They never reach the agent: the MCP server reports secret names and whether they resolved, never values.
+Secrets are resolved at `up`, held in memory, and injected only into the services and hooks that list them in `secrets`. They never reach the agent: the MCP server reports secret names and whether they resolved, never values.
 
-### `[secrets]`
+### `[secrets.<name>]`
+
+One table per secret, as in Compose. The source is one of the keys below; an empty table means "from the invoking shell, same name".
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `provider` | `"env"` \| `"dotenv"` \| `"1password"` \| `"doppler"` \| `"infisical"` \| `"vault"` \| `"cmd"` | `"env"` | Where values come from. `env` reads the invoking shell. |
-| `file` | string | `".env.secrets"` | Source file for `dotenv`. |
-| `run` | template | none | For `cmd`: a command that prints one secret, e.g. `"op read {{ ref }}"`. |
-| `refs` | table | `{}` | Secret name → provider reference, e.g. `STRIPE_KEY = "op://dev/stripe/test"`. |
-| `generate` | array | `[]` | Names that get a fresh random value per env, e.g. `SESSION_SECRET`. |
-| `required` | bool | `true` | Fail `up` when a ref does not resolve. |
+| `environment` | string | the secret's name | Read this variable from the invoking shell. |
+| `file` | string | none | Read the key of the same name from this dotenv file. |
+| `ref` | string | none | Provider reference; the scheme picks the provider: `op://`, `doppler://`, `infisical://`, `vault://`, or `cmd:<command that prints the value>`. |
+| `generate` | bool | `false` | A fresh random value per env, e.g. `SESSION_SECRET`. |
+| `required` | bool | `true` | Fail `up` when the secret does not resolve. |
+
+```toml
+[secrets.STRIPE_KEY]
+ref = "op://dev/stripe/test-key"
+
+[secrets.SESSION_SECRET]
+generate = true
+
+[secrets.GITHUB_TOKEN]          # $GITHUB_TOKEN from the invoking shell
+```
 
 ### `[env_file]`
 
-spwn writes one env file per env so the app, the agent's shell and test runners all see the same values.
+spwn writes one env file per env so the app, the agent's shell and test runners all see the same values. It is the environment of the worktree: the shell, tests, the agent, host hooks and `run` services receive it; containers do not (see "Environment of a service").
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `path` | string | `".spwn/env"` | Where it is written. Point it at `.env.local` for frameworks that auto-load it. |
 | `format` | `"dotenv"` \| `"json"` | `"dotenv"` | File format. |
-| `vars` | table | `{}` | Name → template, e.g. `DATABASE_URL = "{{ data.appdb.url }}"`. |
-| `include_secrets` | bool | `false` | Write resolved secrets into the file. Off by default because agents read files. |
+| `environment` | table | `{}` | Name → template, e.g. `DATABASE_URL = "{{ volumes.pgdata.url }}"`. |
+| `secrets` | array | `[]` | Secrets written into the file. Empty by default because agents read files. |
 
 The file always includes `SPWN_ENV_ID`, `SPWN_ENV_SLUG` and one `SPWN_PORT_<NAME>` per named port.
 
@@ -293,10 +363,10 @@ The file always includes `SPWN_ENV_ID`, `SPWN_ENV_SLUG` and one `SPWN_PORT_<NAME
 
 | Tool | Arguments | Returns | Default |
 | --- | --- | --- | --- |
-| `env_status` | none | State, services and health, URLs, ports, data entries, snapshot id, secret names | on |
+| `env_status` | none | State, services and health, URLs, ports, volumes, snapshot id, secret names | on |
 | `env_logs` | `service`, `lines`, `grep` | Log tail | on |
 | `env_exec` | `service`, `cmd` | Exit code and output of a command inside a service | on |
-| `env_reset` | `to` (optional snapshot id) | New status after data is restored | on |
+| `env_reset` | `to` (optional snapshot id) | New status after volumes are restored | on |
 | `env_snapshot` | `name` | Snapshot id | on |
 | `env_fork` | `name`, `worktree` mode | Child env id, worktree path, URLs | on |
 | `env_lock` | `wait` (default `true`), `timeout` (default `"10m"`) | `state` (`active` or `waiting`), holder, queue position, ports, URLs | on when `[limits] active ≥ 1`, hidden otherwise |
@@ -330,9 +400,9 @@ The context file matters as much as the tools. Most agents won't call a tool the
 | `ttl` | duration | `"7d"` | Destroy an env idle this long, unless it is pinned. |
 | `cpus` / `memory` | number / string | none | Per-env caps for container services. |
 
-### `[profiles.<name>]`
+### Profiles
 
-A profile is a partial `spwn.toml` merged on top of the base. Select it with `spwn up --profile <name>` or `SPWN_PROFILE`. Typical use: a `light` profile for docs or refactor tasks that skips the worker and the search cluster.
+Profiles follow Compose. A service with `profiles = ["full"]` starts only with `spwn up --profile full` or `SPWN_PROFILE=full`; a service without `profiles` always starts. There is no profile overlay table: machine-specific changes go in `spwn.local.toml`, where `services.<name> = false` disables a service.
 
 ### `[integrations]`
 
@@ -357,39 +427,23 @@ The open-source CLI parses this table and ignores it unless a server is configur
 
 ## Full example
 
-A Go API and worker with Postgres and Redis, the shape of a typical service repo. New envs fork a seeded golden Postgres, Redis starts cold, and the agent gets a context file and fork tools. The file parses with Python `tomllib`, and a cross-reference check confirms every port, service, data entry, snapshot and template name resolves.
+A Go API and worker with Postgres and Redis, the shape of a typical service repo. New envs fork a seeded golden Postgres, Redis starts cold, and the agent gets a context file and fork tools. Reading `[services.postgres]` alone tells you its image, port, data and health check.
 
 ```toml
 # spwn.toml — example: Go API + worker, Postgres, Redis
-# Spec v1 (draft). Every env gets its own ports, a forked Postgres, a
-# fresh Redis, per-env secrets and http://api.<slug>.localhost.
-
 version = 1
 name = "orders"
 
-# ── Ports ──
-[ports.api]
-env = "PORT"                     # api listens on $PORT
-
-[ports.metrics]
-proxy = false                    # http, but no preview URL
-
-[ports.pg]
-protocol = "tcp"
-env = "PGPORT"
-
-[ports.redis]
-protocol = "tcp"
-
-# ── Hooks ──
+# ── Host-side lifecycle ──
 [[hooks.create]]
 name = "go deps"
 run = "go mod download"
-inputs = ["go.sum"]              # skipped when go.sum is unchanged
+inputs = ["go.sum"]                       # skipped when go.sum is unchanged
 
 [[hooks.provision]]
 name = "migrate"
-run = "go run ./cmd/migrate up"  # DATABASE_URL comes from [env_file]
+run = "go run ./cmd/migrate up"           # DATABASE_URL comes from [env_file]
+depends_on = ["postgres"]                 # postgres starts first; api and worker wait for this hook
 inputs = ["db/migrations/**"]
 
 [[hooks.post_fork]]
@@ -403,64 +457,70 @@ on_fail = "warn"
 
 # ── Services ──
 [services.postgres]
-stage = "infra"
 image = "postgres:17"
-ports = { 5432 = "pg" }
-env = { POSTGRES_PASSWORD = "dev", POSTGRES_DB = "orders" }
-data = "pgdata"
-ready = { cmd = "pg_isready -h 127.0.0.1 -p {{ ports.pg }}" }
+ports = ["pg:5432/tcp"]
+environment = { POSTGRES_PASSWORD = "dev", POSTGRES_DB = "orders" }
+volumes = ["pgdata:/var/lib/postgresql/data"]
+healthcheck = { cmd = "pg_isready -h 127.0.0.1 -p {{ ports.pg }}" }   # runs inside the container
 
 [services.redis]
-stage = "infra"
 image = "redis:7"
-ports = { 6379 = "redis" }
-data = "redisdata"
-ready = { tcp = "redis" }
+ports = ["redis:6379/tcp"]
+volumes = ["redisdata:/data"]
+healthcheck = { tcp = "redis" }
 
 [services.api]
 run = "go run ./cmd/api"
-secrets = true
-ready = { http = "/healthz", timeout = "90s" }
+depends_on = ["redis"]
+secrets = ["STRIPE_KEY", "SENDGRID_KEY", "SESSION_SECRET"]
+healthcheck = { http = "/healthz", timeout = "90s" }
+
+[[services.api.ports]]
+name = "api"
+env = "PORT"                              # api listens on $PORT
+
+[[services.api.ports]]
+name = "metrics"
+proxy = false                             # http, but no preview URL
 
 [services.worker]
 run = "go run ./cmd/worker"
 depends_on = ["api"]
-secrets = true
-ready = { log = "worker started" }
+secrets = ["STRIPE_KEY", "SENDGRID_KEY"]
+healthcheck = { log = "worker started" }
+profiles = ["full"]                       # only with `spwn up --profile full`
 
-# ── Data ──
-[data.pgdata]
-kind = "dir"
-service = "postgres"
-mount = "/var/lib/postgresql/data"
-source = "snapshot:seeded"       # new envs fork the golden snapshot
-fork = "auto"                    # zfs/btrfs snapshot, else APFS/reflink clone
+# ── Volumes ──
+[volumes.pgdata]
+source = "snapshot:seeded"                # new envs fork the golden snapshot
+fork = "auto"                             # zfs/btrfs snapshot, else APFS/reflink clone
 url = "postgres://postgres:dev@127.0.0.1:{{ ports.pg }}/orders?sslmode=disable"
 
-[data.redisdata]
-kind = "dir"
-service = "redis"
-mount = "/data"
-fork = "empty"                   # cache: children start cold
+[volumes.redisdata]
+fork = "empty"                            # cache: children start cold
 
 [snapshots.seeded]
-data = ["pgdata"]
+volumes = ["pgdata"]
 steps = ["go run ./cmd/seed --fixtures db/seeds/dev.yaml"]
 inputs = ["db/migrations/**", "db/seeds/**", "cmd/seed/**"]
 
 [fork]
-worktree = "clone"               # CoW copy incl. build cache, new branch spwn/<slug>
+worktree = "clone"                        # CoW copy incl. build cache, new branch spwn/<slug>
 
 # ── Secrets and env file ──
-[secrets]
-provider = "1password"
-refs = { STRIPE_KEY = "op://dev/stripe/test-key", SENDGRID_KEY = "op://dev/sendgrid/sandbox" }
-generate = ["SESSION_SECRET"]
+[secrets.STRIPE_KEY]
+ref = "op://dev/stripe/test-key"
+
+[secrets.SENDGRID_KEY]
+ref = "op://dev/sendgrid/sandbox"
+
+[secrets.SESSION_SECRET]
+generate = true
 
 [env_file]
-vars = { DATABASE_URL = "{{ data.pgdata.url }}", REDIS_URL = "redis://127.0.0.1:{{ ports.redis }}/0", API_URL = "{{ proxy.api.url }}" }
+environment = { DATABASE_URL = "{{ volumes.pgdata.url }}", REDIS_URL = "redis://127.0.0.1:{{ ports.redis }}/0", API_URL = "http://127.0.0.1:{{ ports.api }}" }
 
-# ── Agent ──
+# ── Agent, limits, integrations ──
 [agent]
 include_in = ["CLAUDE.md"]
 notes = """
@@ -468,20 +528,16 @@ Integration tests run against this env: `make test-int` reads .spwn/env.
 Before a risky migration, call env_fork with worktree = "shared" and try it on the copy.
 """
 
-# ── Limits, profiles, integrations ──
 [limits]
 max_envs = 6
 idle = "2h"
-
-[profiles.light.services]
-worker = false                   # spwn up --profile light
 
 [integrations]
 claude_code = true
 herdr = true
 ```
 
-On `spwn up`, spwn downloads Go modules unless `go.sum` changed, forks `pgdata` from `seeded@<hash>` (built once), and starts Postgres and Redis. It then runs migrations (a no-op on a fresh golden snapshot), starts the API and worker, and writes `.spwn/env` and `.spwn/AGENT.md`.
+On `spwn up`, spwn downloads Go modules unless `go.sum` changed, forks `pgdata` from `seeded@<hash>` (built once), and starts Postgres and Redis. Postgres is infra because `migrate` depends on it; the migration runs (a no-op on a fresh golden snapshot), then the API starts, and spwn writes `.spwn/env` and `.spwn/AGENT.md`. The worker starts only under `--profile full`.
 
 ## Open questions
 
@@ -500,6 +556,17 @@ On `spwn up`, spwn downloads Go modules unless `go.sum` changed, forks `pgdata` 
 
 Recorded while writing `design/001-architecture.md`. Each amends the draft above.
 
+- **Compose-shaped schema (2026-11-12, user).** The file is reshaped on Docker Compose's structure; the mapping
+  from the earlier shape and the six decisions behind it are in
+  [`proposal-compose-shape.md`](proposal-compose-shape.md). In short: ports, mounts, environment, secrets, profiles
+  and in-container hooks (`post_start`, `pre_stop`) live on the service; `[volumes.<name>]` replaces `[data.<name>]`
+  and is mounted Compose-style (`"pgdata:/path"`); `[secrets.<name>]` is one table per secret with the provider in
+  the `ref` scheme; `include` replaces `extends` and `[compose]`; `stage` is replaced by `depends_on` plus the rule
+  that services no `provision` hook depends on start after provisioning; profiles are additive per service and the
+  `[profiles.<name>]` overlay is gone; the env file reaches host processes, not containers; the default protocol
+  stays `http`. Earlier decisions below use the pre-reshape names: read `[data.*]` as `[volumes.*]`, `ready` as
+  `healthcheck`, `in = "<svc>"` hooks as `post_start`, and `stage = "infra"` as "a service a `provision` hook
+  depends on". The parser still implements the earlier shape; the migration is a PRD of its own.
 - **Proxy port.** Default `listen = 8642`. `spwn proxy install` for port 80 is P1.
 - **`proxy.<route>.url` is browser-only.** Chromium and Firefox resolve `*.localhost` internally; the macOS system resolver (and therefore Go, Node, Python and curl) does not. Code that calls a service uses `http://127.0.0.1:{{ ports.<name> }}`. `spwn doctor` tests resolution. The full example's `API_URL` should be `http://127.0.0.1:{{ ports.api }}`, with `{{ proxy.api.url }}` offered to humans in `AGENT.md` and `status`.
 - **Quiesce `pause`.** `quiesce` gains a `"pause"` value: `CHECKPOINT`/`BGSAVE`, then `SIGSTOP` of the owning service's whole process group (or `docker pause`), `sync`, clone, `SIGCONT`. The clone is a crash-consistent image that Postgres (`fsync = on`) and Redis recover from. `quiesce = "auto"` means `checkpoint` on atomic backends (ZFS, btrfs subvolume) and `pause` on per-file backends (APFS `clonefile`, reflink, copy); `stop` stays available for engines that are not crash-safe. The fork result reports `pause_ms`.
