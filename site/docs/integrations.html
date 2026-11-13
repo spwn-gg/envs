@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Claude Code, Herdr, Cursor, Compose: spwn docs</title>
+<meta name="description" content="How spwn install wires Claude Code, what the Herdr and Cursor integrations do, Compose interop, and filesystem support.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/site.css">
+<script src="../assets/site.js"></script>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="../" aria-label="spwn home">
+      <svg viewBox="0 0 26 26" aria-hidden="true"><path d="M3 13h8" stroke="var(--parent)" stroke-width="2.6" stroke-linecap="round" fill="none"/><path d="M11 13c4 0 4-6 8-6h4" stroke="var(--parent)" stroke-width="2.6" stroke-linecap="round" fill="none"/><path d="M11 13c4 0 4 6 8 6h4" stroke="var(--child)" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg>
+      spwn
+    </a>
+    <nav>
+      <a href="./" aria-current="page">Docs</a>
+      <a class="hide-sm" href="spwn-toml.html">spwn.toml</a>
+      <a class="hide-sm" href="mcp.html">Agent tools</a>
+      <a href="https://github.com/spwn-gg/envs">GitHub</a>
+      <button class="theme-toggle" type="button" aria-label="Switch theme"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5a6.5 6.5 0 1 0 0 13V1.5z" fill="currentColor"/><circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.4" fill="none"/></svg></button>
+    </nav>
+  </div>
+</header>
+
+<div class="docs">
+  <aside class="sidebar">
+    <details open>
+      <summary></summary>
+      <div>
+        <h4>Start</h4>
+        <ul>
+          <li><a href="./">Getting started</a></li>
+          <li><a href="concepts.html">How it works</a></li>
+        </ul>
+        <h4>Reference</h4>
+        <ul>
+          <li><a href="spwn-toml.html">spwn.toml</a></li>
+          <li><a href="cli.html">Command line</a></li>
+          <li><a href="mcp.html">Agent tools and AGENT.md</a></li>
+        </ul>
+        <h4>Use with</h4>
+        <ul>
+          <li><a href="integrations.html" aria-current="page">Claude Code, Herdr, Cursor, Compose</a></li>
+        </ul>
+        <h4>Project</h4>
+        <ul>
+          <li><a href="status.html">Status and roadmap</a></li>
+        </ul>
+      </div>
+    </details>
+  </aside>
+
+  <article class="doc">
+    <h1>Claude Code, Herdr, Cursor, Compose</h1>
+    <p class="lede">spwn never runs the agent. Whatever creates the worktree calls <code>spwn up</code>; whatever removes it calls <code>spwn down</code>. The <code>[integrations]</code> table declares which hosts the repo wires up, so <code>spwn install</code> is idempotent and every teammate gets the same setup.</p>
+
+    <h2 id="claude-code">Claude Code</h2>
+<pre><code><span class="t">[integrations]</span>
+<span class="k">claude_code</span> = <span class="n">true</span></code></pre>
+<pre><code><span class="p">$</span> spwn install --host claude-code --dry-run
+<span class="p">$</span> spwn install --host claude-code</code></pre>
+    <p><code>spwn install</code> edits two files in the project and nothing else, adding or updating only its own entries and leaving everything else byte for byte. Running it twice changes nothing.</p>
+    <table>
+      <thead><tr><th>File</th><th>Entry</th><th>Effect</th></tr></thead>
+      <tbody>
+        <tr><td><code>.claude/settings.json</code></td><td><code>SessionStart</code> hook (matcher <code>startup|resume</code>) running <code>spwn up --no-wait --json</code></td><td>Every session starts with its env up, including resumed sessions whose env went idle and worktrees created without the hook. <code>--no-wait</code> parks the env instead of blocking when another session holds the env lock, so the session starts at once.</td></tr>
+        <tr><td><code>.claude/settings.json</code></td><td><code>SessionEnd</code> hook running <code>spwn unlock --json --detach</code></td><td>Hands the env lock to the next session within Claude Code's hook budget; it returns as soon as the daemon has the job.</td></tr>
+        <tr><td><code>.claude/settings.json</code></td><td><code>WorktreeCreate</code> running <code>spwn worktree create --no-wait</code>; <code>WorktreeRemove</code> running <code>spwn worktree remove</code></td><td>Claude Code's <code>WorktreeCreate</code> hook replaces its own worktree creation, so spwn creates the worktree under the worktree root, brings its env up and prints the path. Remove is <code>spwn down</code> plus <code>git worktree remove</code>. These two are registered once the verbs are final.</td></tr>
+        <tr><td><code>.mcp.json</code></td><td><code>{"spwn": {"command": "spwn", "args": ["mcp"]}}</code></td><td>The agent gets the env-scoped tools described on <a href="mcp.html">Agent tools</a>.</td></tr>
+      </tbody>
+    </table>
+    <p>Add <code>include_in = ["CLAUDE.md"]</code> under <code>[agent]</code> so <code>CLAUDE.md</code> imports <code>.spwn/AGENT.md</code>, and the agent knows its ports and the fork-or-reset rule without being told.</p>
+
+    <h2 id="herdr">Herdr</h2>
+<pre><code><span class="t">[integrations]</span>
+<span class="k">herdr</span> = <span class="n">true</span></code></pre>
+    <p>The Herdr plugin gives every pane its own env and shows env health in the sidebar. It consumes the same JSON the CLI prints: <code>spwn list --json</code>, <code>spwn status --json</code>, <code>spwn up --json</code> and the job stream. The plugin is a separate repository; <code>spwn install --host herdr</code> arrives with it.</p>
+
+    <h2 id="cursor">Cursor</h2>
+<pre><code><span class="t">[integrations]</span>
+<span class="k">cursor</span> = <span class="n">true</span></code></pre>
+    <p>Cursor's worktree config gets <code>spwn up</code> as the setup command and <code>spwn down</code> as teardown. Planned for v1.0 (R22).</p>
+
+    <h2 id="compose">Docker Compose</h2>
+    <p>Teams that already run their stack with Compose keep their file. spwn reads it with the same library <code>docker compose</code> uses, so it is interpreted exactly as Docker interprets it, and never edits it. The file goes in <code>include</code>, like a shared base; its services appear by their Compose names, and a <code>[services.&lt;name&gt;]</code> table in <code>spwn.toml</code> may add any common key to one of them:</p>
+<pre><code><span class="k">include</span> = [<span class="s">"docker-compose.yml"</span>]        <span class="c"># read exactly as docker compose reads it</span>
+
+<span class="t">[services.db]</span>                           <span class="c"># the service name from the Compose file</span>
+<span class="k">healthcheck</span> = { tcp = <span class="s">"db"</span> }            <span class="c"># add any common key; ports are named after the service</span>
+
+<span class="t">[volumes.pgdata]</span>                        <span class="c"># a Compose named volume gets fork settings</span>
+<span class="k">source</span> = <span class="s">"snapshot:seeded"</span></code></pre>
+<p>For each env spwn writes <code>.spwn/compose.override.yml</code> and runs <code>docker compose</code> with the project name <code>{{ name }}-{{ env.slug }}</code>, which namespaces containers, networks and volumes. The override remaps published host ports into the env's port block and swaps named volumes backed by a <code>[volumes.*]</code> entry for that entry's forked path, so Compose services fork like everything else.</p>
+    <div class="note caution"><p>The Compose driver (PRD 010) and <code>spwn init</code>, which drafts a <code>spwn.toml</code> from a Compose file (PRD 011), are in the P0 scope but not implemented yet. A Compose file in <code>include</code> fails <code>spwn check</code> with a message saying so today; <code>.toml</code> bases in <code>include</code> already work.</p></div>
+
+    <h2 id="filesystems">Filesystems and platforms</h2>
+    <table>
+      <thead><tr><th>Where the data root lives</th><th>Fork</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td>ZFS, btrfs subvolume</td><td>Atomic snapshot, constant time, services keep running</td><td>One-time <code>zfs allow</code> or subvolume ownership setup; <code>spwn doctor</code> prints it. spwn never uses <code>sudo</code>.</td></tr>
+        <tr><td>APFS (macOS)</td><td>Per-file clone with a short pause of the owning service</td><td>A containerized database's data still lives on the host's APFS through a bind mount, so forks keep their clone speed. Docker Desktop's file sharing costs some database speed; the benchmark measures it.</td></tr>
+        <tr><td>XFS, btrfs file</td><td>Reflink clone with a pause</td><td></td></tr>
+        <tr><td>ext4</td><td>Copy, with a warning</td><td>Put the data root on a btrfs or ZFS volume for real forks.</td></tr>
+      </tbody>
+    </table>
+    <p>spwn itself runs on a laptop, inside a Coder workspace or a devcontainer, or on an air-gapped Linux host: it makes no network call you didn't configure. A Coder module, a devcontainer feature and an air-gapped install guide are planned for v1.0 (R17).</p>
+
+    <h2 id="tilt">Tilt and Kubernetes</h2>
+    <p>Not in v1. Kubernetes drivers and live file sync into containers are an open decision pending research; until then, compose with Tilt. A documented Tilt recipe is on the later roadmap (R27).</p>
+    <nav class="pager" aria-label="Previous and next page"><a class="prev" href="mcp.html"><span>Previous</span>Agent tools and AGENT.md</a><a class="next" href="status.html"><span>Next</span>Status and roadmap</a></nav>
+  </article>
+</div>
+
+<footer class="site">
+  <div class="wrap">
+    <div>spwn is open source and under active development toward its first release.</div>
+    <div><a href="../">Home</a> &nbsp; <a href="https://github.com/spwn-gg/envs">GitHub</a></div>
+  </div>
+</footer>
+
+</body>
+</html>

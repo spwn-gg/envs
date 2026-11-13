@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How it works: spwn docs</title>
+<meta name="description" content="Ports, start order, volumes, golden snapshots, the world fork, lifecycle states, the env lock and cleanup.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/site.css">
+<script src="../assets/site.js"></script>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="../" aria-label="spwn home">
+      <svg viewBox="0 0 26 26" aria-hidden="true"><path d="M3 13h8" stroke="var(--parent)" stroke-width="2.6" stroke-linecap="round" fill="none"/><path d="M11 13c4 0 4-6 8-6h4" stroke="var(--parent)" stroke-width="2.6" stroke-linecap="round" fill="none"/><path d="M11 13c4 0 4 6 8 6h4" stroke="var(--child)" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg>
+      spwn
+    </a>
+    <nav>
+      <a href="./" aria-current="page">Docs</a>
+      <a class="hide-sm" href="spwn-toml.html">spwn.toml</a>
+      <a class="hide-sm" href="mcp.html">Agent tools</a>
+      <a href="https://github.com/spwn-gg/envs">GitHub</a>
+      <button class="theme-toggle" type="button" aria-label="Switch theme"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5a6.5 6.5 0 1 0 0 13V1.5z" fill="currentColor"/><circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.4" fill="none"/></svg></button>
+    </nav>
+  </div>
+</header>
+
+<div class="docs">
+  <aside class="sidebar">
+    <details open>
+      <summary></summary>
+      <div>
+        <h4>Start</h4>
+        <ul>
+          <li><a href="./">Getting started</a></li>
+          <li><a href="concepts.html" aria-current="page">How it works</a></li>
+        </ul>
+        <h4>Reference</h4>
+        <ul>
+          <li><a href="spwn-toml.html">spwn.toml</a></li>
+          <li><a href="cli.html">Command line</a></li>
+          <li><a href="mcp.html">Agent tools and AGENT.md</a></li>
+        </ul>
+        <h4>Use with</h4>
+        <ul>
+          <li><a href="integrations.html">Claude Code, Herdr, Cursor, Compose</a></li>
+        </ul>
+        <h4>Project</h4>
+        <ul>
+          <li><a href="status.html">Status and roadmap</a></li>
+        </ul>
+      </div>
+    </details>
+  </aside>
+
+  <article class="doc">
+    <h1>How it works</h1>
+    <p class="lede">An env is one worktree's running world. This page explains what spwn does for it at each step: how ports are allocated, how services start, where volumes live, how a golden snapshot is built, and what a fork or a reset actually does.</p>
+
+    <h2 id="shape">One binary, three roles</h2>
+    <p>spwn is a single static binary that runs as the CLI your host calls, as the MCP server your agent calls, and as a per-user daemon that both talk to over a unix socket. The daemon hosts the engine, which performs every mutation; it is started on demand and owns the supervisor for host-process services, the job table, the log streams, the env lock and the <code>*.localhost</code> reverse proxy. Containers go through the <code>docker</code> CLI, so Podman's docker compatibility works unchanged.</p>
+    <p>Everything listens on 127.0.0.1. There is no VM, no Docker-in-Docker, and no per-env process beyond the services you declared.</p>
+
+    <h2 id="envs">Envs and worktrees</h2>
+    <p>One worktree has one primary env. Running <code>spwn up</code> twice in the same worktree reuses the same env id and, if still free, the same port block. A fork with <code>--worktree shared</code> creates a child env that lives in the same worktree; its state sits under <code>.spwn/forks/&lt;child-slug&gt;/</code> and the env verbs address it with <code>--env &lt;id|slug&gt;</code>.</p>
+    <p>State lives in two places: <code>.spwn/</code> inside the worktree (the env file, logs, the agent context file, and a <code>data/</code> symlink to the env's volumes), and <code>$XDG_STATE_HOME/spwn/</code> for the registry of envs, ports and data roots. The user-level settings file is <code>~/.config/spwn/config.toml</code>: the port range, the data root and the worktree root live there, not in the repo.</p>
+
+    <h2 id="up">What <code>spwn up</code> does, in order</h2>
+    <ol>
+      <li><strong>Allocate.</strong> An env id (a ULID), a URL-safe slug, a port block and the <code>.spwn/</code> directory.</li>
+      <li><strong><code>create</code> hooks.</strong> Dependency installs and cache links. No service is running yet.</li>
+      <li><strong>Materialize volumes.</strong> Each <code>[volumes.*]</code> entry is forked from its source: empty, or a golden snapshot (built first if missing or stale).</li>
+      <li><strong>Start services and run <code>provision</code> hooks, in dependency order.</strong> A service that a <code>provision</code> hook <code>depends_on</code> starts first, its <code>post_start</code> entries run inside it, and then the hook runs (migrations and seeds, anything that needs the database up). Every service that no <code>provision</code> hook depends on starts after the last hook has finished. Within those constraints <code>depends_on</code> sets the order, independent services start concurrently, and a service waits for the health check and <code>post_start</code> entries of each dependency.</li>
+      <li><strong><code>ready</code> hooks.</strong> Then <code>.spwn/AGENT.md</code> is written (and, with R10, <code>.spwn/env</code>) and the env is <code>running</code>.</li>
+    </ol>
+    <p><code>up</code> is idempotent and resumes from any state. Each step is a no-op when its result already exists: the port block is reused, volumes are left alone if present, a hook is skipped when its <code>inputs</code> hash matches its last success, a running service is not restarted. A failing step marks the env <code>failed</code>, keeps its logs and tears nothing down, so the agent or a human can inspect it; the next <code>up</code> continues from there.</p>
+
+    <h2 id="ports">Ports and URLs</h2>
+    <p>Every env gets one contiguous block of host ports from a machine-wide range (default <code>41000-49999</code>). Each named port has a fixed offset in the block, so <code>api</code> is always the first port of its env and debugging stays predictable. spwn starts at <code>hash(env.id) mod blocks</code>, takes the first block with no registered env and no foreign listener, and records it. Forks always get a new block. Host ports are exported as environment variables, <code>&lt;NAME&gt;_PORT</code> by default or whatever <code>env</code> names.</p>
+    <p>One reverse proxy per machine gives every <code>http</code> port a URL of the form <code>http://&lt;route&gt;.&lt;slug&gt;.localhost:8642</code>. Chromium and Firefox resolve <code>*.localhost</code> internally, so there is nothing to install. The macOS system resolver does not, which means Go, Node, Python and curl should call <code>http://127.0.0.1:&lt;port&gt;</code>; <code>AGENT.md</code> says so. The proxy is what makes agent-driven browser testing safe: a Playwright run in env A hits <code>web.a1b2.localhost</code>, never env B by mistake.</p>
+
+    <h2 id="services">Services, start order and health checks</h2>
+    <p>A service is anything long-running in the env, declared the way Compose declares it: its ports, volumes, environment, secrets, profiles and health check all sit on the service. The driver is inferred from its keys: <code>run</code> is a host process, <code>image</code> a container, <code>url</code> an external dependency spwn only templates, and a service that exists only in an included Compose file is a Compose service. There is no stage key. A <code>provision</code> hook names the services it needs in <code>depends_on</code>; those are the infra, and everything else waits for provisioning to finish. A service that should start alongside infra is simply listed in a hook's <code>depends_on</code>.</p>
+    <p>Health checks (<code>healthcheck</code>) are <code>http</code> (a 2xx or 3xx), <code>tcp</code> (the named port accepts a connection), <code>cmd</code> (exit 0) or <code>log</code> (a regex matches a line), with a 60 s timeout and 500 ms interval by default. Every check given must pass. For a container service, <code>cmd</code> checks run inside the container, so no client tools are needed on the host.</p>
+    <p>Host processes are spawned in their own process group with the caller's environment, the spwn variables and <code>[env_file] environment</code>, and their output goes to <code>.spwn/logs/&lt;service&gt;.log</code>. A container receives only what its service declares, as in Compose: its own <code>environment</code>, its listed <code>secrets</code>, the <code>SPWN_*</code> variables and one variable per port it declares. Commands that must run inside a container (create a database, load fixtures) are <code>post_start</code> entries on the service; they run after the health check passes and before anything that depends on the service starts, and <code>pre_stop</code> entries run before it stops on <code>down</code>. Containers get <code>spwn.env</code> and <code>spwn.service</code> labels, which is how <code>spwn doctor</code> finds them after a crash. A service that exceeds three restarts marks the env <code>degraded</code>.</p>
+
+    <h2 id="volumes">Volumes</h2>
+    <p>Every stateful thing is a named volume, declared under <code>[volumes.*]</code> and mounted by the one service that owns it with Compose syntax (<code>volumes = ["pgdata:/var/lib/postgresql/data"]</code>, or just the name for a host process, which reads <code>{{ volumes.pgdata.path }}</code>). spwn assumes nothing about what the service is; Postgres, Redis, MinIO and an uploads folder are all directories to it. Each volume lives in the env's data root under <code>data_root</code> (user config), and <code>.spwn/data/&lt;name&gt;</code> is a symlink to it. All volumes of an env sit on one filesystem, so one snapshot can capture the whole world.</p>
+    <p>The <code>inputs</code> hashes of <code>provision</code> hooks and <code>post_start</code> entries are stored with the volumes, so they travel with forks, snapshots and resets: a child env cloned from a migrated parent does not re-run the migration.</p>
+
+    <h2 id="snapshots">Golden snapshots</h2>
+    <p>A golden snapshot is a seeded starting point every new env forks from. spwn builds it in a throwaway env: it starts the owners of the captured volumes and what they depend on, runs their <code>post_start</code> entries, the <code>provision</code> hooks and the snapshot's <code>steps</code>, runs <code>pre_snapshot</code> hooks (so a <code>VACUUM</code> can reach the database), stops the services, and captures the listed volumes. The result is keyed by the hash of its <code>inputs</code>, named like <code>seeded@3f9a1c</code>, and rebuilt only when those files change. Snapshots can stack: <code>from = "base"</code> builds fixtures on top of a base. After a schema or seed change only the first new env waits for seeding; every other env, on any branch, clones.</p>
+    <p><code>spwn snapshot &lt;name&gt;</code> captures a running env's state on demand; <code>spwn reset</code> restores an env to the snapshot it started from, or to <code>--to &lt;id&gt;</code>, and runs <code>post_reset</code> hooks afterwards.</p>
+
+    <h2 id="fork">The world fork</h2>
+    <p>A fork copies every volume and, by default, the worktree as one operation, while the parent keeps running. What that costs depends on the filesystem under the data root:</p>
+    <table>
+      <thead><tr><th>Strategy</th><th>Mechanism</th><th>Consistency</th><th>Cost</th></tr></thead>
+      <tbody>
+        <tr><td><code>snapshot</code></td><td>ZFS snapshot and clone; btrfs subvolume snapshot</td><td>Atomic across the whole directory</td><td>Constant time</td></tr>
+        <tr><td><code>clone</code></td><td>APFS <code>clonefile</code>; btrfs or XFS reflink</td><td>Per file, so the service is paused during the clone</td><td>Proportional to file count; sub-second for a typical dev database</td></tr>
+        <tr><td><code>copy</code></td><td>Recursive copy</td><td>As <code>clone</code></td><td>Slow; fallback only, with a warning</td></tr>
+        <tr><td><code>empty</code></td><td>Fresh directory, then <code>provision</code> hooks seed it</td><td>n/a</td><td>Seed time</td></tr>
+        <tr><td><code>shared</code></td><td>Child points at the parent's data</td><td>None: both see the same rows</td><td>Free</td></tr>
+      </tbody>
+    </table>
+    <p><code>fork = "auto"</code> picks <code>snapshot</code> on ZFS or a btrfs subvolume, <code>clone</code> on any filesystem with clone support, otherwise <code>copy</code>. Before the copy the parent is made consistent according to <code>quiesce</code>: <code>checkpoint</code> (a Postgres <code>CHECKPOINT</code> or Redis <code>BGSAVE</code>, run inside the container) is enough on atomic backends; on per-file backends <code>pause</code> checkpoints, then stops the owning service's whole process group (or <code>docker pause</code>), syncs, clones and resumes. The clone is a crash-consistent image that Postgres and Redis recover from. The fork result reports <code>pause_ms</code>. <code>stop</code> is available for engines that are not crash-safe.</p>
+    <p>Copy-on-write works within one filesystem only. spwn keeps env volumes and snapshots under one data root and refuses to fork across filesystems rather than silently copying. A cloned worktree is created as a sibling of the parent worktree for the same reason, on a new branch <code>spwn/&lt;child-slug&gt;</code>; <code>worktree = "shared"</code> forks only runtime state, which covers "let me try this migration on a copy of the database" without touching code.</p>
+    <p>Hooks run around the fork: <code>pre_fork</code> in the parent before the clone (flush queues, pause workers), <code>post_fork</code> in the child after the clone and before its services start (rotate per-env ids, rename buckets). The child then goes through the normal <code>up</code> path from provisioning, so it is a complete env of its own with new ports and a new URL.</p>
+
+    <h2 id="lifecycle">Lifecycle states</h2>
+    <table>
+      <thead><tr><th>State</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>allocating</code>, <code>creating</code>, <code>provisioning</code>, <code>starting</code></td><td>The steps of <code>up</code>, in order.</td></tr>
+        <tr><td><code>running</code></td><td>All services ready; env file and <code>AGENT.md</code> written.</td></tr>
+        <tr><td><code>degraded</code></td><td>A service exceeded three restarts. <code>up</code> returns it to running.</td></tr>
+        <tr><td><code>stopped</code></td><td>Services stopped, volumes kept: the idle reaper, or the env lock parked it. <code>up</code> or a lock grant resumes it.</td></tr>
+        <tr><td><code>failed</code></td><td>A step failed. Logs are kept; <code>up</code> resumes; <code>down</code> destroys.</td></tr>
+        <tr><td><code>destroying</code></td><td><code>down</code> or the <code>ttl</code> reaper: services stop, children go first, the port block and volumes are released.</td></tr>
+      </tbody>
+    </table>
+
+    <h2 id="lock">The env lock</h2>
+    <p>Two worktrees cost two stacks of memory. With <code>[limits] active = 1</code> (or any <code>n ≥ 1</code>), only that many envs of a repo run at once on a machine; the rest are parked, with services stopped and volumes, ports, worktree and URL kept. <code>spwn lock</code> or the <code>env_lock</code> tool takes the slot, waiting if needed; <code>spwn unlock</code> or <code>env_unlock</code> hands it to whoever waits and parks the env. A lock holder silent for <code>lock_idle</code> (30 m by default: no verb, MCP call, hook run or proxy request) loses the slot. A fork made by a lock holder shares its slot. <code>AGENT.md</code> opens with this rule when the cap is on, so an agent locks before it runs tests and unlocks when its task is done.</p>
+
+    <h2 id="cleanup">Cleanup and recovery</h2>
+    <p><code>spwn down</code> runs <code>teardown</code> hooks, stops the services, destroys children first, frees the port block and removes the env's volumes. <code>[limits]</code> caps envs with <code>max_envs</code> per repo and <code>max_forks</code> per env, so a runaway agent cannot fill the machine. The <code>idle</code> timer that stops services with volumes kept and the <code>ttl</code> that destroys idle envs are in the spec and arrive with R21.</p>
+    <p>After a crash or <code>kill -9</code>, <code>spwn doctor</code> reconciles the registry against what is really there: processes by process group, containers by label, volume directories under the data root, ports by bind test. It reports leaks and, with <code>--fix</code>, removes them. It never escalates privileges.</p>
+    <nav class="pager" aria-label="Previous and next page"><a class="prev" href="./"><span>Previous</span>Getting started</a><a class="next" href="spwn-toml.html"><span>Next</span>spwn.toml reference</a></nav>
+  </article>
+</div>
+
+<footer class="site">
+  <div class="wrap">
+    <div>spwn is open source and under active development toward its first release.</div>
+    <div><a href="../">Home</a> &nbsp; <a href="https://github.com/spwn-gg/envs">GitHub</a></div>
+  </div>
+</footer>
+
+</body>
+</html>
