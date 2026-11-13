@@ -1,6 +1,6 @@
 # 014: Compose-shaped `spwn.toml` schema
 
-**Status:** Draft
+**Status:** In progress
 **Priority:** P0
 **Owner:** Mark
 **Last updated:** 2026-11-12
@@ -431,23 +431,21 @@ Decisions carried in from the proposal (2026-11-12, user): `depends_on` plus the
 the env file reaches host processes only; profiles are additive per service and the overlay table is gone; the
 secret provider comes from the `ref` scheme; `include` replaces `[compose]`; the default port protocol stays `http`.
 
-1. **Open: merge `spwn.local.toml` now?** FR-8 builds the raw-map merge with per-layer positions that design §9
-   describes for `spwn.local.toml` too. Applying it to the local file is one more layer once `include` works, but
-   R22 is P1. Recommendation: do it in this PRD and replace the "not applied yet" warning, since the cost is small
-   and leaving the machinery half-wired invites drift. Needs the user's yes.
-2. **Open: `depends_on` on hooks other than `provision`.** The spec lists `depends_on` for every hook point.
-   Recommendation: honour it on `provision` only and make it an error elsewhere, instead of accepting and ignoring
-   it (edge case above), so a file never lies about what waits for what.
-3. **Open: status words.** FR-18 renames user-facing "data" to "volumes" in `status --json` and MCP output. The
-   Herdr plugin and benchmark harness consume that JSON but do not exist yet, so this is the cheapest moment.
-   Recommendation: rename now; keep the registry's on-disk `data` key (NFR-3).
-4. **Open: `file` secrets.** Reading a dotenv file is a few lines and today's decoder already accepted
-   `provider = "dotenv"`. Recommendation: keep parity with today (parsed, refused by `up` until R20) so this PRD
-   stays a migration and R20 keeps its scope.
-5. **Open: port variables inside containers.** FR-16 follows the spec: a container gets variables for its own
-   ports only. Today every service gets every port's variable (PRD 002 FR-6). Templates (`{{ ports.pg }}`) still
-   work everywhere, so a container that needs another service's port writes it into `environment`. Confirm this is
-   intended; it is the Compose way and the one place the migration takes something away.
+1. **Decided (2026-11-12, user, via build request): merge `spwn.local.toml` in this PRD.** FR-8 builds the
+   raw-map merge with per-layer positions that design §9 describes for `spwn.local.toml` too; applying it to the
+   local file is one more layer once `include` works, so the "not applied yet" warning goes and R22's layering
+   lands here rather than leaving the machinery half-wired.
+2. **Decided (2026-11-12, user, via build request): `depends_on` is honoured on `provision` hooks only and is an
+   error on every other hook point**, instead of being accepted and ignored, so a file never lies about what waits
+   for what. A `create` hook gets the FR-11 message (no service runs yet); the other points say they run when every
+   service is up or down anyway.
+3. **Decided (2026-11-12, user, via build request): user-facing "data" becomes "volumes" now** in `status`,
+   `status --json`, AGENT.md and MCP output; the registry's on-disk `data` and `data_root` keys stay (NFR-3).
+4. **Decided (2026-11-12, user, via build request): `file` secrets stay parsed but refused by `up`** with "arrives
+   with R20", like `ref`, so this PRD stays a migration and R20 keeps its scope.
+5. **Decided (2026-11-12, user, via build request): a container gets variables for its own ports only** (FR-16),
+   as in Compose. Templates such as `{{ ports.pg }}` still render everywhere, so a container that needs another
+   service's port writes it into `environment`.
 6. **Recommendation: suggested commit order**, each small and green on `go test ./...`: (a) `config` types,
    decoder, validation and the FR-13 table with the new fixtures; (b) engine start order (FR-14) and stop order;
    (c) environment scoping and per-target secrets (FR-16, FR-17); (d) `post_start`/`pre_stop` (FR-15, FR-19);
