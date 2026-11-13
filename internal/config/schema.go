@@ -102,6 +102,7 @@ func (d *decoder) decodeSpec(raw map[string]any, root string) *Spec {
 
 	d.validate(s, disabled)
 	d.checkTemplates(s, raw)
+	d.applyProfiles(s)
 	return s
 }
 
@@ -782,11 +783,13 @@ func (d *decoder) decodeSnapshots(st *tbl, s *Spec, volumeOrder []string) {
 		t.legacy("data", "is now volumes")
 		if t.has("volumes") {
 			snap.Volumes = t.list("volumes")
+			d.explicit[path+".volumes"] = true
 		} else {
 			snap.Volumes = append([]string(nil), volumeOrder...)
 		}
 		if t.has("services") {
 			snap.Services = t.list("services")
+			d.explicit[path+".services"] = true
 		} else {
 			snap.Services = snapshotServices(s, snap.Volumes)
 		}
@@ -931,6 +934,7 @@ func (d *decoder) decodeAgent(t *tbl, s *Spec) {
 	}
 	if t.has("exec_services") {
 		a.ExecServices = t.list("exec_services")
+		d.explicit["agent.exec_services"] = true
 	} else {
 		for _, n := range s.ServiceNames() {
 			if s.Services[n].Driver != DriverExternal {

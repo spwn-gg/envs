@@ -476,7 +476,7 @@ func (e *Engine) Reset(ctx context.Context, opts ResetOptions) (*Session, error)
 		return nil, err
 	}
 	spec := specFor(opts.Spec, env)
-	if err := CheckSupported(spec, ""); err != nil {
+	if err := CheckSupported(spec); err != nil {
 		return nil, err
 	}
 	if err := e.checkRuntime(ctx, spec, opts.Caller); err != nil {

@@ -100,8 +100,9 @@ type UpOptions struct {
 	Caller Caller
 	// Spec is the loaded, validated spec of the worktree; Spec.Root is the worktree.
 	Spec *config.Spec
-	// Profile must be empty until layering ships (R22).
-	Profile string
+	// Profiles is the profile selection the spec was loaded with (spwn up --profile, SPWN_PROFILE; PRD 014 FR-20).
+	// It is recorded on the env; a later up of a live env with another selection is refused.
+	Profiles []string
 	// Log receives progress lines.
 	Log io.Writer
 	// Lock makes up take a slot of the env lock when [limits].active >= 1 (PRD 013 FR-8). The daemon sets it; the

@@ -44,7 +44,7 @@ func (e *Engine) Fork(ctx context.Context, opts ForkOptions) (*Session, *ForkRes
 	if pspec == nil {
 		return nil, nil, errors.New("fork: no spec")
 	}
-	if err := CheckSupported(pspec, ""); err != nil {
+	if err := CheckSupported(pspec); err != nil {
 		return nil, nil, err
 	}
 	if err := e.checkRuntime(ctx, pspec, opts.Caller); err != nil {
@@ -243,6 +243,7 @@ func (e *Engine) allocateChild(ctx context.Context, spec *config.Spec, parent *r
 	}
 	child := e.newEnv(spec, all, e.deps.Clock.Now())
 	child.Parent, child.Label, child.ForkMode = parent.ID, label, mode
+	child.Profiles = append([]string(nil), parent.Profiles...) // a fork keeps its parent's selection (PRD 014 FR-20)
 	if mode == "clone" {
 		child.Worktree = worktree.Sibling(parent.Worktree, child.Slug)
 		child.StateDir = filepath.Join(child.Worktree, stateDirName)

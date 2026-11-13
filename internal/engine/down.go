@@ -290,6 +290,7 @@ type StatusView struct {
 	Parent     string            `json:"parent,omitempty"`
 	Children   []string          `json:"children,omitempty"`
 	ForkMode   string            `json:"fork_mode,omitempty"`
+	Profiles   []string          `json:"profiles,omitempty"`
 	State      registry.State    `json:"state"`
 	OwnerPID   int               `json:"owner_pid,omitempty"`
 	OwnerAlive bool              `json:"owner_alive"`
@@ -333,7 +334,7 @@ func (e *Engine) SharedChildren(ctx context.Context, worktree string) ([]*Status
 func (e *Engine) view(ctx context.Context, env *registry.Env, spec *config.Spec) *StatusView {
 	v := &StatusView{
 		ID: env.ID, Slug: env.Slug, Label: env.Label, Project: env.Project, Worktree: env.Worktree, Branch: env.Branch,
-		Parent: env.Parent, ForkMode: env.ForkMode, State: env.State, Failure: env.Failure, Ports: env.Ports,
+		Parent: env.Parent, ForkMode: env.ForkMode, Profiles: env.Profiles, State: env.State, Failure: env.Failure, Ports: env.Ports,
 	}
 	for _, cid := range env.Children {
 		if c, err := e.deps.Store.Get(ctx, cid); err == nil {

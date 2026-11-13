@@ -136,10 +136,10 @@ func runUp(ctx context.Context, args []string, asJSON bool, stdout, stderr io.Wr
 		return upForeground(ctx, rest, asJSON, stdout, stderr)
 	}
 	fs := newFlags("up")
-	profile := fs.String("profile", os.Getenv("SPWN_PROFILE"), "profile to apply (R22)")
+	profiles := profileFlag(fs)
 	noWait := fs.Bool("no-wait", false, "with the env lock on and no slot free, park the env before provisioning and return")
 	timeout := fs.String("timeout", engine.DefaultLockTimeout.String(), "how long to wait for a slot of the env lock")
-	if code, ok := parseFlags(fs, rest, &asJSON, stdout, stderr, "Usage: spwn up [--json] [--foreground] [--detach] [--profile name] [--no-wait] [--timeout 10m]"); !ok {
+	if code, ok := parseFlags(fs, rest, &asJSON, stdout, stderr, "Usage: spwn up [--json] [--foreground] [--detach] [--profile name]... [--no-wait] [--timeout 10m]"); !ok {
 		return code
 	}
 	c, err := newEnvCtx(stdout, stderr, asJSON)
@@ -147,13 +147,14 @@ func runUp(ctx context.Context, args []string, asJSON bool, stdout, stderr io.Wr
 		fmt.Fprintf(stderr, "spwn: %v\n", err)
 		return ExitError
 	}
-	spec, code, ok := c.loadSpec(ctx)
+	selection := c.upProfiles(ctx, *profiles)
+	spec, code, ok := c.loadSpecWith(ctx, selection)
 	if !ok {
 		return code
 	}
 	ctx, stop := withInterrupt(ctx)
 	defer stop()
-	res, code, ok := c.runJob(ctx, api.VerbUp, api.UpArgs{Spec: c.specPath(ctx), Profile: *profile, NoWait: *noWait,
+	res, code, ok := c.runJob(ctx, api.VerbUp, api.UpArgs{Spec: c.specPath(ctx), Profiles: selection, NoWait: *noWait,
 		Timeout: *timeout}, detach)
 	if !ok {
 		return code

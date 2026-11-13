@@ -120,7 +120,7 @@ func Load(ctx context.Context, path string, opts LoadOptions) (*Spec, []Diagnost
 
 // parse decodes and validates the merged document.
 func parse(file, root string, doc *document, opts LoadOptions) (*Spec, []Diagnostic) {
-	d := &decoder{file: file, pos: doc.pos, profiles: opts.Profiles}
+	d := &decoder{file: file, pos: doc.pos, profiles: opts.Profiles, explicit: map[string]bool{}}
 	s := d.decodeSpec(doc.raw, root)
 	if s != nil {
 		s.Include = doc.include

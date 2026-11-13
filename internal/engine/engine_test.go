@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -655,17 +656,12 @@ func TestUnsupportedRefusedBeforeAllocation(t *testing.T) {
 		"file secrets": {"R20", func(s *config.Spec) {
 			s.Secrets["B"] = &config.Secret{Name: "B", File: ".env.secrets", Required: true}
 		}},
-		"profile": {"R22", func(s *config.Spec) {}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			spec := testSpec(root)
 			tc.mut(spec)
-			opts := UpOptions{Caller: caller(root), Spec: spec}
-			if name == "profile" {
-				opts.Profile = "light"
-			}
-			_, err := e.Up(context.Background(), opts)
+			_, err := e.Up(context.Background(), UpOptions{Caller: caller(root), Spec: spec})
 			if !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), tc.req) {
 				t.Fatalf("err = %v, want ErrUnsupported naming %s", err, tc.req)
 			}
@@ -759,4 +755,86 @@ func TestAlreadyUp(t *testing.T) {
 	env.Owner = nil
 	_ = e.deps.Store.Put(ctx, &env)
 	_ = e.Down(ctx, DownOptions{Caller: caller(root), Worktree: root, Spec: spec})
+}
+
+// TestProfiles is PRD 014 FR-20: a profiled service starts only when its profile is selected; without it the service
+// is absent from status and its volume is not materialized; the selection is recorded and a live env refuses another.
+func TestProfiles(t *testing.T) {
+	root := t.TempDir()
+	e := newTestEngine(t, t.TempDir())
+	src := `version = 1
+name = "prof"
+
+[services.web]
+run = ` + helperBin + `
+environment = { SPWN_ENGINE_HELPER = "sleep" }
+healthcheck = { log = "sleeping" }
+
+[services.worker]
+run = ` + helperBin + `
+environment = { SPWN_ENGINE_HELPER = "sleep" }
+healthcheck = { log = "sleeping" }
+volumes = ["queue"]
+profiles = ["full"]
+`
+	path := filepath.Join(root, "spwn.toml")
+	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	load := func(profiles ...string) *config.Spec {
+		t.Helper()
+		spec, diags, err := config.Load(context.Background(), path, config.LoadOptions{Profiles: profiles})
+		if err != nil || spec == nil {
+			t.Fatalf("load %v: %v %v", profiles, err, diags)
+		}
+		return spec
+	}
+	ctx := context.Background()
+
+	plain := load()
+	s, err := e.Up(ctx, UpOptions{Caller: caller(root), Spec: plain})
+	if err != nil {
+		t.Fatalf("up: %v", err)
+	}
+	st, err := e.Status(ctx, "", root, plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Services) != 1 || st.Services[0].Name != "web" || len(st.Data) != 0 || len(st.Profiles) != 0 {
+		t.Errorf("without the profile: services %+v volumes %+v profiles %v", st.Services, st.Data, st.Profiles)
+	}
+	if exists(filepath.Join(s.Env().DataRoot, "queue")) {
+		t.Errorf("the unselected service's volume was materialized")
+	}
+	// A live env refuses another selection.
+	full := load("full")
+	if _, err := e.Up(ctx, UpOptions{Caller: caller(root), Spec: full, Profiles: []string{"full"}}); err == nil ||
+		!strings.Contains(err.Error(), "profiles none") || !strings.Contains(err.Error(), "selects full") {
+		t.Errorf("up with another selection on a running env: %v", err)
+	}
+	_ = s.Stop(ctx)
+
+	// Down, then up with the profile: the worker starts, its volume exists, the selection is recorded.
+	if err := e.Down(ctx, DownOptions{Caller: caller(root), Worktree: root, Spec: plain}); err != nil {
+		t.Fatal(err)
+	}
+	s, err = e.Up(ctx, UpOptions{Caller: caller(root), Spec: full, Profiles: []string{"full"}})
+	if err != nil {
+		t.Fatalf("up --profile full: %v", err)
+	}
+	defer cleanupEnv(t, e, s, full)
+	st, _ = e.Status(ctx, "", root, full)
+	if len(st.Services) != 2 || len(st.Data) != 1 || st.Data[0].Name != "queue" || !reflect.DeepEqual(st.Profiles, []string{"full"}) {
+		t.Errorf("with the profile: services %+v volumes %+v profiles %v", st.Services, st.Data, st.Profiles)
+	}
+	if got := e.RecordedProfiles(ctx, Target{Worktree: root}); !reflect.DeepEqual(got, []string{"full"}) {
+		t.Errorf("recorded profiles = %v", got)
+	}
+	// A re-up with the same selection is fine; the spec loaded with the recorded selection keeps the worker.
+	_ = s.Stop(ctx)
+	again := load(e.RecordedProfiles(ctx, Target{Worktree: root})...)
+	s, err = e.Up(ctx, UpOptions{Caller: caller(root), Spec: again, Profiles: []string{"full"}})
+	if err != nil || again.Services["worker"] == nil {
+		t.Fatalf("re-up with the recorded selection: %v", err)
+	}
 }

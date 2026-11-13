@@ -126,7 +126,8 @@ func TestMinimalDefaults(t *testing.T) {
 }
 
 func TestFullExampleResolved(t *testing.T) {
-	s, diags, err := Load(context.Background(), filepath.Join("testdata", "full.toml"), LoadOptions{})
+	// The worker is in profile "full"; selecting it keeps every service of the example (FR-9).
+	s, diags, err := Load(context.Background(), filepath.Join("testdata", "full.toml"), LoadOptions{Profiles: []string{"full"}})
 	if err != nil || len(diags) != 0 {
 		t.Fatalf("Load: %v%s", err, dump(diags))
 	}
@@ -186,6 +187,63 @@ func TestFullExampleResolved(t *testing.T) {
 	check("api deps", g.Deps["api"], []string{HookNode(0), "redis"})
 	check("worker deps", g.Deps["worker"], []string{"api", HookNode(0)})
 	check("migrate deps", g.Deps[HookNode(0)], []string{"postgres"})
+}
+
+// TestProfilesSelection is FR-9: without a selection a profiled service is dropped with what it owns, and the
+// defaults that listed it are recomputed; an unknown selection is an error naming the declared profiles.
+func TestProfilesSelection(t *testing.T) {
+	s, diags, err := Load(context.Background(), filepath.Join("testdata", "full.toml"), LoadOptions{})
+	if err != nil || len(diags) != 0 || s == nil {
+		t.Fatalf("Load: %v%s", err, dump(diags))
+	}
+	if _, ok := s.Services["worker"]; ok {
+		t.Error("worker is in the spec without --profile full")
+	}
+	if !reflect.DeepEqual(s.Profiles, []string{"full"}) {
+		t.Errorf("declared profiles = %v", s.Profiles)
+	}
+	if !reflect.DeepEqual(s.Agent.ExecServices, []string{"api", "postgres", "redis"}) {
+		t.Errorf("exec_services default still lists the dropped service: %v", s.Agent.ExecServices)
+	}
+	_, diags, err = Load(context.Background(), filepath.Join("testdata", "full.toml"), LoadOptions{Profiles: []string{"ful"}})
+	if err != nil || len(errorsOf(diags)) != 1 || !strings.Contains(diags[0].Message, `unknown profile "ful" (selection 1); this file declares "full"`) {
+		t.Errorf("unknown profile: %v%s", err, dump(diags))
+	}
+
+	// A profiled service's ports and volumes go with it; its own references were still validated.
+	src := `version = 1
+[services.api]
+run = "api"
+ports = ["api"]
+[services.worker]
+run = "work"
+ports = ["metrics"]
+volumes = ["queue"]
+profiles = ["full"]
+depends_on = ["api"]
+[volumes.queue]
+fork = "empty"
+[snapshots.seeded]
+inputs = ["x"]
+`
+	s = mustLoad(t, src)
+	if _, ok := s.Volumes["queue"]; ok || len(s.Ports) != 1 || s.Ports[0].Name != "api" {
+		t.Errorf("dropped service left ports %v or volumes %v behind", s.Ports, s.VolumeNames())
+	}
+	if len(s.Snapshots["seeded"].Volumes) != 0 || len(s.Snapshots["seeded"].Services) != 0 {
+		t.Errorf("snapshot defaults still list the dropped service's volume: %+v", s.Snapshots["seeded"])
+	}
+	s, diags = loadString(t, src)
+	if s == nil {
+		t.Fatalf("spec is nil:%s", dump(diags))
+	}
+	full, diags, err := Load(context.Background(), writeSpec(t, src), LoadOptions{Profiles: []string{"full"}})
+	if err != nil || full == nil || len(diags) != 0 {
+		t.Fatalf("with the profile: %v%s", err, dump(diags))
+	}
+	if full.Volumes["queue"] == nil || len(full.Ports) != 2 || !reflect.DeepEqual(full.Snapshots["seeded"].Services, []string{"api", "worker"}) {
+		t.Errorf("with the profile selected: ports %v volumes %v snapshot %+v", full.Ports, full.VolumeNames(), full.Snapshots["seeded"])
+	}
 }
 
 // TestLegacyShapeDiagnostics is PRD 014 FR-13: a file in the earlier shape reports every old key with its
@@ -428,6 +486,16 @@ func TestDiagnostics(t *testing.T) {
 			msg: `unknown service "ap" (did you mean "api"?)`, line: 5, col: 18},
 		{name: "snapshot from cycle", src: "version = 1\n[snapshots.a]\nfrom = \"b\"\ninputs = [\"x\"]\n[snapshots.b]\nfrom = \"a\"\ninputs = [\"y\"]\n",
 			key: "snapshots.a.from", msg: "from cycle: a -> b -> a", line: 3, col: 1},
+
+		// FR-9 profiles
+		{name: "depends_on unselected service", src: "version = 1\n[services.worker]\nrun = \"w\"\nprofiles = [\"full\", \"debug\"]\n[services.api]\nrun = \"a\"\ndepends_on = [\"worker\"]\n",
+			key: "services.api.depends_on", msg: `service "worker" is only in profiles "full", "debug"; select one with --profile`, line: 7, col: 15},
+		{name: "hook depends_on unselected service", src: "version = 1\n[services.db]\nimage = \"x\"\nprofiles = [\"full\"]\n[[hooks.provision]]\nrun = \"m\"\ndepends_on = [\"db\"]\n",
+			key: "hooks.provision[0].depends_on", msg: `service "db" is only in profile "full"`, line: 7, col: 15},
+		{name: "snapshot volume of unselected service", src: "version = 1\n[services.db]\nimage = \"x\"\nvolumes = [\"d:/d\"]\nprofiles = [\"full\"]\n[snapshots.s]\nvolumes = [\"d\"]\ninputs = [\"x\"]\n",
+			key: "snapshots.s.volumes", msg: `volume "d" belongs to "db", which is only in profile "full"`, line: 7, col: 12},
+		{name: "bad profile name", src: "version = 1\n[services.w]\nrun = \"x\"\nprofiles = [\"Full Stack\"]\n", key: "services.w.profiles",
+			msg: `profile name "Full Stack" must start with a letter`, line: 4, col: 13},
 
 		// FR-7 secrets
 		{name: "secret two sources", src: "version = 1\n[secrets.X]\nref = \"op://a/b\"\ngenerate = true\n", key: "secrets.X",

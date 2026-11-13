@@ -122,7 +122,7 @@ func LoadSpec(ctx context.Context, env *registry.Env) (*config.Spec, error) {
 	if err != nil {
 		return nil, fmt.Errorf("env %s: %w", env.Slug, err)
 	}
-	spec, diags, err := config.Load(ctx, path, config.LoadOptions{LocalOverrides: true})
+	spec, diags, err := config.Load(ctx, path, config.LoadOptions{Profiles: env.Profiles, LocalOverrides: true})
 	if err != nil {
 		return nil, err
 	}
@@ -335,7 +335,7 @@ func (e *Engine) cachedSpec(ctx context.Context, env *registry.Env) (*config.Spe
 	c, ok := e.specs.m[path]
 	e.specs.mu.Unlock()
 	if !ok || !c.mod.Equal(fi.ModTime()) {
-		spec, diags, err := config.Load(ctx, path, config.LoadOptions{LocalOverrides: true})
+		spec, diags, err := config.Load(ctx, path, config.LoadOptions{Profiles: env.Profiles, LocalOverrides: true})
 		if err != nil {
 			return nil, err
 		}

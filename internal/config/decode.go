@@ -19,6 +19,9 @@ type decoder struct {
 	raw map[string]any
 	// profiles are the selected profiles (LoadOptions.Profiles).
 	profiles []string
+	// explicit records list keys the file set itself (snapshots.<n>.volumes, snapshots.<n>.services,
+	// agent.exec_services), as opposed to defaults the decoder computed, so applyProfiles can recompute defaults.
+	explicit map[string]bool
 }
 
 func (d *decoder) position(off int) Position {

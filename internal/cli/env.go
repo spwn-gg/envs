@@ -94,9 +94,19 @@ func newEnvCtx(stdout, stderr io.Writer, asJSON bool) (*envCtx, error) {
 	}, nil
 }
 
-// loadSpec finds and loads spwn.toml for the caller's worktree, printing diagnostics. It returns ok=false with the
-// exit code to use when the spec cannot be used.
+// loadSpec finds and loads spwn.toml for the caller's worktree with the profile selection its env was brought up
+// with, printing diagnostics. It returns ok=false with the exit code to use when the spec cannot be used.
 func (c *envCtx) loadSpec(ctx context.Context) (*config.Spec, int, bool) {
+	return c.loadSpecWith(ctx, c.recordedProfiles(ctx))
+}
+
+// recordedProfiles is the profile selection of the worktree's env, if it has one (PRD 014 FR-20).
+func (c *envCtx) recordedProfiles(ctx context.Context) []string {
+	return c.engine.RecordedProfiles(ctx, engine.Target{Worktree: c.worktree(ctx)})
+}
+
+// loadSpecWith is loadSpec with an explicit profile selection (spwn up --profile).
+func (c *envCtx) loadSpecWith(ctx context.Context, profiles []string) (*config.Spec, int, bool) {
 	path, err := config.Find(ctx, c.caller.Cwd)
 	if err != nil {
 		if errors.Is(err, config.ErrNotFound) {
@@ -104,7 +114,7 @@ func (c *envCtx) loadSpec(ctx context.Context) (*config.Spec, int, bool) {
 		}
 		return nil, c.errorOut(api.CodeUsage, ExitUsage, err.Error(), nil), false
 	}
-	spec, diags, err := config.Load(ctx, path, config.LoadOptions{LocalOverrides: true})
+	spec, diags, err := config.Load(ctx, path, config.LoadOptions{Profiles: profiles, LocalOverrides: true})
 	if err != nil {
 		return nil, c.errorOut(api.CodeInternal, ExitError, err.Error(), nil), false
 	}
@@ -199,13 +209,13 @@ func (c *envCtx) target(ctx context.Context, env string) engine.Target {
 	return engine.Target{Worktree: c.worktree(ctx)}
 }
 
-// optionalSpec loads the worktree's spec when it loads cleanly, else returns nil.
+// optionalSpec loads the worktree's spec (with its env's profile selection) when it loads cleanly, else returns nil.
 func (c *envCtx) optionalSpec(ctx context.Context) *config.Spec {
 	path, err := config.Find(ctx, c.caller.Cwd)
 	if err != nil {
 		return nil
 	}
-	s, diags, err := config.Load(ctx, path, config.LoadOptions{LocalOverrides: true})
+	s, diags, err := config.Load(ctx, path, config.LoadOptions{Profiles: c.recordedProfiles(ctx), LocalOverrides: true})
 	if err != nil || config.HasErrors(diags) {
 		return nil
 	}
@@ -239,10 +249,39 @@ func (c *envCtx) attach(ctx context.Context, sess *engine.Session, spec *config.
 	return ExitOK
 }
 
+// profileFlag collects repeatable --profile values; its default is SPWN_PROFILE, comma-separated (PRD 014 FR-20).
+func profileFlag(fs *flag.FlagSet) *[]string {
+	var profiles []string
+	for _, p := range strings.Split(os.Getenv("SPWN_PROFILE"), ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			profiles = append(profiles, p)
+		}
+	}
+	fromFlag := false
+	fs.Func("profile", "profile to select (repeatable; default $SPWN_PROFILE, comma-separated)", func(v string) error {
+		if !fromFlag {
+			profiles, fromFlag = nil, true // flags replace the environment's selection
+		}
+		if v = strings.TrimSpace(v); v != "" {
+			profiles = append(profiles, v)
+		}
+		return nil
+	})
+	return &profiles
+}
+
+// upProfiles is the selection an up uses: the flags or SPWN_PROFILE, else the env's recorded selection.
+func (c *envCtx) upProfiles(ctx context.Context, flagged []string) []string {
+	if len(flagged) > 0 {
+		return flagged
+	}
+	return c.recordedProfiles(ctx)
+}
+
 func upForeground(ctx context.Context, args []string, asJSON bool, stdout, stderr io.Writer) int {
 	fs := newFlags("up")
-	profile := fs.String("profile", os.Getenv("SPWN_PROFILE"), "profile to apply (R22)")
-	if code, ok := parseFlags(fs, args, &asJSON, stdout, stderr, "Usage: spwn up [--json] [--profile name]"); !ok {
+	profiles := profileFlag(fs)
+	if code, ok := parseFlags(fs, args, &asJSON, stdout, stderr, "Usage: spwn up [--json] [--profile name]..."); !ok {
 		return code
 	}
 	c, err := newEnvCtx(stdout, stderr, asJSON)
@@ -250,14 +289,15 @@ func upForeground(ctx context.Context, args []string, asJSON bool, stdout, stder
 		fmt.Fprintf(stderr, "spwn: %v\n", err)
 		return ExitError
 	}
-	spec, code, ok := c.loadSpec(ctx)
+	selection := c.upProfiles(ctx, *profiles)
+	spec, code, ok := c.loadSpecWith(ctx, selection)
 	if !ok {
 		return code
 	}
 	if w := lockWarning(spec); w != "" {
 		fmt.Fprintln(stderr, w)
 	}
-	sess, err := c.engine.Up(ctx, engine.UpOptions{Caller: c.caller, Spec: spec, Profile: *profile, Log: stderr})
+	sess, err := c.engine.Up(ctx, engine.UpOptions{Caller: c.caller, Spec: spec, Profiles: selection, Log: stderr})
 	if err != nil {
 		if ctx.Err() != nil {
 			return c.errorOut(api.CodeInternal, ExitError, "interrupted; env left stopped", nil)

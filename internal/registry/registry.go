@@ -118,9 +118,11 @@ type Env struct {
 	StoppedReason string `json:"stopped_reason,omitempty"`
 	// PendingHooks are hook points (post_fork, post_reset) that must run when a parked env next comes up, because it
 	// was forked or reset while parked (PRD 013 FR-10).
-	PendingHooks []string  `json:"pending_hooks,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	PendingHooks []string `json:"pending_hooks,omitempty"`
+	// Profiles is the profile selection the env was brought up with (PRD 014 FR-20); re-up, fork and resume reuse it.
+	Profiles  []string  `json:"profiles,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // Store reads and writes env records and the worktree index. Implementations

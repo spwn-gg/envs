@@ -65,10 +65,7 @@ func (s *Session) URLs() map[string]string { return urls(s.spec, s.env, s.e) }
 
 // CheckSupported reports the first spec feature this build cannot run, naming the requirement or milestone that
 // adds it (PRD 002 FR-22).
-func CheckSupported(spec *config.Spec, profile string) error {
-	if profile != "" {
-		return fmt.Errorf("--profile: %w (arrives with R22)", ErrUnsupported)
-	}
+func CheckSupported(spec *config.Spec) error {
 	for _, name := range spec.ServiceNames() {
 		switch spec.Services[name].Driver {
 		case config.DriverCompose:
@@ -102,7 +99,7 @@ func (e *Engine) Up(ctx context.Context, opts UpOptions) (*Session, error) {
 	if spec == nil {
 		return nil, errors.New("up: no spec")
 	}
-	if err := CheckSupported(spec, opts.Profile); err != nil {
+	if err := CheckSupported(spec); err != nil {
 		return nil, err
 	}
 	if err := e.checkRuntime(ctx, spec, opts.Caller); err != nil {
@@ -123,7 +120,7 @@ func (e *Engine) Up(ctx context.Context, opts UpOptions) (*Session, error) {
 			return s, nil
 		}
 	}
-	env, err := e.allocate(ctx, spec)
+	env, err := e.allocateFor(ctx, spec, "", opts.Profiles)
 	if err != nil {
 		return nil, err
 	}
@@ -195,14 +192,10 @@ func (e *Engine) checkNotFrozen(ctx context.Context, env *registry.Env, cliEnv [
 	return nil
 }
 
-// allocate finds or creates the env record for the worktree under the machine-wide lock and claims it for Self.
-func (e *Engine) allocate(ctx context.Context, spec *config.Spec) (*registry.Env, error) {
-	return e.allocateFor(ctx, spec, "")
-}
-
-// allocateFor is allocate for the env with id, or for the worktree's primary env when id is empty. A resumed child
-// that shares its parent's worktree is found by id (PRD 013).
-func (e *Engine) allocateFor(ctx context.Context, spec *config.Spec, id string) (*registry.Env, error) {
+// allocateFor finds or creates the env record for the worktree (or the env with id: a resumed child that shares its
+// parent's worktree, PRD 013) under the machine-wide lock and claims it for Self. profiles is the selection the
+// spec was loaded with; it is recorded, and a live env with another selection is refused (PRD 014 FR-20).
+func (e *Engine) allocateFor(ctx context.Context, spec *config.Spec, id string, profiles []string) (*registry.Env, error) {
 	release, err := e.deps.Store.Lock(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("locking registry: %w", err)
@@ -235,10 +228,15 @@ func (e *Engine) allocateFor(ctx context.Context, spec *config.Spec, id string) 
 		if err := e.claimable(ctx, env, nil); err != nil {
 			return nil, err
 		}
+		if liveState(env.State) && !sameProfiles(env.Profiles, profiles) {
+			return nil, fmt.Errorf("env %s is %s with profiles %s; this up selects %s (bring it down to change the selection)",
+				env.Slug, env.State, describeProfiles(env.Profiles), describeProfiles(profiles))
+		}
 	}
 	if env == nil {
 		env = e.newEnv(spec, all, now)
 	}
+	env.Profiles = append([]string(nil), profiles...)
 	if err := checkMaxEnvs(spec, all, env.ID); err != nil {
 		return nil, err
 	}
@@ -705,6 +703,40 @@ func (s *Session) recordStart(name string, ds *drivers.Service, st drivers.Statu
 	rec.PID, rec.PGID, rec.StartTime, rec.ContainerID = st.PID, st.PGID, st.StartTime, st.ContainerID
 	rec.State, rec.Ready = string(drivers.ServiceStarting), false
 	s.env.Services[name] = rec
+}
+
+// sameProfiles reports whether two selections name the same profiles, whatever the order.
+func sameProfiles(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, p := range a {
+		seen[p] = true
+	}
+	for _, p := range b {
+		if !seen[p] {
+			return false
+		}
+	}
+	return true
+}
+
+func describeProfiles(ps []string) string {
+	if len(ps) == 0 {
+		return "none"
+	}
+	return strings.Join(ps, ",")
+}
+
+// RecordedProfiles returns the profile selection the env for target was brought up with, or nil when there is no
+// env; re-up, fork and resume load the spec with it (PRD 014 FR-20).
+func (e *Engine) RecordedProfiles(ctx context.Context, target Target) []string {
+	env, err := e.lookup(ctx, target.ID, target.Worktree)
+	if err != nil || env == nil {
+		return nil
+	}
+	return append([]string(nil), env.Profiles...)
 }
 
 func slicesContains(xs []string, x string) bool {
