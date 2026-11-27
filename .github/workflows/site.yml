@@ -1,0 +1,30 @@
+name: site
+
+# Deploys site/ to the spwn-env-site Worker (https://env.spwn.gg) when the site changes on main.
+# Needs two repository secrets: CLOUDFLARE_API_TOKEN (Workers Scripts: Edit, Workers Routes: Edit,
+# DNS: Edit on the spwn.gg zone) and CLOUDFLARE_ACCOUNT_ID.
+
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", ".github/workflows/site.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: site
+          command: deploy

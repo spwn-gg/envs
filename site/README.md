@@ -14,8 +14,22 @@ python3 -m http.server 8787 -d site
 
 ## Deploy
 
-Point GitHub Pages (or Cloudflare Pages, Netlify) at the `site/` directory. `.nojekyll` keeps GitHub from
-running Jekyll. Every link is relative, so the site works at a sub-path too.
+The site lives at <https://env.spwn.gg>, served by the Cloudflare Worker `spwn-env-site` as static assets.
+`wrangler.jsonc` in this directory is the whole configuration: it uploads this directory (minus the files in
+`.assetsignore`) and binds the custom domain `env.spwn.gg`, which also creates the DNS record in the `spwn.gg`
+zone on the first deploy. Nothing is installed on the host; `npx` fetches wrangler on demand.
+
+Deploy by hand from the repo root (prints the account it will use first with `npx wrangler whoami`):
+
+```sh
+npx wrangler deploy --config site/wrangler.jsonc
+```
+
+Pushes to `main` that touch `site/` deploy automatically through `.github/workflows/site.yml`, which needs
+the repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
+
+`.nojekyll` stays so the directory still works on GitHub Pages if that is ever needed. Every link is relative,
+so the site works at a sub-path too.
 
 ## Editing
 

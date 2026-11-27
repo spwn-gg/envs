@@ -1,0 +1,6 @@
+# Files in site/ that must not be uploaded as public assets.
+wrangler.jsonc
+.assetsignore
+README.md
+.nojekyll
+.DS_Store
