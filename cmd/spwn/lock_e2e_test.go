@@ -179,6 +179,9 @@ active = 1
 	if !bytes.Equal(before, after) {
 		t.Errorf("lock status after kill -9:\nbefore %s\nafter  %s", before, after)
 	}
+	// doctor scans every spwn-labelled container on the machine, so drop docker from PATH as the other doctor tests
+	// do; otherwise a real env or a concurrent Docker suite makes it report containers this registry never recorded.
+	x.noDocker()
 	if out, code := x.run("doctor"); code != 0 {
 		t.Errorf("doctor after kill -9: %d\n%s", code, out)
 	}
