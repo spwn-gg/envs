@@ -20,8 +20,10 @@ import (
 type document struct {
 	raw map[string]any
 	pos *positions
-	// include lists the main file's include entries, as written.
+	// include lists the main file's include entries, as written; compose the Compose files any layer included
+	// (PRD 010), in order.
 	include []string
+	compose []composeInclude
 	diags   []Diagnostic
 	// broken is set when a layer is not valid TOML; the merged document is then not decoded.
 	broken bool
@@ -39,11 +41,12 @@ func appendsAt(path string) bool {
 	return false
 }
 
-// loadDocument reads path and every layer it brings in. file is how path is shown in diagnostics.
-func loadDocument(file, path string, local bool) (*document, error) {
+// loadDocument reads path and every layer it brings in. file is how path is shown in diagnostics. data, when set,
+// is the main file's content instead of what is on disk (LoadBytes).
+func loadDocument(file, path string, data []byte, local bool) (*document, error) {
 	doc := &document{raw: map[string]any{}, pos: newPositions()}
 	root := filepath.Dir(path)
-	if err := doc.addFile(file, path, root, nil, true); err != nil {
+	if err := doc.addLayer(file, path, data, root, nil, true); err != nil {
 		return nil, err
 	}
 	if local {
@@ -58,17 +61,23 @@ func loadDocument(file, path string, local bool) (*document, error) {
 	return doc, nil
 }
 
-// addFile merges one layer: first the .toml files its include lists (depth first, in order), then the file itself.
-// stack holds the files being included, for cycle detection. main marks the file whose include list the Spec
-// records.
+// addFile merges the layer on disk at path.
 func (doc *document) addFile(file, path, root string, stack []string, main bool) error {
+	return doc.addLayer(file, path, nil, root, stack, main)
+}
+
+// addLayer merges one layer: first the .toml files its include lists (depth first, in order), then the file itself;
+// Compose files in the list are recorded for Load. stack holds the files being included, for cycle detection. main
+// marks the file whose include list the Spec records. data is the layer's content, read from path when nil.
+func (doc *document) addLayer(file, path string, data []byte, root string, stack []string, main bool) error {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return fmt.Errorf("resolving %s: %w", path, err)
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return fmt.Errorf("reading %s: %w", path, err)
+	if data == nil {
+		if data, err = os.ReadFile(path); err != nil {
+			return fmt.Errorf("reading %s: %w", path, err)
+		}
 	}
 	raw := map[string]any{}
 	if err := toml.Unmarshal(data, &raw); err != nil {
@@ -97,10 +106,10 @@ func (doc *document) addFile(file, path, root string, stack []string, main bool)
 			}
 			includes = append(includes, inc)
 			pos := own.position(own.keyOffset(key))
+			isCompose := false
 			switch strings.ToLower(filepath.Ext(inc)) {
 			case ".yml", ".yaml":
-				doc.diags = append(doc.diags, Diagnostic{Severity: SeverityError, Key: key, Position: pos, Message: "Compose includes arrive with PRD 010 (R4)"})
-				continue
+				isCompose = true
 			case ".toml":
 			default:
 				doc.diags = append(doc.diags, Diagnostic{Severity: SeverityError, Key: key, Position: pos,
@@ -127,6 +136,12 @@ func (doc *document) addFile(file, path, root string, stack []string, main bool)
 			if _, err := os.Stat(incPath); errors.Is(err, fs.ErrNotExist) {
 				doc.diags = append(doc.diags, Diagnostic{Severity: SeverityError, Key: key, Position: pos,
 					Message: fmt.Sprintf("no such file: %s", incPath)})
+				continue
+			}
+			if isCompose {
+				// A Compose file is not merged: Load reads it through package compose and its services join the
+				// decoded spec (PRD 010).
+				doc.compose = append(doc.compose, composeInclude{key: key, pos: pos, path: incAbs})
 				continue
 			}
 			if !within(incAbs, root) {

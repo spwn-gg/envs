@@ -12,6 +12,7 @@ import (
 	"github.com/spwn-gg/envs/internal/config"
 	"github.com/spwn-gg/envs/internal/data/fs"
 	"github.com/spwn-gg/envs/internal/drivers"
+	composedrv "github.com/spwn-gg/envs/internal/drivers/compose"
 	"github.com/spwn-gg/envs/internal/drivers/container"
 	"github.com/spwn-gg/envs/internal/drivers/process"
 	"github.com/spwn-gg/envs/internal/hooks"
@@ -172,10 +173,14 @@ var ErrNoEnv = errors.New("no env")
 // ErrUnsupported marks a spec feature that this build of spwn does not run yet.
 var ErrUnsupported = errors.New("not supported yet")
 
+// ErrCompose means the spec's Compose project does not load (PRD 010 FR-1).
+var ErrCompose = errors.New("compose project")
+
 // ErrFrozen means a service of the env is stopped by SIGSTOP, as a crashed fork can leave it (PRD 005 NFR-2).
 var ErrFrozen = errors.New("service is frozen")
 
-// ErrNoRuntime means the spec has container services and no container runtime answers (PRD 006 FR-17).
+// ErrNoRuntime means the spec has container or compose services and no container runtime answers (PRD 006 FR-17),
+// or compose services and docker compose does not answer (PRD 010 NFR-3).
 var ErrNoRuntime = errors.New("no container runtime")
 
 // StepError reports which lifecycle step failed, with the tail of its output.
@@ -194,6 +199,7 @@ func (e *StepError) Unwrap() error { return e.Err }
 type Engine struct {
 	deps       Deps
 	containers *container.Driver
+	compose    *composedrv.Driver
 	sup        supervisor
 	specs      specCache
 	lk         lockMem
@@ -223,7 +229,8 @@ func New(deps Deps) *Engine {
 		deps.LoadSpec = LoadSpec
 	}
 	return &Engine{deps: deps, containers: container.New(deps.Runtime).WithSubnetPool(deps.NetworkPool),
-		sup: supervisor{m: map[string]*supervision{}}, specs: specCache{m: map[string]cachedSpec{}}, lk: newLockMem()}
+		compose: composedrv.New(deps.Runtime),
+		sup:     supervisor{m: map[string]*supervision{}}, specs: specCache{m: map[string]cachedSpec{}}, lk: newLockMem()}
 }
 
 func logf(w io.Writer, format string, args ...any) {

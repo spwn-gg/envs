@@ -1,0 +1,7 @@
+services:
+  base-db:
+    image: postgres:16
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"

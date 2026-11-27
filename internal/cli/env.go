@@ -47,6 +47,8 @@ var envHandlers = map[string]func(ctx context.Context, args []string, asJSON boo
 	"unlock":  runUnlock,
 	"mcp":     runMCP,
 	"install": runInstall,
+	// Feature 011.
+	"init": runInit,
 }
 
 // envCtx carries what every env verb needs: output streams, --json, the caller and an engine.

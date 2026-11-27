@@ -644,9 +644,6 @@ func TestUnsupportedRefusedBeforeAllocation(t *testing.T) {
 		req string
 		mut func(*config.Spec)
 	}{
-		"compose": {"R4", func(s *config.Spec) {
-			s.Services["pg"] = &config.Service{Name: "pg", Driver: config.DriverCompose}
-		}},
 		"sqlite": {"R18", func(s *config.Spec) {
 			s.Volumes["cache"] = &config.Volume{Name: "cache", Kind: config.VolumeSQLite}
 		}},

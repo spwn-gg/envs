@@ -341,7 +341,7 @@ All application code is under `internal/`; `pkg/` stays empty until something mu
 | `probe` | `http`, `tcp`, `cmd`, `log` readiness checks | `Check`, `Wait` | — |
 | `hooks` | Run hook arrays: environment, working_dir, `inputs` hashing, timeout, `on_fail`, `secrets`; an `Exec` function runs a `post_start` / `pre_stop` entry inside a container | `Runner` | log secret values |
 | `drivers` + `drivers/{process,container,compose,external}` | `Driver` interface and implementations; `Runtime` = docker CLI wrapper with `spwn.*` labels | `Driver`, `Handle`, `Runtime` | publish on anything but 127.0.0.1 |
-| `compose` | compose-go v2 loading; `.spwn/compose.override.yml` generation; pure | `Load`, `Override` | edit the user's Compose files |
+| `compose` | compose-go v2 loading, the view of a project `config` decodes Compose services from (services, published ports, mounts, health checks, profiles, named volumes); `.spwn/compose.override.yml` generation; pure | `Load`, `Project`, `Override` | edit the user's Compose files; import `config` |
 | `data` + `data/fs/{zfs,btrfs,apfs,reflink,copy}` + `data/pg` | Materialize / fork / reset entries, quiesce planning, golden snapshots, backends, Postgres specifics | `Backend`, `Plan`, `Quiescer`, `SnapshotID` | copy across filesystems silently; run `sudo` |
 | `worktree` | `clone` / `shared` / `branch` forks, gitdir repair, branch naming | `Forker` | touch the main checkout's branches |
 | `engine` | Verbs and the state machine; the env lock (acquire, release, park, lease expiry, `LockTick`); `SecretSource` interface with the `env` provider (full `secrets` package is P1, R20) | `Engine`, `UpOptions`, `ForkResult`, `LockOptions` | write secrets to disk; write lock records outside the daemon |
@@ -365,6 +365,7 @@ All application code is under `internal/`; `pkg/` stays empty until something mu
 | --- | --- |
 | `github.com/pelletier/go-toml/v2` | TOML decoding; its `unstable` parser exposes key positions for file:line diagnostics (R1). |
 | `github.com/compose-spec/compose-go/v2` | Reads Compose files exactly as Docker does (R4, mandated). |
+| `go.yaml.in/yaml/v4` | compose-go's own YAML parser, so no new module; `scaffold` reads service order and uninterpolated `environment` values with it, which compose-go's model does not keep (R13), and the test runtime reads the override's labels. |
 | `github.com/modelcontextprotocol/go-sdk` | The official MCP Go SDK; stdio transport (R9). |
 | `golang.org/x/sys/unix` | `clonefile`, `FICLONE`, `flock`, `Setpgid`, process start time. |
 
@@ -462,6 +463,35 @@ Recorded here and in the spec's "Decisions" section.
     parser, engine, fixtures and the earlier PRDs (2026-11-12); the internal `Spec` keeps flat `Ports` and `Volumes`
     with an owning service, so the engine and drivers changed little. Files in the earlier shape fail `spwn check`
     with a diagnostic naming each old key's replacement.
+23. **`spwn init` reads the Compose files twice: once through compose-go, once as YAML** (2026-11-11, PRD 011).
+    compose-go's project model is what `docker compose` sees (interpolation, `extends`, overrides) and is the only
+    source for images, ports and volumes, but it stores services in a map and resolves `${…}` before anything can
+    tell a literal credential from an interpolated one. `scaffold` therefore also walks each file with
+    `go.yaml.in/yaml/v4` for the order of `services:` and the raw `environment` values. `POSTGRES_PASSWORD` is copied
+    into `url` only when the file states it literally; env_file, `.env` and the environment are never copied. The
+    draft is validated with `config.LoadBytes`, the same parser as `spwn check`, before it is written; an invalid
+    draft is reported as a bug and nothing is written. Discovery looks in the worktree root only.
+24. **A Compose service is a container service with a different starter** (2026-11-11, PRD 010). `drivers/compose`
+    runs `docker compose -p <project> --project-directory <worktree> -f <files…> -f .spwn/compose.override.yml up -d
+    --no-deps <svc>` and then hands the container it finds (by Compose's own labels) to `drivers/container` for
+    everything else: stop (which removes it), pause, unpause, exec, wait, logs, state. The engine therefore keeps one
+    code path for readiness, `post_start`/`pre_stop`, checkpoints, fork pause, supervision and doctor, keyed on the
+    recorded container id; only `driverFor` and `buildService` know the difference. The override is a pure function
+    in `internal/compose` (`Load`, `Override`), golden-tested without Docker and checked by loading fixture plus
+    override through compose-go, so what spwn writes is what `docker compose` would merge. Because Compose also
+    creates networks and volumes, the `spwn.env` label goes on those through the override, `RemoveEnv` sweeps all
+    three kinds by label, and doctor gains a `volume` finding. Secret values reach the compose CLI only through its
+    process environment: the override lists such variables by name, which Compose resolves from that environment.
+25. **Compose services enter the spec from `config.Load`** (2026-11-27, PRD 010 ported to the Compose-shaped
+    schema). A `.yml`/`.yaml` entry in `include` is loaded through `internal/compose` while the TOML layers merge,
+    with every Compose profile enabled, and the project's services are decoded with the rest of the file: by their
+    Compose names, with `Driver` compose, their published ports named automatically (`<service>`, then
+    `<service>-<port>`; the table's `ports` array renames them), the Compose `depends_on`, `profiles` and
+    `healthcheck` carried over, and `[volumes.<name>]` owners taken from the one Compose service that mounts the
+    volume. `internal/compose` therefore no longer imports `config`; the branch's `compose.Validate` became
+    decoder diagnostics, so `spwn check`, the engine and `spwn init` read one spec and every mismatch has a
+    `spwn.toml` file:line. The engine passes the env's profile selection to `docker compose` as `--profile`, since
+    Compose would otherwise refuse to start a gated service.
 
 ## 11. Build order (P0)
 
@@ -473,7 +503,7 @@ Seven milestones. Milestones 1 and 2 are done on macOS; the order after them cha
 | 2 | **Fork and data** (done; only the ZFS contract test awaits a Linux machine with ZFS). `dir` entries, copy-on-write backends, golden snapshots, save, reset, world fork. Feature PRDs [003](../product_requirements/features/003-data-entries.md), [004](../product_requirements/features/004-golden-snapshots-and-reset.md), [005](../product_requirements/features/005-world-fork.md) | `data`, `data/fs`, `data/pg`, `worktree`, `engine` | R5, R6, R7 |
 | 3 | **Container driver** (done). `image` services, data entries as bind mounts, fork pause through `docker pause`, readiness, checkpoints and `in` hooks inside containers; the bench world and the Postgres test move to images; the containerized test runner. Feature PRD [006](../product_requirements/features/006-container-driver.md) | `drivers/container`, `drivers` (`Runtime`), `engine`, `data/pg`, `testdata/ci` | R16 |
 | 4 | **Daemon** (done). Socket API, jobs, supervisor with adoption, proxy; `up` detaches, `--foreground` keeps today's behaviour; `doctor`. (The idle/TTL reaper is R21, P1.) Feature PRDs [007](../product_requirements/features/007-daemon.md), [008](../product_requirements/features/008-preview-proxy.md), [009](../product_requirements/features/009-doctor.md) | `api`, `job`, `daemon`, `proxy`, `client`, `doctor` | R14, NFR reliability |
-| 5 | **Compose and adoption.** Compose override driver, `spwn init`. Feature PRDs [010](../product_requirements/features/010-compose-driver.md), [011](../product_requirements/features/011-spwn-init.md) (Draft) | `compose`, `drivers/compose`, `scaffold` | R4, R13 |
+| 5 | **Compose and adoption** (in progress: built and verified against Docker on the earlier schema on 2026-11-11, ported to the Compose-shaped schema on 2026-11-27; the Docker runs are to be repeated). Compose override driver, `spwn init`. Feature PRDs [010](../product_requirements/features/010-compose-driver.md), [011](../product_requirements/features/011-spwn-init.md) | `compose`, `drivers/compose`, `scaffold` | R4, R13 |
 | 6 | **Agent surface.** MCP server, context files, `env_fork` over jobs | `mcp`, `agentctx`, `logtail` | R9, R10 |
 | 7 | **Distribution and proof.** Claude Code install, Herdr contract, telemetry, ZFS/btrfs on a Linux box, benchmark publish | `install`, `telemetry` | R11, R12, R15 |
 

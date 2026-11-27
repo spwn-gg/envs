@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/spwn-gg/envs/internal/compose"
 )
 
 // decoder collects diagnostics for one merged document. file is the main spwn.toml; pos knows every layer.
@@ -22,6 +24,15 @@ type decoder struct {
 	// explicit records list keys the file set itself (snapshots.<n>.volumes, snapshots.<n>.services,
 	// agent.exec_services), as opposed to defaults the decoder computed, so applyProfiles can recompute defaults.
 	explicit map[string]bool
+	// compose is the project the file's Compose includes load into (PRD 010); nil when there are none.
+	// composeInclude is the key of the include entry that brought it in, where diagnostics about a Compose service
+	// with no table of its own are placed. composeDeps records the depends_on entries copied from the Compose file,
+	// which applyProfiles drops quietly when they name an unselected service.
+	compose        *compose.Project
+	composeInclude string
+	composeDeps    map[string]map[string]bool
+	// unownedReported names the volumes whose missing owner decodeCompose already reported.
+	unownedReported map[string]bool
 }
 
 func (d *decoder) position(off int) Position {
