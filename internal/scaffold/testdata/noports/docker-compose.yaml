@@ -1,0 +1,13 @@
+services:
+  db:
+    image: postgres:16
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+  cache:
+    image: valkey/valkey:8
+  jobs:
+    image: ghcr.io/acme/jobs:latest
+    environment:
+      QUEUE: default
+volumes:
+  pgdata:

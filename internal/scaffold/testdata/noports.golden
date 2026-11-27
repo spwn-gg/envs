@@ -1,0 +1,41 @@
+# spwn.toml drafted by spwn init from docker-compose.yaml.
+# Lines marked "spwn init:" are guesses; check them. `spwn check` validates the file, `spwn up` brings the
+# env up. The Compose file stays the source of truth for images and settings; spwn only adds per-env ports,
+# readiness and forkable volumes on top of it. Every Compose service runs; a [services.<name>] table below
+# adds spwn's keys to one of them.
+
+version = 1
+name = "noports"
+include = ["docker-compose.yaml"]
+
+[services.db]  # spwn init: known image postgres:16
+healthcheck = { cmd = "pg_isready -h 127.0.0.1" }  # spwn init: runs inside the container
+
+[services.cache]  # spwn init: known image valkey/valkey:8
+healthcheck = { cmd = "valkey-cli ping" }  # spwn init: runs inside the container
+
+[services.jobs]  # spwn init: no known infra image, so it is app code
+# TODO spwn init: no published http port and no known image; add healthcheck = { log = "listening" } or healthcheck = { cmd = "..." }
+
+[volumes.pgdata]  # spwn init: Compose volume "pgdata", mounted by db at /var/lib/postgresql/data
+fork = "auto"  # spwn init: snapshot on ZFS or btrfs, else a copy-on-write clone; every fork starts with the parent's rows
+
+# spwn init: migrations and seeds cannot be inferred from a Compose file. To start every env, and every
+# fork, from a seeded database, add a provision hook that migrates it and a golden snapshot keyed by the
+# hook's inputs, then set source = "snapshot:seeded" on [volumes.pgdata]. spwn builds the snapshot once and
+# rebuilds it only when those inputs change.
+#
+# [[hooks.provision]]
+# name = "migrate"
+# run = "make migrate"  # runs on the host; a [[services.db.post_start]] entry runs inside the container instead
+# depends_on = ["db"]
+# inputs = ["db/migrations/**"]
+#
+# [snapshots.seeded]
+# volumes = ["pgdata"]
+# inputs = ["db/migrations/**", "db/seeds/**"]
+
+--- notes ---
+cache: no Compose volume on /data, so there is no data to fork; add a volume there and a [volumes.*] entry to fork its state
+jobs: no published port and unknown image; no readiness check
+add [snapshots.seeded] and a provision hook for migrations (commented examples included)

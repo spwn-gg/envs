@@ -1,0 +1,22 @@
+name: shop_front
+services:
+  db:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: shop
+    ports:
+      - target: 3306
+        published: "3307"
+        protocol: tcp
+    volumes:
+      - ./data/mysql:/var/lib/mysql
+  web:
+    image: node:22-alpine
+    command: npm run dev
+    working_dir: /app
+    volumes:
+      - .:/app
+    ports:
+      - "3000:3000"
+    env_file: .env

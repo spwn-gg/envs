@@ -1,0 +1,6 @@
+services:
+  base:
+    image: ghcr.io/acme/api:dev
+    environment:
+      LOG_LEVEL: debug
+      API_TOKEN: ${API_TOKEN:-dev-token}
