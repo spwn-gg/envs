@@ -3,10 +3,9 @@ package engine
 import (
 	"context"
 	"path/filepath"
-	"slices"
 
 	"github.com/spwn-gg/envs/internal/agentctx"
-	"github.com/spwn-gg/envs/internal/config"
+	"github.com/spwn-gg/envs/internal/mcp"
 )
 
 // writeAgentContext writes AGENT.md at ready, so a resumed env refreshes it too (R10; PRD 013 FR-2, FR-14). A
@@ -16,7 +15,7 @@ func (s *Session) writeAgentContext(ctx context.Context) error {
 	env := cloneEnv(s.env)
 	s.mu.Unlock()
 	in := agentctx.Input{Dir: stateDirOf(env), Worktree: env.Worktree, EnvID: env.ID, Slug: env.Slug, Project: env.Project,
-		Ports: env.Ports, URLs: urls(s.spec, env, s.e), VolumeURLs: map[string]string{}, Tools: agentTools(s.spec),
+		Ports: env.Ports, URLs: urls(s.spec, env, s.e), VolumeURLs: map[string]string{}, Tools: mcp.Served(s.spec, false),
 		Notes: s.spec.Agent.Notes, LockActive: s.spec.Limits.Active}
 	if env.Parent != "" {
 		if p, err := s.e.deps.Store.Get(ctx, env.Parent); err == nil {
@@ -37,17 +36,4 @@ func (s *Session) writeAgentContext(ctx context.Context) error {
 		in.IncludeIn = s.spec.Agent.IncludeIn
 	}
 	return agentctx.Write(ctx, in)
-}
-
-// agentTools are the MCP tools [agent].tools exposes: env_destroy only on request, the lock tools only with
-// [limits].active >= 1.
-func agentTools(spec *config.Spec) []string {
-	var out []string
-	for _, t := range spec.Agent.Tools {
-		if t == "env_destroy" || ((t == "env_lock" || t == "env_unlock") && spec.Limits.Active < 1) {
-			continue
-		}
-		out = append(out, t)
-	}
-	return slices.Clip(out)
 }

@@ -1,4 +1,4 @@
-package mcp
+package mcp_test
 
 import (
 	"bufio"
@@ -13,12 +13,14 @@ import (
 
 	"github.com/spwn-gg/envs/internal/api"
 	"github.com/spwn-gg/envs/internal/config"
+	"github.com/spwn-gg/envs/internal/mcp"
 )
 
 // fakeD is a daemon: lock jobs block until released or cancelled, sessions record whether they were closed.
 type fakeD struct {
 	mu       sync.Mutex
 	reqs     []api.Request
+	starts   []api.Request // jobs started without waiting (env_fork wait = false)
 	touches  int
 	sessions []*fakeStream
 	reply    func(req api.Request) api.JobEvent
@@ -63,6 +65,13 @@ func (f *fakeD) Run(ctx context.Context, req api.Request, onEvent func(api.JobEv
 	return f.reply(req), nil
 }
 
+func (f *fakeD) Start(ctx context.Context, req api.Request) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.starts = append(f.starts, req)
+	return fmt.Sprintf("job-%d", len(f.starts)), nil
+}
+
 func (f *fakeD) Touch(ctx context.Context, t api.Target) error {
 	f.mu.Lock()
 	f.touches++
@@ -70,7 +79,7 @@ func (f *fakeD) Touch(ctx context.Context, t api.Target) error {
 	return nil
 }
 
-func (f *fakeD) OpenSession(ctx context.Context, s api.Session) (SessionStream, error) {
+func (f *fakeD) OpenSession(ctx context.Context, s api.Session) (mcp.SessionStream, error) {
 	st := &fakeStream{done: make(chan struct{})}
 	f.mu.Lock()
 	f.sessions = append(f.sessions, st)
@@ -88,7 +97,7 @@ type conn struct {
 	nextID  int
 }
 
-func serve(t *testing.T, s *Server) *conn {
+func serve(t *testing.T, s *mcp.Server) *conn {
 	t.Helper()
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
@@ -196,7 +205,7 @@ func newFake() *fakeD {
 func TestServeInitializeAndToolList(t *testing.T) {
 	for _, active := range []int{0, 1} {
 		t.Run(fmt.Sprint("active=", active), func(t *testing.T) {
-			s := New(Options{EnvID: "ENV", Spec: specWith(active), Daemon: newFake(), Version: "test",
+			s := mcp.New(mcp.Options{EnvID: "ENV", Spec: specWith(active), Daemon: newFake(), Version: "test",
 				Status: func(context.Context, string) (json.RawMessage, error) { return json.RawMessage(`{}`), nil }})
 			c := serve(t, s)
 			init := c.call("initialize", map[string]any{"protocolVersion": "2025-03-26", "capabilities": map[string]any{},
@@ -207,9 +216,10 @@ func TestServeInitializeAndToolList(t *testing.T) {
 			}
 			_, _ = c.in.Write([]byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}` + "\n"))
 			names := toolNames(c.call("tools/list", map[string]any{}))
-			want := []string{"env_status"}
+			// [agent].tools order, minus env_exec (not built, PRD 015 FR-7) and the lock tools while active = 0.
+			want := []string{"env_status", "env_logs", "env_reset", "env_snapshot", "env_fork"}
 			if active == 1 {
-				want = []string{"env_status", "env_lock", "env_unlock"}
+				want = append(want, "env_lock", "env_unlock")
 			}
 			if strings.Join(names, ",") != strings.Join(want, ",") {
 				t.Errorf("tools = %v, want %v", names, want)
@@ -220,7 +230,7 @@ func TestServeInitializeAndToolList(t *testing.T) {
 					t.Errorf("hidden env_lock answered: %v", m)
 				}
 			}
-			if m := c.call("bogus/method", nil); m["error"].(map[string]any)["code"].(float64) != codeMethodNotFound {
+			if m := c.call("bogus/method", nil); m["error"].(map[string]any)["code"].(float64) != -32601 /* method not found */ {
 				t.Errorf("unknown method: %v", m)
 			}
 			c.in.Close()
@@ -234,7 +244,7 @@ func TestServeInitializeAndToolList(t *testing.T) {
 func TestServeLockStatusAndTransportCloseReleases(t *testing.T) {
 	f := newFake()
 	status := `{"id":"ENV","state":"running","lock":{"state":"active","holder":"aaaa"}}`
-	s := New(Options{EnvID: "ENV", Spec: specWith(1), Daemon: f, Session: api.Session{ID: "sess-1", PID: 7},
+	s := mcp.New(mcp.Options{EnvID: "ENV", Spec: specWith(1), Daemon: f, Session: api.Session{ID: "sess-1", PID: 7},
 		Status: func(_ context.Context, id string) (json.RawMessage, error) { return json.RawMessage(status), nil }})
 	c := serve(t, s)
 	c.call("initialize", map[string]any{})
@@ -294,7 +304,7 @@ func TestServeLockLostAndUnlockAndUnscoped(t *testing.T) {
 		}
 		return api.JobEvent{Kind: api.JobDone, Result: json.RawMessage(`{"state":"parked","env":"aaaa","next":"bbbb"}`)}
 	}
-	s := New(Options{EnvID: "ENV", Spec: specWith(1), Daemon: f, Session: api.Session{ID: "s"}})
+	s := mcp.New(mcp.Options{EnvID: "ENV", Spec: specWith(1), Daemon: f, Session: api.Session{ID: "s"}})
 	c := serve(t, s)
 	text, isErr := c.tool("env_lock", nil)
 	if !isErr || !strings.Contains(text, "lock_lost") || !strings.Contains(text, "bbbb holds it now") {
@@ -312,7 +322,7 @@ func TestServeLockLostAndUnlockAndUnscoped(t *testing.T) {
 	c.in.Close()
 	<-c.served
 
-	u := New(Options{Unscoped: "no spwn.toml in /tmp", Spec: specWith(1), Daemon: f})
+	u := mcp.New(mcp.Options{Unscoped: "no spwn.toml in /tmp", Spec: specWith(1), Daemon: f})
 	uc := serve(t, u)
 	if text, isErr := uc.tool("env_status", nil); !isErr || !strings.Contains(text, "SPWN_ENV_ID") {
 		t.Errorf("unscoped: %s %v", text, isErr)

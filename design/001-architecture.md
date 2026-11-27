@@ -281,7 +281,9 @@ decision 18).
 
 `spwn mcp` serves the spec's tools (`env_status`, `env_logs`, `env_exec`, `env_reset`, `env_snapshot`, `env_fork`;
 `env_destroy` off by default; `env_lock` and `env_unlock` when `[limits] active ≥ 1`, PRD 013) over stdio (MCP's
-JSON-RPC framing; decision 21 for why not the SDK yet), and forwards to the daemon as a client.
+JSON-RPC framing; decision 21 for why not the SDK yet), and forwards to the daemon as a client. `env_exec` and
+`env_destroy` are specified but not built: `mcp.Served` leaves them out of `tools/list`, and the engine renders
+AGENT.md's Tools line from the same function, so the two never disagree (decision 26).
 It resolves its env in this order: `SPWN_ENV_ID` in its environment → `.spwn/env` in its cwd → the MCP client's
 `roots/list` → the only env registered for this repo → otherwise every tool returns an error that says how to
 scope it. It refuses any env that is not its own or a descendant of its own. Secret *values* never cross the MCP
@@ -492,6 +494,14 @@ Recorded here and in the spec's "Decisions" section.
     decoder diagnostics, so `spwn check`, the engine and `spwn init` read one spec and every mismatch has a
     `spwn.toml` file:line. The engine passes the env's profile selection to `docker compose` as `--profile`, since
     Compose would otherwise refuse to start a gated service.
+26. **The MCP server serves what is built, and AGENT.md lists what the server serves** (2026-11-27, PRD 015). `fork`,
+    `reset` and `snapshot` were already daemon jobs and `engine.Logs` already served `spwn logs`, so `env_fork`,
+    `env_reset`, `env_snapshot` and `env_logs` are thin wiring in `internal/mcp` (results pass through the daemon's
+    JSON; `env_fork` takes `wait = false` per §1.1). `env_exec` has no engine verb and no definition for a
+    host-process service, so it is deferred to its own PRD and neither listed nor named. The engine calls
+    `mcp.Served(spec)` for AGENT.md instead of keeping its own filter, which is what let the file advertise tools
+    the server did not answer. `internal/mcp`'s server tests became an external test package so the engine can
+    import `mcp` without a test-only cycle.
 
 ## 11. Build order (P0)
 
@@ -504,7 +514,7 @@ Seven milestones. Milestones 1 and 2 are done on macOS; the order after them cha
 | 3 | **Container driver** (done). `image` services, data entries as bind mounts, fork pause through `docker pause`, readiness, checkpoints and `in` hooks inside containers; the bench world and the Postgres test move to images; the containerized test runner. Feature PRD [006](../product_requirements/features/006-container-driver.md) | `drivers/container`, `drivers` (`Runtime`), `engine`, `data/pg`, `testdata/ci` | R16 |
 | 4 | **Daemon** (done). Socket API, jobs, supervisor with adoption, proxy; `up` detaches, `--foreground` keeps today's behaviour; `doctor`. (The idle/TTL reaper is R21, P1.) Feature PRDs [007](../product_requirements/features/007-daemon.md), [008](../product_requirements/features/008-preview-proxy.md), [009](../product_requirements/features/009-doctor.md) | `api`, `job`, `daemon`, `proxy`, `client`, `doctor` | R14, NFR reliability |
 | 5 | **Compose and adoption** (in progress: built and verified against Docker on the earlier schema on 2026-11-11, ported to the Compose-shaped schema on 2026-11-27; the Docker runs are to be repeated). Compose override driver, `spwn init`. Feature PRDs [010](../product_requirements/features/010-compose-driver.md), [011](../product_requirements/features/011-spwn-init.md) | `compose`, `drivers/compose`, `scaffold` | R4, R13 |
-| 6 | **Agent surface.** MCP server, context files, `env_fork` over jobs | `mcp`, `agentctx`, `logtail` | R9, R10 |
+| 6 | **Agent surface** (in progress: the R9 tools `env_status`, `env_logs`, `env_reset`, `env_snapshot`, `env_fork` and AGENT.md are served, PRD 013 and [015](../product_requirements/features/015-mcp-env-tools.md); `.spwn/env` (R10) and `env_exec` are open). MCP server, context files, `env_fork` over jobs | `mcp`, `agentctx`, `logtail` | R9, R10 |
 | 7 | **Distribution and proof.** Claude Code install, Herdr contract, telemetry, ZFS/btrfs on a Linux box, benchmark publish | `install`, `telemetry` | R11, R12, R15 |
 
 ## 12. Testing

@@ -52,6 +52,7 @@ Claude only implements feature PRDs marked `Approved` or `In progress`.
 | [012](features/012-pg-database.md) | Postgres database entries (`pg-database`), dropped | — | Deferred | — |
 | [013](features/013-env-lock.md) | Env lock: one active env at a time, parked envs resume on request | R28, R21, R9, R10, R11 | Done | P1 |
 | [014](features/014-compose-shaped-schema.md) | Compose-shaped `spwn.toml` schema: migrate parser, engine, fixtures and PRDs | R1; behaviour under R3, R5, R8, R16; schema only for R20, R22 | In progress | P0 |
+| [015](features/015-mcp-env-tools.md) | Env-scoped MCP tools: `env_fork`, `env_reset`, `env_snapshot`, `env_logs`; AGENT.md lists the served set | R9 | Done | P0 |
 
 <!-- Example row:
 | [001](features/001-spwn-toml-parser.md) | spwn.toml parser and `spwn check` | R1 | Approved | P0 |

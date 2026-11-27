@@ -306,7 +306,8 @@ Implementation decisions (2026-11-11):
       `internal/mcp/mcp.go`. Tool failures are results with `isError` carrying the daemon's message (the lock-lost
       error names the new holder).
 - [x] **MCP tools served now:** `env_status` (with the lock object; it renews the lease), `env_lock`, `env_unlock`.
-      `env_logs`, `env_exec`, `env_reset`, `env_snapshot` and `env_fork` stay with R9 and are not listed. The
+      `env_logs`, `env_exec`, `env_reset`, `env_snapshot` and `env_fork` stayed with R9 and were not listed
+      (PRD 015 added all but `env_exec` on 2026-11-27, and AGENT.md's Tools line is now rendered from the served set). The
       server resolves its env from `SPWN_ENV_ID`, else its worktree; unscoped, every tool says how to scope it.
       Its session stream opens on the first `env_lock` and reopens after a daemon restart.
 - [x] **AGENT.md** is written at `ready` (so every resume refreshes it) to `[agent].context_file`; a shared-worktree
