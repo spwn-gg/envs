@@ -12,6 +12,7 @@ import (
 
 	"github.com/spwn-gg/envs/internal/api"
 	"github.com/spwn-gg/envs/internal/client"
+	"github.com/spwn-gg/envs/internal/config"
 	"github.com/spwn-gg/envs/internal/engine"
 	"github.com/spwn-gg/envs/internal/mcp"
 	"github.com/spwn-gg/envs/internal/osproc"
@@ -47,6 +48,10 @@ func runMCPOn(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		if spec := c.optionalSpec(ctx); spec != nil {
 			opts.Spec = spec
 		}
+		// Fork, reset and snapshot jobs load the env's own spwn.toml, as `spwn fork` passes it (PRD 015).
+		if p, err := config.Find(ctx, st.Worktree); err == nil {
+			opts.SpecPath = p
+		}
 	} else {
 		opts.Unscoped = err.Error()
 		opts.Spec = c.optionalSpec(ctx)
@@ -57,6 +62,13 @@ func runMCPOn(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 			return nil, err
 		}
 		return json.Marshal(st)
+	}
+	opts.Logs = func(ctx context.Context, envID string, in mcp.LogsInput, w io.Writer) error {
+		var services []string
+		if in.Service != "" {
+			services = []string{in.Service}
+		}
+		return c.engine.Logs(ctx, engine.LogsOptions{ID: envID, Services: services, Lines: in.Lines, Grep: in.Grep}, w)
 	}
 	var cl *client.Client
 	var clMu sync.Mutex

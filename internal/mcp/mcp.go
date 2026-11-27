@@ -27,8 +27,9 @@ const (
 	ToolEnvDestroy  = "env_destroy"
 )
 
-// served are the tools this build answers. The others in [agent].tools arrive with R9 and are not listed.
-var served = []string{ToolEnvStatus, ToolEnvLock, ToolEnvUnlock}
+// served are the tools this build answers (PRD 013, PRD 015). env_exec and env_destroy are in the spec's tool table
+// but not built: they are neither listed nor named in AGENT.md (PRD 015 FR-7).
+var served = []string{ToolEnvStatus, ToolEnvLogs, ToolEnvReset, ToolEnvSnapshot, ToolEnvFork, ToolEnvLock, ToolEnvUnlock}
 
 // ProtocolVersion is the MCP revision the server speaks when the client asks for one it does not know.
 const ProtocolVersion = "2025-06-18"
@@ -39,6 +40,8 @@ var knownVersions = []string{"2024-11-05", "2025-03-26", "2025-06-18"}
 // lock (PRD 013 FR-6). *client.Client satisfies it through ClientDaemon.
 type Daemon interface {
 	LockClient
+	// Start starts a job without waiting for it (env_fork with wait = false).
+	Start(ctx context.Context, req api.Request) (string, error)
 	Touch(ctx context.Context, t api.Target) error
 	OpenSession(ctx context.Context, s api.Session) (SessionStream, error)
 }
@@ -61,6 +64,15 @@ func (d ClientDaemon) Run(ctx context.Context, req api.Request, onEvent func(api
 		return api.JobEvent{}, err
 	}
 	return c.Run(ctx, req, onEvent)
+}
+
+// Start implements Daemon.
+func (d ClientDaemon) Start(ctx context.Context, req api.Request) (string, error) {
+	c, err := d.Get(ctx)
+	if err != nil {
+		return "", err
+	}
+	return c.Start(ctx, req)
 }
 
 // Touch implements Daemon.
@@ -98,6 +110,10 @@ type Options struct {
 	// Status returns the env's status JSON (with its lock object, PRD 013 FR-13); it reads the registry and must
 	// not write it.
 	Status func(ctx context.Context, envID string) (json.RawMessage, error)
+	// Logs reads the env's logs for env_logs (PRD 015 FR-4); nil leaves the tool answering that it is unavailable.
+	Logs LogsFunc
+	// SpecPath is the env's spwn.toml, which fork, reset and snapshot jobs load (as `spwn fork` passes it).
+	SpecPath string
 	// Session identifies this server to the daemon; the env lock it takes is held while its session stream is
 	// open, which is while this server's stdio transport is (PRD 013 FR-6).
 	Session api.Session
@@ -196,18 +212,9 @@ func (s *Server) closeSession() {
 	}
 }
 
-// Tools lists the tools this server answers for its spec.
+// Tools lists the tools this server answers for its spec (Served).
 func (s *Server) Tools() []string {
-	if s.opts.Spec == nil {
-		return []string{ToolEnvStatus}
-	}
-	var out []string
-	for _, t := range Tools(s.opts.Spec, s.opts.EnableDestroy) {
-		if slices.Contains(served, t) {
-			out = append(out, t)
-		}
-	}
-	return out
+	return Served(s.opts.Spec, s.opts.EnableDestroy)
 }
 
 // rpcMessage is a JSON-RPC 2.0 request, notification or response.
@@ -382,6 +389,43 @@ var toolDefs = map[string]map[string]any{
 			"ports and URLs kept) and the next waiting session gets the slot.",
 		"inputSchema": emptyObject,
 	},
+	ToolEnvFork: {
+		"name": ToolEnvFork,
+		"description": "Fork this env into a new one with a copy of its data: call it before a destructive change (a " +
+			"migration, a bulk delete, a risky script) and try the change on the copy. Blocks until the fork runs and " +
+			"returns its id, slug, worktree, ports and URLs; the copy keeps running until `spwn down --env <slug>`.",
+		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
+			"name":     map[string]any{"type": "string", "description": "a label for the fork"},
+			"worktree": map[string]any{"type": "string", "enum": []string{"clone", "shared"}, "description": "worktree mode: a new worktree (clone) or this one (shared); default [fork].worktree"},
+			"wait":     map[string]any{"type": "boolean", "default": true, "description": "wait for the fork (default true); false returns the job id"},
+		}},
+	},
+	ToolEnvReset: {
+		"name": ToolEnvReset,
+		"description": "Restore this env's volumes to their base snapshot (or to the snapshot `to`) after you broke its " +
+			"state; services that use them restart. Returns the env's status afterwards.",
+		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
+			"to": map[string]any{"type": "string", "description": "a snapshot id from env_snapshot to restore instead of the base"},
+		}},
+	},
+	ToolEnvSnapshot: {
+		"name": ToolEnvSnapshot,
+		"description": "Save this env's volumes as a snapshot you can return to with env_reset (to = its id). Returns " +
+			"the snapshot's id, name, size and volumes.",
+		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
+			"name": map[string]any{"type": "string", "description": "a name for the snapshot"},
+		}},
+	},
+	ToolEnvLogs: {
+		"name": ToolEnvLogs,
+		"description": "The tail of this env's service logs: what runs and why it failed. Returns the text and its " +
+			"line count.",
+		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
+			"service": map[string]any{"type": "string", "description": "one service's logs; default all"},
+			"lines":   map[string]any{"type": "integer", "description": "trailing lines to return; default [agent].logs_tail (200)"},
+			"grep":    map[string]any{"type": "string", "description": "a regular expression; only matching lines are returned"},
+		}},
+	},
 }
 
 // callTool runs one tools/call. Tool failures are results with isError (MCP's convention), so the agent reads the
@@ -417,6 +461,30 @@ func (s *Server) callTool(ctx context.Context, params json.RawMessage) (any, *rp
 		out, err = s.Lock(ctx, in)
 	case ToolEnvUnlock:
 		out, err = s.Unlock(ctx)
+	case ToolEnvFork:
+		var in ForkInput
+		if rerr := decodeArgs(p.Name, p.Arguments, &in); rerr != nil {
+			return nil, rerr
+		}
+		out, err = s.Fork(ctx, in)
+	case ToolEnvReset:
+		var in ResetInput
+		if rerr := decodeArgs(p.Name, p.Arguments, &in); rerr != nil {
+			return nil, rerr
+		}
+		out, err = s.Reset(ctx, in)
+	case ToolEnvSnapshot:
+		var in SnapshotInput
+		if rerr := decodeArgs(p.Name, p.Arguments, &in); rerr != nil {
+			return nil, rerr
+		}
+		out, err = s.Snapshot(ctx, in)
+	case ToolEnvLogs:
+		var in LogsInput
+		if rerr := decodeArgs(p.Name, p.Arguments, &in); rerr != nil {
+			return nil, rerr
+		}
+		out, err = s.Logs(ctx, in)
 	}
 	if err != nil {
 		return toolError(err), nil
@@ -430,6 +498,17 @@ func (s *Server) callTool(ctx context.Context, params json.RawMessage) (any, *rp
 		"structuredContent": json.RawMessage(b),
 		"isError":           false,
 	}, nil
+}
+
+// decodeArgs decodes a tool's arguments; malformed JSON is a JSON-RPC invalid-params error, not a tool result.
+func decodeArgs(tool string, args json.RawMessage, into any) *rpcError {
+	if len(args) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(args, into); err != nil {
+		return &rpcError{Code: codeInvalidParams, Message: tool + " arguments: " + err.Error()}
+	}
+	return nil
 }
 
 func toolError(err error) map[string]any {

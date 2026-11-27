@@ -72,7 +72,7 @@
       <tbody>
         <tr><td><code>env_status</code></td><td>none</td><td>State, services and health, URLs, ports, volumes, snapshot id, secret names, and whether this env holds the lock</td><td>always</td></tr>
         <tr><td><code>env_logs</code></td><td><code>service</code>, <code>lines</code>, <code>grep</code></td><td>Log tail (200 lines by default)</td><td>always</td></tr>
-        <tr><td><code>env_exec</code></td><td><code>service</code>, <code>cmd</code></td><td>Exit code and output of a command run inside a service</td><td>always; limited by <code>[agent] exec_services</code></td></tr>
+        <tr><td><code>env_exec</code></td><td><code>service</code>, <code>cmd</code></td><td>Exit code and output of a command run inside a service</td><td>not built yet: not listed by <code>tools/list</code> or named in <code>AGENT.md</code>. What "inside" means for a host-process service is undecided; <code>[agent] exec_services</code> parses but has nothing to limit.</td></tr>
         <tr><td><code>env_reset</code></td><td><code>to</code> (optional snapshot id)</td><td>The new status after volumes are restored</td><td>always</td></tr>
         <tr><td><code>env_snapshot</code></td><td><code>name</code></td><td>Snapshot id</td><td>always</td></tr>
         <tr><td><code>env_fork</code></td><td><code>name</code>, <code>worktree</code> (<code>clone</code> or <code>shared</code>)</td><td>Child env id, worktree path, ports and URLs</td><td>always; at most <code>[agent] max_forks</code> live descendants</td></tr>
@@ -107,7 +107,7 @@ Code reaches services on 127.0.0.1; preview URLs are for browsers.
 ## Tools
 
 The `spwn` MCP server acts on this env and its forks only: `env_fork`,
-`env_logs`, `env_reset`, `env_status`.
+`env_logs`, `env_reset`, `env_snapshot`, `env_status`.
 
 ## When to fork or reset
 
