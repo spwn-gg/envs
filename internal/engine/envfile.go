@@ -49,8 +49,8 @@ func envFileDisplayPath(env *registry.Env) string {
 	return env.EnvFile
 }
 
-// envFileVars is the file's content (FR-3): the variables a host process receives from spwn, in order, then
-// [env_file].environment and the secrets it lists. A later entry replaces an earlier one with the same key, in
+// envFileVars is the file's content (FR-3): the variables a host process receives from spwn, in order (ids, ports,
+// preview URLs), then [env_file].environment and the secrets it lists. A later entry replaces an earlier one with the same key, in
 // place, so `environment` can override an automatic variable.
 func (s *Session) envFileVars(env *registry.Env) ([]agentctx.EnvVar, error) {
 	var out []agentctx.EnvVar
@@ -71,6 +71,10 @@ func (s *Session) envFileVars(env *registry.Env) ([]agentctx.EnvVar, error) {
 		port := strconv.Itoa(env.Ports[p.Name])
 		add("SPWN_PORT_"+envName(p.Name), port)
 		add(p.Env, port)
+	}
+	for _, kv := range s.e.urlEnv(s.spec, env) {
+		k, v, _ := strings.Cut(kv, "=")
+		add(k, v)
 	}
 	extra, err := s.wc.envFileVars(s.wc.secretVars)
 	if err != nil {

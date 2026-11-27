@@ -47,9 +47,14 @@ func TestEnvFileAtReady(t *testing.T) {
 		t.Fatal(err)
 	}
 	web, pg := strconv.Itoa(env.Ports["web"]), strconv.Itoa(env.Ports["pg"])
+	url := urls(spec, &env, e)["web"]
+	if !strings.HasPrefix(url, "http://web."+env.Slug+".") {
+		t.Fatalf("preview URL = %q", url)
+	}
 	want := "# spwn env " + env.ID + ": written by spwn up; do not edit\n" +
 		"SPWN_ENV_ID=" + env.ID + "\nSPWN_ENV_SLUG=" + env.Slug + "\nSPWN_PARENT_ID=\nSPWN_WORKTREE=overridden\n" +
 		"SPWN_PORT_WEB=" + web + "\nWEB_PORT=" + web + "\nSPWN_PORT_PG=" + pg + "\nPGPORT=" + pg + "\n" +
+		"SPWN_URL_WEB=" + url + "\n" +
 		"API_URL=http://127.0.0.1:" + web + "\n"
 	if string(b) != want {
 		t.Errorf("env file:\n%s\nwant:\n%s", b, want)
@@ -119,7 +124,7 @@ func TestEnvFileJSONCustomPath(t *testing.T) {
 	}
 	web := strconv.Itoa(env.Ports["web"])
 	for k, want := range map[string]string{"_spwn": env.ID, "SPWN_ENV_SLUG": env.Slug, "WEB_PORT": web,
-		"API_URL": "http://127.0.0.1:" + web, "SPWN_WORKTREE": "overridden"} {
+		"API_URL": "http://127.0.0.1:" + web, "SPWN_WORKTREE": "overridden", "SPWN_URL_WEB": urls(spec, &env, e)["web"]} {
 		if m[k] != want {
 			t.Errorf("%s = %q, want %q", k, m[k], want)
 		}

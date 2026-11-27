@@ -121,6 +121,7 @@
         <tr><td><code>SPWN_PHASE</code></td><td>The hook point a hook runs at.</td></tr>
         <tr><td><code>SPWN_WORKTREE</code></td><td>Absolute worktree path.</td></tr>
         <tr><td><code>SPWN_PORT_&lt;NAME&gt;</code></td><td>The host port for each named port, plus the port's own <code>env</code> name (<code>&lt;NAME&gt;_PORT</code> by default).</td></tr>
+        <tr><td><code>SPWN_URL_&lt;ROUTE&gt;</code></td><td>The preview URL of each http port with a route, when the proxy is on. Containers get it too, for links a browser will follow.</td></tr>
         <tr><td><code>SPWN_CONTEXT</code></td><td>Path to a JSON file with the full resolved context (hooks only).</td></tr>
         <tr><td>Everything in <code>[env_file]</code></td><td>Your own <code>environment</code> entries, rendered, and the secrets its <code>secrets</code> list names. Host hooks and <code>run</code> services only.</td></tr>
       </tbody>

@@ -7,6 +7,7 @@
   "SPWN_PARENT_ID": "",
   "SPWN_PORT_PG": "41001",
   "SPWN_PORT_WEB": "41000",
+  "SPWN_URL_WEB": "http://web.k7mq.localhost:8642",
   "SPWN_WORKTREE": "/Users/dev/code/orders",
   "WEB_PORT": "41000",
   "_spwn": "01JF0000000000000000000000"

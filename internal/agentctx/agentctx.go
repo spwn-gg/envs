@@ -93,7 +93,7 @@ func Render(in Input) []byte {
 			if in.EnvFileFormat == "json" {
 				use = "read it from there"
 			}
-			fmt.Fprintf(&b, "\nThe same ports, with the variables `[env_file]` adds, are in `%s` (%s): %s.\n", in.EnvFile, in.EnvFileFormat, use)
+			fmt.Fprintf(&b, "\nThe same ports and URLs, with the variables `[env_file]` adds, are in `%s` (%s): %s.\n", in.EnvFile, in.EnvFileFormat, use)
 		}
 	}
 	if len(in.VolumeURLs) > 0 {
