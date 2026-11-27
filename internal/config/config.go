@@ -26,6 +26,10 @@ const legacyFileName = "spwn.toml"
 // ErrNotFound is returned by Find when there is no spwn.yaml.
 var ErrNotFound = errors.New("no spwn.yaml found")
 
+// ErrLegacyFile is wrapped together with ErrNotFound when the worktree has a spwn.toml and no spwn.yaml (PRD 017
+// FR-8), so a verb that tolerates a missing file can still pass the conversion hint on.
+var ErrLegacyFile = errors.New("spwn.toml is not read since PRD 017")
+
 // Severity classifies a Diagnostic.
 type Severity string
 
@@ -75,14 +79,26 @@ func Find(ctx context.Context, dir string) (string, error) {
 	if _, err := os.Stat(path); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			if _, lerr := os.Stat(filepath.Join(root, legacyFileName)); lerr == nil {
-				return "", fmt.Errorf("%w in %s: it has a %s, but spwn reads %s since PRD 017 (same keys, YAML syntax); convert it by hand",
-					ErrNotFound, root, legacyFileName, FileName)
+				return "", &legacyFileError{root: root}
 			}
 			return "", fmt.Errorf("%w in %s", ErrNotFound, root)
 		}
 		return "", fmt.Errorf("finding %s: %w", FileName, err)
 	}
 	return path, nil
+}
+
+// legacyFileError is Find's error for a worktree with a spwn.toml and no spwn.yaml. It is both ErrNotFound and
+// ErrLegacyFile to errors.Is.
+type legacyFileError struct{ root string }
+
+func (e *legacyFileError) Error() string {
+	return fmt.Sprintf("%v in %s: it has a %s, but spwn reads %s since PRD 017 (same keys, YAML syntax); convert it by hand",
+		ErrNotFound, e.root, legacyFileName, FileName)
+}
+
+func (e *legacyFileError) Is(target error) bool {
+	return target == ErrNotFound || target == ErrLegacyFile
 }
 
 // WorktreeRoot returns the directory spwn.yaml belongs in for dir: the top level of the git worktree containing

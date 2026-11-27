@@ -1126,8 +1126,8 @@ func TestFind(t *testing.T) {
 		}
 		_, err := Find(ctx, dir)
 		// The temp dir's own name holds "spwn.toml", so the check is for the hint, not the bare file name.
-		if !errors.Is(err, ErrNotFound) || !strings.Contains(err.Error(), "it has a spwn.toml, but spwn reads "+FileName) {
-			t.Fatalf("err = %v, want ErrNotFound saying the worktree has a spwn.toml and spwn reads %s", err, FileName)
+		if !errors.Is(err, ErrNotFound) || !errors.Is(err, ErrLegacyFile) || !strings.Contains(err.Error(), "it has a spwn.toml, but spwn reads "+FileName) {
+			t.Fatalf("err = %v, want ErrNotFound and ErrLegacyFile saying the worktree has a spwn.toml and spwn reads %s", err, FileName)
 		}
 	})
 	t.Run("git root from a subdirectory", func(t *testing.T) {
@@ -1179,5 +1179,25 @@ func TestParseDuration(t *testing.T) {
 		if _, err := parseDuration(in); err == nil {
 			t.Errorf("parseDuration(%q) succeeded, want an error", in)
 		}
+	}
+}
+
+// TestRelativePathIncludeIsInsideWorktree: spwn check passes the path as typed, often just "spwn.yaml"; a base next
+// to it is inside the worktree all the same (PRD 017, found by the e2e validation).
+func TestRelativePathIncludeIsInsideWorktree(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		FileName:         "version: 1\ninclude: [spwn.base.yaml]\nservices:\n  api:\n    run: go run .\n",
+		"spwn.base.yaml": "hooks:\n  create:\n    - run: npm ci\n",
+	})
+	t.Chdir(dir)
+	spec, diags, err := Load(context.Background(), FileName, LoadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range diags {
+		t.Errorf("unexpected diagnostic: %s", FormatDiagnostic(d))
+	}
+	if spec == nil || len(spec.Hooks[HookCreate]) != 1 {
+		t.Fatalf("base did not merge: %+v", spec)
 	}
 }

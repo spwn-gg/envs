@@ -43,7 +43,12 @@ func appendsAt(path string) bool {
 // is the main file's content instead of what is on disk (LoadBytes).
 func loadDocument(file, path string, data []byte, local bool) (*document, error) {
 	doc := &document{raw: map[string]any{}, pos: newPositions()}
+	// The worktree root is absolute, so the "outside the worktree" test on includes holds for a relative path too
+	// (spwn check passes the path as the user typed it).
 	root := filepath.Dir(path)
+	if abs, err := filepath.Abs(path); err == nil {
+		root = filepath.Dir(abs)
+	}
 	if err := doc.addLayer(file, path, data, root, nil, true); err != nil {
 		return nil, err
 	}

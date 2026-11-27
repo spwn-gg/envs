@@ -112,7 +112,8 @@ func (c *envCtx) loadSpecWith(ctx context.Context, profiles []string) (*config.S
 	path, err := config.Find(ctx, c.caller.Cwd)
 	if err != nil {
 		if errors.Is(err, config.ErrNotFound) {
-			return nil, c.errorOut(api.CodeNotFound, ExitUsage, "no spwn.yaml found for "+c.caller.Cwd, nil), false
+			// Find's message names the worktree root and, for a spwn.toml-only worktree, the conversion hint (PRD 017).
+			return nil, c.errorOut(api.CodeNotFound, ExitUsage, err.Error(), nil), false
 		}
 		return nil, c.errorOut(api.CodeUsage, ExitUsage, err.Error(), nil), false
 	}
@@ -413,6 +414,9 @@ func runStatus(ctx context.Context, args []string, asJSON bool, stdout, stderr i
 	t := c.target(ctx, *envSel)
 	st, err := c.engine.Status(ctx, t.ID, t.Worktree, spec)
 	if errors.Is(err, engine.ErrNoEnv) {
+		if _, ferr := config.Find(ctx, c.caller.Cwd); errors.Is(ferr, config.ErrLegacyFile) {
+			fmt.Fprintf(stderr, "spwn: %v\n", ferr)
+		}
 		if c.json {
 			c.writeJSON(map[string]any{"env": nil})
 		} else {

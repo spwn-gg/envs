@@ -298,3 +298,22 @@ func TestInstallTwiceAndMCPOverStdio(t *testing.T) {
 		t.Errorf("mcp output:\n%s", s)
 	}
 }
+
+// TestLegacyFileHint: a worktree with only a spwn.toml gets the PRD 017 conversion hint from every verb that looks
+// for the file, not only from check (found by the e2e validation).
+func TestLegacyFileHint(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "spwn.toml"), []byte("version = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	const hint = "it has a spwn.toml, but spwn reads spwn.yaml"
+	code, stdout, stderr := run(t, "status")
+	if code != ExitOK || !strings.Contains(stdout, "no env for this worktree") || !strings.Contains(stderr, hint) {
+		t.Errorf("status = %d %q %q", code, stdout, stderr)
+	}
+	code, _, stderr = run(t, "up")
+	if code != ExitUsage || !strings.Contains(stderr, hint) {
+		t.Errorf("up = %d %q", code, stderr)
+	}
+}
