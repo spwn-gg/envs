@@ -599,3 +599,22 @@ Recorded while writing `design/001-architecture.md`. Each amends the draft above
   readiness `cmd` checks, `in` hooks and Postgres checkpoints of container services run inside the container. The
   full example's `ready = { cmd = "pg_isready -h 127.0.0.1 -p {{ ports.pg }}" }` then runs inside the Postgres
   container against port 5432, with no Postgres tools on the host.
+- **The env lock parks, it does not freeze (2026-11-11, PRD 013, user).** `[limits] active` caps the running envs
+  of a repo (default `0`, no cap); the rest are parked, stopped with volumes, ports, worktree and URL kept.
+  `env_lock` / `env_unlock` and `spwn lock` / `spwn unlock` hand the slot over; a fork by a holder shares its slot.
+  Design §10, decision 20.
+- **`spwn mcp` speaks MCP's stdio framing with the standard library (2026-11-11, PRD 013).** The official Go SDK is
+  allowed but not vendored; the transport is one file and can be swapped without touching the tools (decision 21).
+- **Compose services enter the spec from `include` (2026-11-27, PRD 010).** A `.yml`/`.yaml` entry in `include` is
+  loaded through compose-go while the TOML layers merge, with every Compose profile enabled so spwn's selection is
+  the one mechanism. Its services appear by their Compose names with published ports named automatically
+  (`<service>`, then `<service>-<port>`); the Compose `depends_on`, `profiles` and `healthcheck` carry over, and
+  `[volumes.<name>]` owners come from the one Compose service that mounts the volume. The earlier `[compose]` table
+  and `compose = "<svc>"` key are gone (decision 25).
+- **The MCP server serves what is built (2026-11-27, PRD 015).** `tools/list` and AGENT.md's Tools line come from one
+  function, so they never disagree. `env_exec` and `env_destroy` are in the table above but not built: neither is
+  listed, and `spwn mcp --enable-destroy` lists nothing until `env_destroy` exists (decision 26).
+- **The env file is derived state with a marker (2026-11-27, PRD 016).** `.spwn/env` holds exactly what a host
+  process receives from spwn plus `[env_file].environment` and the listed `secrets`; it opens with a marker and spwn
+  never replaces a file without one. With secrets listed, `up` fails unless git ignores `path`. The file is rewritten
+  at every `ready` and removed on `down` (decision 27).

@@ -14,12 +14,10 @@ an uploads directory, with a load generator writing to Postgres so every fork is
 - `spwn.toml` is the world. `spwn check testdata/bench-world/spwn.toml` must pass.
 - `bench.sh [forks]` brings the world up in a scratch git repository, forks it `forks` times (default 4) while the
   load runs, and prints each fork's `pause_ms` and the total time. Set `BENCH_SCALE` for a smaller database.
-- Today it needs Postgres 16+ (`initdb`, `postgres`, `pg_isready`, `pgbench`, `psql`), `redis-server`, `python3`
-  and `jq` on the host. That breaks the "nothing on the host" principle (design §0): with the container driver
-  (PRD 006) every service moves to an image and `bench.sh` needs only spwn and a container runtime.
-- Still to come: `compose.yml`, the Compose variant for the compose driver and `spwn init` tests (milestone 4).
+- Every service is an image (`postgres:17`, `redis:7`, `nginx:1.27-alpine`), so the host needs only spwn, git and a
+  container runtime (design §0). Seeding runs as `post_start` entries inside the containers.
+- The Compose-shaped counterpart used by the compose driver and `spwn init` tests is `testdata/compose-world/`.
 
 The benchmark harness lives in its own repository and consumes `spwn ... --json`; this directory is the
-only fixture both sides agree on. On macOS the world runs Postgres as a process service (Docker Desktop
-bind mounts over virtiofs are slow and named volumes cannot be forked). That advice is superseded by design §0:
-the world moves to images, and the file-sharing cost is measured and published instead.
+only fixture both sides agree on. On macOS the volumes are bind mounts into Docker Desktop's VM; the
+file-sharing cost is measured and published rather than avoided (design §10, decision 9).

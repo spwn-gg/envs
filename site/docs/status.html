@@ -73,6 +73,7 @@
     </ul>
 
     <ul>
+      <li>Compose files in <code>include</code>: their services run under a per-env project name through <code>.spwn/compose.override.yml</code>, with ports remapped and named volumes forked like everything else (PRD 010); and <code>spwn init</code>, which drafts a <code>spwn.toml</code> from an existing Compose file (PRD 011). Both are verified against a fake runtime; the real-Docker runs after the schema change are still to be repeated.</li>
       <li>The <code>.spwn/env</code> file (dotenv or JSON) written at <code>ready</code> with the env's ids, ports and <code>[env_file] environment</code>, named in <code>AGENT.md</code> and <code>spwn status</code>, removed on <code>down</code>; secrets only by opt-in and only at a gitignored path.</li>
     </ul>
 
@@ -80,9 +81,9 @@
     <table>
       <thead><tr><th>Feature</th><th>Where it stands</th></tr></thead>
       <tbody>
-        <tr><td>Compose driver: Compose files in <code>include</code></td><td>P0, PRD 010 drafted. A <code>.yml</code> in <code>include</code> fails <code>spwn check</code> with a message today.</td></tr>
-        <tr><td><code>spwn init</code> from a Compose file</td><td>P0, PRD 011 drafted.</td></tr>
         <tr><td><code>env_exec</code></td><td>In the spec's tool table, not built: no verb runs a command inside a service yet, and what that means for a host-process service is undecided. It is not listed by <code>tools/list</code> or named in <code>AGENT.md</code> (PRD 015).</td></tr>
+        <tr><td><code>spwn worktree create</code> and <code>spwn worktree remove</code></td><td>P0 (R11). Listed in <code>spwn --help</code>, not implemented; <code>spwn install</code> registers the <code>WorktreeCreate</code> and <code>WorktreeRemove</code> hooks only once they exist.</td></tr>
+        <tr><td><code>env_destroy</code></td><td>In the spec's tool table and off by default; not built, so <code>spwn mcp --enable-destroy</code> does not list it yet.</td></tr>
         <tr><td>Herdr plugin</td><td>P0, separate repository.</td></tr>
         <tr><td>Public fork benchmark</td><td>P0; the reference world is in the repo under <code>testdata/bench-world</code>.</td></tr>
         <tr><td>Worktree fork mode <code>branch</code>; <code>pre_fork</code> and <code>post_fork</code> are in</td><td>P1 (R19).</td></tr>

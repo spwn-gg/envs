@@ -97,8 +97,8 @@ If gate 1 fails, or the kill/pivot trigger fires, spwn narrows to the regulated 
 
 ## Open decisions
 
-- [ ] **Language.** Recommendation: Go, because `compose-go` reads Compose files exactly as Docker does, the container and proxy tooling is native, and platform engineers contribute in Go. Rust is viable if we prefer it and accept owning a Compose parser; since this is a separate project, existing Rust code doesn't tip the choice.
-- [ ] **What happens to the current spwn code.** Decided: separate projects. The existing spwn code (session manager, web client, planned git server) continues on its own; this PRD covers only the environment engine, and nothing carries over by default. Ideas such as the APFS clone work can be reimplemented here.
+- [x] **Language.** Decided: Go (`go.mod`, design §9.1). The recommendation was Go, because `compose-go` reads Compose files exactly as Docker does, the container and proxy tooling is native, and platform engineers contribute in Go. Rust is viable if we prefer it and accept owning a Compose parser; since this is a separate project, existing Rust code doesn't tip the choice.
+- [x] **What happens to the current spwn code.** Decided: separate projects. The existing spwn code (session manager, web client, planned git server) continues on its own; this PRD covers only the environment engine, and nothing carries over by default. Ideas such as the APFS clone work can be reimplemented here.
 - [ ] **License.** Apache-2.0 for the engine, as proposed, or something with more protection, such as source-available for the server.
 - [ ] **Clone pause on macOS.** Acceptable for laptops, or do team servers require ZFS or btrfs?
 - [ ] **Secrets and agents.** Is "values never reach the agent" right when end-to-end tests need sandbox keys?
