@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/spwn-gg/envs/internal/osproc"
+	"github.com/spwn-gg/envs/internal/ports/portstest"
 	"github.com/spwn-gg/envs/internal/registry"
 )
 
@@ -549,7 +550,7 @@ func TestDaemonProxyPortTaken(t *testing.T) {
 	}
 	defer l.Close()
 	port := l.Addr().(*net.TCPAddr).Port
-	cfg := fmt.Sprintf("port_range = \"47000-47999\"\nproxy_listen = %d\n", port)
+	cfg := fmt.Sprintf("port_range = %q\nproxy_listen = %d\n", portstest.String(portstest.Reserve(t)), port)
 	if err := os.WriteFile(filepath.Join(x.dir, "config", "spwn", "config.toml"), []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
 	}
