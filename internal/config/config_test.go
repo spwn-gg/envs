@@ -387,6 +387,11 @@ func TestDiagnostics(t *testing.T) {
 		{name: "hook run", src: "version = 1\n[[hooks.create]]\nname = \"x\"\n", key: "hooks.create[0].run", msg: "is required", line: 2, col: 9},
 		{name: "snapshot inputs", src: "version = 1\n[snapshots.seeded]\nsteps = [\"x\"]\n", key: "snapshots.seeded.inputs", msg: "is required", line: 2, col: 12},
 		{name: "empty image", src: "version = 1\n[services.db]\nimage = \"\"\n", key: "services.db.image", msg: "must not be empty", line: 3, col: 1},
+		// PRD 016 FR-2: the env file stays inside the worktree
+		{name: "env_file absolute path", src: "version = 1\n[env_file]\npath = \"/tmp/env\"\n", key: "env_file.path",
+			msg: "must be relative to the worktree", line: 3, col: 1},
+		{name: "env_file path escapes", src: "version = 1\n[env_file]\npath = \"../env\"\n", key: "env_file.path",
+			msg: "must stay inside the worktree", line: 3, col: 1},
 		{name: "port table needs name", src: "version = 1\n[services.api]\nrun = \"x\"\nports = [{ env = \"PORT\" }]\n", key: "services.api.ports[0].name",
 			msg: "is required", line: 4, col: 10},
 		{name: "post_start command", src: "version = 1\n[services.db]\nimage = \"x\"\n[[services.db.post_start]]\nname = \"seed\"\n",

@@ -292,7 +292,7 @@ func TestUpServeStatusDown(t *testing.T) {
 		t.Errorf("hook order = %q", order)
 	}
 	// No secret value on disk outside the caller's own environment dump.
-	for _, f := range []string{"context.json", "logs/web.log", "logs/hooks.log"} {
+	for _, f := range []string{"context.json", "logs/web.log", "logs/hooks.log", "env"} {
 		b, _ := os.ReadFile(filepath.Join(root, ".spwn", f))
 		if strings.Contains(string(b), "s3cr3t-value") {
 			t.Errorf("%s contains the secret value", f)

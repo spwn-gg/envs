@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/spwn-gg/envs/internal/agentctx"
 	"github.com/spwn-gg/envs/internal/config"
 	"github.com/spwn-gg/envs/internal/data/fs"
 	"github.com/spwn-gg/envs/internal/drivers"
@@ -171,6 +172,9 @@ func (e *Engine) downOne(ctx context.Context, env *registry.Env, spec *config.Sp
 		}
 	}
 	_ = os.Remove(filepath.Join(stateDirOf(env), "context.json"))
+	if err := agentctx.RemoveEnvFile(envFileRecordedPath(spec, env)); err != nil {
+		logf(opts.Log, "warning: removing the env file: %v", err)
+	}
 	logf(opts.Log, "down     %s (ports %d-%d freed)", env.Slug, env.PortBase, env.PortBase+env.PortCount-1)
 	return nil
 }
@@ -303,6 +307,14 @@ type StatusView struct {
 	Volumes    []VolumeView      `json:"volumes,omitempty"`
 	// Lock is the env's place in its repo's env lock (PRD 013 FR-13).
 	Lock *LockView `json:"lock"`
+	// EnvFile is the env file written at ready (PRD 016 FR-10); nil before the first ready.
+	EnvFile *EnvFileView `json:"env_file,omitempty"`
+}
+
+// EnvFileView names the env file: its path relative to the worktree (absolute when outside it) and its format.
+type EnvFileView struct {
+	Path   string `json:"path"`
+	Format string `json:"format"`
 }
 
 // Status reports the env for id (or slug) or worktree with live process checks folded in. spec may be nil.
@@ -349,6 +361,9 @@ func (e *Engine) view(ctx context.Context, env *registry.Env, spec *config.Spec)
 	}
 	if spec != nil {
 		v.URLs = urls(spec, env, e)
+	}
+	if env.EnvFile != "" {
+		v.EnvFile = &EnvFileView{Path: envFileDisplayPath(env), Format: env.EnvFileFormat}
 	}
 	for _, name := range sortedKeys(env.Services) {
 		rec := env.Services[name]

@@ -25,6 +25,9 @@ func (s *Session) writeAgentContext(ctx context.Context) error {
 	for k, v := range dataURLs(s.wc) {
 		in.VolumeURLs[k] = v
 	}
+	if env.EnvFile != "" {
+		in.EnvFile, in.EnvFileFormat = envFileDisplayPath(env), env.EnvFileFormat
+	}
 	if env.ForkMode != "shared" {
 		in.Path = s.spec.Agent.ContextFile
 		if in.Path == "" {

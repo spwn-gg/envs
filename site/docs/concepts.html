@@ -76,7 +76,7 @@
       <li><strong><code>create</code> hooks.</strong> Dependency installs and cache links. No service is running yet.</li>
       <li><strong>Materialize volumes.</strong> Each <code>[volumes.*]</code> entry is forked from its source: empty, or a golden snapshot (built first if missing or stale).</li>
       <li><strong>Start services and run <code>provision</code> hooks, in dependency order.</strong> A service that a <code>provision</code> hook <code>depends_on</code> starts first, its <code>post_start</code> entries run inside it, and then the hook runs (migrations and seeds, anything that needs the database up). Every service that no <code>provision</code> hook depends on starts after the last hook has finished. Within those constraints <code>depends_on</code> sets the order, independent services start concurrently, and a service waits for the health check and <code>post_start</code> entries of each dependency.</li>
-      <li><strong><code>ready</code> hooks.</strong> Then <code>.spwn/AGENT.md</code> is written (and, with R10, <code>.spwn/env</code>) and the env is <code>running</code>.</li>
+      <li><strong><code>ready</code> hooks.</strong> Then <code>.spwn/env</code> and <code>.spwn/AGENT.md</code> are written and the env is <code>running</code>.</li>
     </ol>
     <p><code>up</code> is idempotent and resumes from any state. Each step is a no-op when its result already exists: the port block is reused, volumes are left alone if present, a hook is skipped when its <code>inputs</code> hash matches its last success, a running service is not restarted. A failing step marks the env <code>failed</code>, keeps its logs and tears nothing down, so the agent or a human can inspect it; the next <code>up</code> continues from there.</p>
 

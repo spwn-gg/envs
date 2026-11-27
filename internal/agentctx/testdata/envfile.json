@@ -1,0 +1,13 @@
+{
+  "DATABASE_URL": "postgres://postgres:dev@127.0.0.1:41001/orders?sslmode=disable",
+  "GREETING": "hello world # not a comment",
+  "PGPORT": "41001",
+  "SPWN_ENV_ID": "01JF0000000000000000000000",
+  "SPWN_ENV_SLUG": "k7mq",
+  "SPWN_PARENT_ID": "",
+  "SPWN_PORT_PG": "41001",
+  "SPWN_PORT_WEB": "41000",
+  "SPWN_WORKTREE": "/Users/dev/code/orders",
+  "WEB_PORT": "41000",
+  "_spwn": "01JF0000000000000000000000"
+}

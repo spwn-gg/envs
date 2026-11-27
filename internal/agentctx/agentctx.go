@@ -37,6 +37,9 @@ type Input struct {
 	IncludeIn []string
 	// LockActive is [limits].active; with 1 or more AGENT.md opens with the env lock rule (PRD 013 FR-14).
 	LockActive int
+	// EnvFile is the env file's path as the agent should name it (relative to the worktree when inside it) and
+	// EnvFileFormat its format, "dotenv" or "json" (PRD 016 FR-9). Empty leaves the line out.
+	EnvFile, EnvFileFormat string
 }
 
 // LockRule is the paragraph AGENT.md opens with when the repo caps running envs (PRD 013 FR-14), or "" when the
@@ -84,6 +87,13 @@ func Render(in Input) []byte {
 		b.WriteString("| Port | Address | Preview URL |\n| --- | --- | --- |\n")
 		for _, n := range sortedKeys(in.Ports) {
 			fmt.Fprintf(&b, "| %s | 127.0.0.1:%d | %s |\n", n, in.Ports[n], in.URLs[n])
+		}
+		if in.EnvFile != "" {
+			use := "`source` it, or point your framework at it"
+			if in.EnvFileFormat == "json" {
+				use = "read it from there"
+			}
+			fmt.Fprintf(&b, "\nThe same ports, with the variables `[env_file]` adds, are in `%s` (%s): %s.\n", in.EnvFile, in.EnvFileFormat, use)
 		}
 	}
 	if len(in.VolumeURLs) > 0 {

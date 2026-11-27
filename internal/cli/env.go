@@ -346,6 +346,9 @@ func printSummary(w io.Writer, spec *config.Spec, st *engine.StatusView, hint st
 	if st.Worktree != "" && st.Parent != "" {
 		fmt.Fprintf(w, "  worktree %s\n", st.Worktree)
 	}
+	if st.EnvFile != nil {
+		fmt.Fprintf(w, "  env file %s\n", st.EnvFile.Path)
+	}
 	if hint != "" {
 		fmt.Fprintln(w, hint)
 	}
@@ -464,6 +467,9 @@ func printStatus(w io.Writer, st *engine.StatusView) {
 	}
 	if st.Branch != "" {
 		fmt.Fprintf(w, "  worktree %s  branch %s\n", st.Worktree, st.Branch)
+	}
+	if st.EnvFile != nil {
+		fmt.Fprintf(w, "  env file %s (%s)\n", st.EnvFile.Path, st.EnvFile.Format)
 	}
 	if len(st.Children) > 0 {
 		fmt.Fprintf(w, "  forks %s\n", strings.Join(st.Children, ", "))
