@@ -223,7 +223,7 @@ func TestUnlockWithoutDaemonIsANoOp(t *testing.T) {
 
 func TestLockStatusAndForegroundWarning(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "spwn.toml"), []byte("version = 1\nname = \"lk\"\n[limits]\nactive = 1\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "spwn.yaml"), []byte("version: 1\nname: lk\nlimits:\n  active: 1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	wd, _ := os.Getwd()
@@ -255,7 +255,7 @@ func TestLockStatusAndForegroundWarning(t *testing.T) {
 		t.Errorf("lock --timeout soon: %d %q", code, stderr)
 	}
 	spec := &config.Spec{Limits: config.Limits{Active: 2}}
-	if w := lockWarning(spec); !strings.Contains(w, "ignores the env lock") || !strings.Contains(w, "active = 2") {
+	if w := lockWarning(spec); !strings.Contains(w, "ignores the env lock") || !strings.Contains(w, "limits.active: 2") {
 		t.Errorf("warning = %q", w)
 	}
 	if w := lockWarning(&config.Spec{}); w != "" {
@@ -265,7 +265,7 @@ func TestLockStatusAndForegroundWarning(t *testing.T) {
 
 func TestInstallTwiceAndMCPOverStdio(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "spwn.toml"), []byte("version = 1\nname = \"inst\"\n[limits]\nactive = 1\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "spwn.yaml"), []byte("version: 1\nname: inst\nlimits:\n  active: 1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	wd, _ := os.Getwd()

@@ -36,7 +36,7 @@ func TestInitWritesDraftAndSummary(t *testing.T) {
 		t.Errorf("stdout = %q, want empty without --stdout or --json", stdout)
 	}
 	for _, want := range []string{
-		"spwn: drafted spwn.toml from docker-compose.yml",
+		"spwn: drafted spwn.yaml from docker-compose.yml",
 		"  services  postgres (postgres, volume pgdata), redis (redis, volume redisdata, fork empty), api, worker",
 		"  ports     pg 5432, redis 6379, api-8080 8080, api-9090 9090",
 		"  notes     api: readiness guessed as http \"/\" on port api-8080; check it",
@@ -47,11 +47,11 @@ func TestInitWritesDraftAndSummary(t *testing.T) {
 			t.Errorf("summary lacks %q:\n%s", want, stderr)
 		}
 	}
-	written, err := os.ReadFile(filepath.Join(dir, "spwn.toml"))
+	written, err := os.ReadFile(filepath.Join(dir, "spwn.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(written), "# spwn.toml drafted by spwn init from docker-compose.yml.") {
+	if !strings.HasPrefix(string(written), "# spwn.yaml drafted by spwn init from docker-compose.yml.") {
 		t.Errorf("unexpected file:\n%s", written)
 	}
 	// The written file passes spwn check.
@@ -62,31 +62,31 @@ func TestInitWritesDraftAndSummary(t *testing.T) {
 
 func TestInitNeverOverwrites(t *testing.T) {
 	dir := initRepo(t, "goapi")
-	existing := []byte("version = 1\nname = \"keep\"\n")
-	if err := os.WriteFile(filepath.Join(dir, "spwn.toml"), existing, 0o644); err != nil {
+	existing := []byte("version: 1\nname: keep\n")
+	if err := os.WriteFile(filepath.Join(dir, "spwn.yaml"), existing, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	code, _, stderr := run(t, "init")
 	if code != ExitError {
 		t.Fatalf("exit = %d, want %d", code, ExitError)
 	}
-	if !strings.Contains(stderr, "spwn.toml already exists") {
+	if !strings.Contains(stderr, "spwn.yaml already exists") {
 		t.Errorf("stderr = %q, want it to name the file", stderr)
 	}
-	got, _ := os.ReadFile(filepath.Join(dir, "spwn.toml"))
+	got, _ := os.ReadFile(filepath.Join(dir, "spwn.yaml"))
 	if string(got) != string(existing) {
-		t.Errorf("spwn.toml changed to:\n%s", got)
+		t.Errorf("spwn.yaml changed to:\n%s", got)
 	}
 	// --stdout still prints the draft and does not touch the file.
 	code, stdout, stderr := run(t, "init", "--stdout")
-	if code != ExitOK || !strings.Contains(stdout, "[services.postgres]") {
+	if code != ExitOK || !strings.Contains(stdout, "\n  postgres:") {
 		t.Fatalf("--stdout: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	if !strings.Contains(stderr, "printed, not written") {
 		t.Errorf("summary = %q", stderr)
 	}
-	if again, _ := os.ReadFile(filepath.Join(dir, "spwn.toml")); string(again) != string(existing) {
-		t.Errorf("--stdout changed spwn.toml")
+	if again, _ := os.ReadFile(filepath.Join(dir, "spwn.yaml")); string(again) != string(existing) {
+		t.Errorf("--stdout changed spwn.yaml")
 	}
 	// The JSON form reports the conflict as an error.
 	code, stdout, _ = run(t, "init", "--json")
@@ -118,15 +118,15 @@ func TestInitJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
 		t.Fatalf("stdout is not JSON: %v\n%s", err, stdout)
 	}
-	if report.Path != "spwn.toml" || len(report.Services) != 2 || report.Services[0].Name != "db" || len(report.Notes) == 0 || report.Draft != "" {
+	if report.Path != "spwn.yaml" || len(report.Services) != 2 || report.Services[0].Name != "db" || len(report.Notes) == 0 || report.Draft != "" {
 		t.Errorf("report = %+v", report)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "spwn.toml")); err != nil {
-		t.Errorf("spwn.toml not written: %v", err)
+	if _, err := os.Stat(filepath.Join(dir, "spwn.yaml")); err != nil {
+		t.Errorf("spwn.yaml not written: %v", err)
 	}
 	// --stdout --json carries the draft instead of a path.
 	code, stdout, _ = run(t, "init", "--json", "--stdout")
-	if err := json.Unmarshal([]byte(stdout), &report); code != ExitOK || err != nil || report.Path != "" || !strings.Contains(report.Draft, "[services.db]") {
+	if err := json.Unmarshal([]byte(stdout), &report); code != ExitOK || err != nil || report.Path != "" || !strings.Contains(report.Draft, "\n  db:") {
 		t.Fatalf("--stdout --json: exit %d, %v\n%s", code, err, stdout)
 	}
 }
@@ -137,7 +137,7 @@ func TestInitWithoutComposeFile(t *testing.T) {
 	if code != ExitOK {
 		t.Fatalf("exit = %d, stderr = %q", code, stderr)
 	}
-	if !strings.Contains(stderr, "drafted a minimal spwn.toml (no Compose file found)") {
+	if !strings.Contains(stderr, "drafted a minimal spwn.yaml (no Compose file found)") {
 		t.Errorf("summary = %q", stderr)
 	}
 	if code, _, stderr := run(t, "check", dir); code != ExitOK {
@@ -156,7 +156,7 @@ func TestInitExplicitComposeFiles(t *testing.T) {
 		}
 	}
 	code, stdout, stderr := run(t, "init", "--stdout", "--compose", "deploy/stack.yml")
-	if code != ExitOK || !strings.Contains(stdout, `include = ["deploy/stack.yml"]`) {
+	if code != ExitOK || !strings.Contains(stdout, `include: [deploy/stack.yml]`) {
 		t.Fatalf("exit %d, stderr %q\n%s", code, stderr, stdout)
 	}
 	code, _, stderr = run(t, "init", "--compose", "missing.yml")

@@ -22,7 +22,7 @@
     </a>
     <nav>
       <a href="./" aria-current="page">Docs</a>
-      <a class="hide-sm" href="spwn-toml.html">spwn.toml</a>
+      <a class="hide-sm" href="spwn-yaml.html">spwn.yaml</a>
       <a class="hide-sm" href="mcp.html">Agent tools</a>
       <a href="https://github.com/spwn-gg/envs">GitHub</a>
       <button class="theme-toggle" type="button" aria-label="Switch theme"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5a6.5 6.5 0 1 0 0 13V1.5z" fill="currentColor"/><circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.4" fill="none"/></svg></button>
@@ -42,7 +42,7 @@
         </ul>
         <h4>Reference</h4>
         <ul>
-          <li><a href="spwn-toml.html">spwn.toml</a></li>
+          <li><a href="spwn-yaml.html">spwn.yaml</a></li>
           <li><a href="cli.html">Command line</a></li>
           <li><a href="mcp.html">Agent tools and AGENT.md</a></li>
         </ul>
@@ -60,11 +60,11 @@
 
   <article class="doc">
     <h1>Claude Code, Herdr, Cursor, Compose</h1>
-    <p class="lede">spwn never runs the agent. Whatever creates the worktree calls <code>spwn up</code>; whatever removes it calls <code>spwn down</code>. The <code>[integrations]</code> table declares which hosts the repo wires up, so <code>spwn install</code> is idempotent and every teammate gets the same setup.</p>
+    <p class="lede">spwn never runs the agent. Whatever creates the worktree calls <code>spwn up</code>; whatever removes it calls <code>spwn down</code>. The <code>integrations</code> mapping declares which hosts the repo wires up, so <code>spwn install</code> is idempotent and every teammate gets the same setup.</p>
 
     <h2 id="claude-code">Claude Code</h2>
-<pre><code><span class="t">[integrations]</span>
-<span class="k">claude_code</span> = <span class="n">true</span></code></pre>
+<pre><code><span class="k">integrations</span>:
+  <span class="k">claude_code</span>: <span class="n">true</span></code></pre>
 <pre><code><span class="p">$</span> spwn install --host claude-code --dry-run
 <span class="p">$</span> spwn install --host claude-code</code></pre>
     <p><code>spwn install</code> edits two files in the project and nothing else, adding or updating only its own entries and leaving everything else byte for byte. Running it twice changes nothing.</p>
@@ -77,29 +77,31 @@
         <tr><td><code>.mcp.json</code></td><td><code>{"spwn": {"command": "spwn", "args": ["mcp"]}}</code></td><td>The agent gets the env-scoped tools described on <a href="mcp.html">Agent tools</a>.</td></tr>
       </tbody>
     </table>
-    <p>Add <code>include_in = ["CLAUDE.md"]</code> under <code>[agent]</code> so <code>CLAUDE.md</code> imports <code>.spwn/AGENT.md</code>, and the agent knows its ports and the fork-or-reset rule without being told.</p>
+    <p>Add <code>include_in: [CLAUDE.md]</code> under <code>agent</code> so <code>CLAUDE.md</code> imports <code>.spwn/AGENT.md</code>, and the agent knows its ports and the fork-or-reset rule without being told.</p>
 
     <h2 id="herdr">Herdr</h2>
-<pre><code><span class="t">[integrations]</span>
-<span class="k">herdr</span> = <span class="n">true</span></code></pre>
+<pre><code><span class="k">integrations</span>:
+  <span class="k">herdr</span>: <span class="n">true</span></code></pre>
     <p>The Herdr plugin gives every pane its own env and shows env health in the sidebar. It consumes the same JSON the CLI prints: <code>spwn list --json</code>, <code>spwn status --json</code>, <code>spwn up --json</code> and the job stream. The plugin is a separate repository; <code>spwn install --host herdr</code> arrives with it.</p>
 
     <h2 id="cursor">Cursor</h2>
-<pre><code><span class="t">[integrations]</span>
-<span class="k">cursor</span> = <span class="n">true</span></code></pre>
+<pre><code><span class="k">integrations</span>:
+  <span class="k">cursor</span>: <span class="n">true</span></code></pre>
     <p>Cursor's worktree config gets <code>spwn up</code> as the setup command and <code>spwn down</code> as teardown. Planned for v1.0 (R22).</p>
 
     <h2 id="compose">Docker Compose</h2>
-    <p>Teams that already run their stack with Compose keep their file. spwn reads it with the same library <code>docker compose</code> uses, so it is interpreted exactly as Docker interprets it, and never edits it. The file goes in <code>include</code>, like a shared base; its services appear by their Compose names, and a <code>[services.&lt;name&gt;]</code> table in <code>spwn.toml</code> may add any common key to one of them:</p>
-<pre><code><span class="k">include</span> = [<span class="s">"docker-compose.yml"</span>]        <span class="c"># read exactly as docker compose reads it</span>
+    <p>Teams that already run their stack with Compose keep their file. spwn reads it with the same library <code>docker compose</code> uses, so it is interpreted exactly as Docker interprets it, and never edits it. The file goes in <code>include</code>, like a shared base; its services appear by their Compose names, and a <code>services.&lt;name&gt;</code> entry in <code>spwn.yaml</code> may add any common key to one of them:</p>
+<pre><code><span class="k">include</span>: [<span class="s">docker-compose.yml</span>]          <span class="c"># read exactly as docker compose reads it</span>
 
-<span class="t">[services.db]</span>                           <span class="c"># the service name from the Compose file</span>
-<span class="k">healthcheck</span> = { tcp = <span class="s">"db"</span> }            <span class="c"># add any common key; ports are named after the service</span>
+<span class="k">services</span>:
+  <span class="k">db</span>:                                   <span class="c"># the service name from the Compose file</span>
+    <span class="k">healthcheck</span>: { <span class="k">tcp</span>: <span class="s">db</span> }            <span class="c"># add any common key; ports are named after the service</span>
 
-<span class="t">[volumes.pgdata]</span>                        <span class="c"># a Compose named volume gets fork settings</span>
-<span class="k">source</span> = <span class="s">"snapshot:seeded"</span></code></pre>
-<p>For each env spwn writes <code>.spwn/compose.override.yml</code> and runs <code>docker compose</code> with the project name <code>{{ name }}-{{ env.slug }}</code>, which namespaces containers, networks and volumes. The override remaps published host ports into the env's port block and swaps named volumes backed by a <code>[volumes.*]</code> entry for that entry's forked path, so Compose services fork like everything else.</p>
-    <p><code>spwn init</code> drafts the <code>spwn.toml</code> for you: it discovers the Compose files as <code>docker compose</code> would, lists every service, names the data volumes of known images so they fork, and validates the draft with the same parser as <code>spwn check</code> before writing it (PRD 011). Credentials that reach a service through <code>${…}</code>, <code>.env</code> or <code>env_file:</code> are never copied into the draft.</p>
+<span class="k">volumes</span>:
+  <span class="k">pgdata</span>:                               <span class="c"># a Compose named volume gets fork settings</span>
+    <span class="k">source</span>: <span class="s">snapshot:seeded</span></code></pre>
+<p>For each env spwn writes <code>.spwn/compose.override.yml</code> and runs <code>docker compose</code> with the project name <code>{{ name }}-{{ env.slug }}</code>, which namespaces containers, networks and volumes. The override remaps published host ports into the env's port block and swaps named volumes backed by a <code>volumes</code> entry for that entry's forked path, so Compose services fork like everything else.</p>
+    <p><code>spwn init</code> drafts the <code>spwn.yaml</code> for you: it discovers the Compose files as <code>docker compose</code> would, lists every service, names the data volumes of known images so they fork, and validates the draft with the same parser as <code>spwn check</code> before writing it (PRD 011). Credentials that reach a service through <code>${…}</code>, <code>.env</code> or <code>env_file:</code> are never copied into the draft.</p>
 
     <h2 id="filesystems">Filesystems and platforms</h2>
     <table>

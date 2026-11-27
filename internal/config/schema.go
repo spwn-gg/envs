@@ -16,14 +16,14 @@ var (
 	labelRE  = nameRE
 )
 
-// topLevelKeys are the keys a spwn.toml may contain, in the spec's order.
+// topLevelKeys are the keys a spwn.yaml may contain, in the spec's order.
 var topLevelKeys = []string{
 	"version", "name", "include", "shell", "services", "volumes", "secrets", "hooks", "env_file", "snapshots",
 	"proxy", "fork", "agent", "limits", "integrations", "remote",
 }
 
 // mcpTools lists every MCP tool; env_destroy, off by default, stays last. env_lock and env_unlock are on by default
-// and the server hides them while [limits].active is 0 (PRD 013).
+// and the server hides them while limits.active is 0 (PRD 013).
 var mcpTools = []string{"env_status", "env_logs", "env_exec", "env_reset", "env_snapshot", "env_fork", "env_lock",
 	"env_unlock", "env_destroy"}
 
@@ -40,7 +40,7 @@ var driverKeys = map[Driver][]string{
 // included Compose file (PRD 010).
 var driverKey = map[Driver]string{DriverProcess: "run", DriverContainer: "image", DriverExternal: "url"}
 
-// inferredDrivers lists the drivers a key in spwn.toml selects, in the order messages name them.
+// inferredDrivers lists the drivers a key in spwn.yaml selects, in the order messages name them.
 var inferredDrivers = []Driver{DriverProcess, DriverContainer, DriverExternal}
 
 var signals = map[string]bool{"SIGHUP": true, "SIGINT": true, "SIGQUIT": true, "SIGKILL": true, "SIGUSR1": true, "SIGUSR2": true, "SIGTERM": true}
@@ -63,10 +63,10 @@ func (d *decoder) decodeSpec(raw map[string]any, root string) *Spec {
 	}
 
 	if !top.has("version") {
-		d.add(SeverityError, "version", Position{File: d.file, Line: 1, Column: 1}, "is required; this spwn reads version = 1")
+		d.add(SeverityError, "version", Position{File: d.file, Line: 1, Column: 1}, "is required; this spwn reads version: 1")
 	} else if v := top.integer("version", 0, 0, 1<<31); v != 1 {
 		if v != 0 {
-			d.errorf("version", "unsupported version %d; this spwn reads version = 1", v)
+			d.errorf("version", "unsupported version %d; this spwn reads version: 1", v)
 		}
 		return nil
 	}
@@ -141,7 +141,7 @@ func (d *decoder) decodeProxy(t *tbl, s *Spec) {
 	t.finish()
 }
 
-// decodeVolumes fills s.Volumes from [volumes.<name>] tables and returns the names in declaration order. Owners
+// decodeVolumes fills s.Volumes from the volumes.<name> mappings and returns the names in declaration order. Owners
 // come later, from the services' volumes entries.
 func (d *decoder) decodeVolumes(vt *tbl, s *Spec) []string {
 	names := vt.entries()
@@ -154,12 +154,12 @@ func (d *decoder) decodeVolumes(vt *tbl, s *Spec) []string {
 		v := defaultVolume(name)
 		if val, ok := t.declare("kind"); ok && val == "pg-database" {
 			// Dropped on 2026-11-10: spwn assumes no particular database (design §10, decision 18).
-			d.errorf(t.key("kind"), `"pg-database" was removed; run the database as an image or Compose service and give its data a kind = "dir" volume`)
+			d.errorf(t.key("kind"), `"pg-database" was removed; run the database as an image or Compose service and give its data a kind: dir volume`)
 		} else {
 			v.Kind = VolumeKind(t.enum("kind", string(VolumeDir), string(VolumeDir), string(VolumeSQLite)))
 		}
-		t.legacy("service", "is set by the service that mounts the volume: volumes = [%q] on that service", name+":<mount>")
-		t.legacy("mount", "moved into the owning service's volumes entry: volumes = [%q]", name+":<mount>")
+		t.legacy("service", "is set by the service that mounts the volume: volumes: [%q] on that service", name+":<mount>")
+		t.legacy("mount", "moved into the owning service's volumes entry: volumes: [%q]", name+":<mount>")
 		v.Path = t.str("path", v.Path)
 		v.Source = t.str("source", "empty")
 		if v.Source != "empty" && v.SourceSnapshot() == "" {
@@ -174,7 +174,7 @@ func (d *decoder) decodeVolumes(vt *tbl, s *Spec) []string {
 	return names
 }
 
-// defaultVolume is a named volume with no [volumes.<name>] table (spec: every default).
+// defaultVolume is a named volume with no volumes.<name> mapping (spec: every default).
 func defaultVolume(name string) *Volume {
 	return &Volume{Name: name, Kind: VolumeDir, Path: "{{ state.dir }}/data/" + name, Source: "empty", Fork: "auto", Quiesce: "auto"}
 }
@@ -194,13 +194,13 @@ func (d *decoder) decodeHooks(ht *tbl, s *Spec) {
 		v := ht.m[point]
 		if b, ok := v.(bool); ok && !b {
 			if d.setInMain(path) {
-				d.warnf(path, "hooks.%s = false only makes sense in %s; these hooks are disabled", point, LocalFileName)
+				d.warnf(path, "hooks.%s: false only makes sense in %s; these hooks are disabled", point, LocalFileName)
 			}
 			continue
 		}
 		arr, ok := v.([]any)
 		if !ok {
-			d.errorf(path, "must be an array of tables written [[hooks.%s]], got %s", point, typeName(v))
+			d.errorf(path, "must be a list of hooks, each a mapping with run, got %s", typeName(v))
 			continue
 		}
 		for i, e := range arr {
@@ -231,7 +231,7 @@ func (d *decoder) decodeHooks(ht *tbl, s *Spec) {
 			h.Timeout = t.duration("timeout", 10*time.Minute)
 			h.OnFail = OnFail(t.enum("on_fail", string(OnFailAbort), string(OnFailAbort), string(OnFailWarn)))
 			h.Secrets = d.secretList(t)
-			t.legacy("in", "was removed; a command inside a container is [[services.%s.post_start]] (or pre_stop for teardown)", stringOr(t.m["in"], "<svc>"))
+			t.legacy("in", "was removed; a command inside a container is a post_start entry on services.%s (or pre_stop for teardown)", stringOr(t.m["in"], "<svc>"))
 			t.legacy("cwd", "is now working_dir")
 			t.legacy("env", "is now environment")
 			t.finish()
@@ -244,7 +244,7 @@ func (d *decoder) decodeHooks(ht *tbl, s *Spec) {
 func (d *decoder) secretList(t *tbl) []string {
 	if v, ok := t.m["secrets"]; ok {
 		if _, isBool := v.(bool); isBool {
-			t.legacy("secrets", `is now a list of secret names: secrets = ["NAME"]`)
+			t.legacy("secrets", `is now a list of secret names: secrets: [NAME]`)
 			return nil
 		}
 	}
@@ -279,10 +279,10 @@ func (d *decoder) decodeServices(st *tbl, s *Spec, volumeOrder *[]string) (map[s
 		v := st.m[name]
 		if b, ok := v.(bool); ok {
 			if b {
-				d.errorf(path, "must be a table or false")
+				d.errorf(path, "must be a mapping or false")
 			} else {
 				if d.setInMain(path) {
-					d.warnf(path, "services.%s = false only makes sense in %s; the service is disabled", name, LocalFileName)
+					d.warnf(path, "services.%s: false only makes sense in %s; the service is disabled", name, LocalFileName)
 				}
 				disabled[name] = true
 			}
@@ -305,7 +305,7 @@ func (d *decoder) decodeServices(st *tbl, s *Spec, volumeOrder *[]string) (map[s
 		case 1:
 			svc.Driver = present[0]
 			if composeService {
-				d.errorf(path, "%q is a service of %s; a [services.%s] table configures that service and cannot set %s (rename one of them)",
+				d.errorf(path, "%q is a service of %s; services.%s configures that service and cannot set %s (rename one of them)",
 					name, d.describeCompose(), name, driverKey[svc.Driver])
 			}
 		case 0:
@@ -386,7 +386,7 @@ func (d *decoder) decodeServices(st *tbl, s *Spec, volumeOrder *[]string) (map[s
 					}
 					switch {
 					case (k == "post_start" || k == "pre_stop") && svc.Driver == DriverProcess:
-						d.errorf(t.key(k), "runs inside a container; %q is a host process, so use a provision hook with depends_on = [%q] instead", name, name)
+						d.errorf(t.key(k), "runs inside a container; %q is a host process, so use a provision hook with depends_on: [%s] instead", name, name)
 					case (k == "post_start" || k == "pre_stop") && svc.Driver == DriverExternal:
 						d.errorf(t.key(k), "runs inside a container; %q is an external service spwn does not start", name)
 					case (k == "ports" || k == "volumes") && svc.Driver == DriverExternal:
@@ -440,18 +440,18 @@ func (d *decoder) decodePorts(t *tbl, svc *Service) []portDecl {
 	arr, isArr := v.([]any)
 	if !isArr {
 		if m, isMap := v.(map[string]any); isMap {
-			// The earlier shape: ports = { 5432 = "pg" }.
-			msg := `is now an array: ports = ["<name>:<target>"]`
+			// The earlier shape: ports: { 5432: pg }.
+			msg := `is now a list: ports: ["<name>:<target>"]`
 			for _, k := range sortedKeys(m) {
 				if n, isStr := m[k].(string); isStr {
-					msg = "is now an array: ports = [" + strconv.Quote(n+":"+k) + "]"
+					msg = "is now a list: ports: [" + strconv.Quote(n+":"+k) + "]"
 					break
 				}
 			}
 			d.errorf(key, "%s", msg)
 			return nil
 		}
-		d.errorf(key, `must be an array of ports such as ["pg:5432/tcp"] or [{ name = "web", env = "PORT" }], got %s`, typeName(v))
+		d.errorf(key, `must be a list of ports such as ["pg:5432/tcp"] or [{ name: web, env: PORT }], got %s`, typeName(v))
 		return nil
 	}
 	var out []portDecl
@@ -572,7 +572,7 @@ func (d *decoder) resolvePorts(decls []portDecl, s *Spec) {
 		if other, dup := names[p.Name]; dup {
 			switch {
 			case p.auto:
-				d.errorf(p.path, "Compose service %q publishes port %d, which spwn names %q, but service %q already declares a port of that name; name it with ports = [%q] on [services.%s]",
+				d.errorf(p.path, "Compose service %q publishes port %d, which spwn names %q, but service %q already declares a port of that name; name it with ports: [%q] on services.%s",
 					p.Service, p.Target, p.Name, other, "<name>:"+strconv.Itoa(p.Target), p.Service)
 			default:
 				d.errorf(p.path, "port %q is already declared by service %q; port names are unique across the file", p.Name, other)
@@ -716,7 +716,7 @@ func (d *decoder) decodeMounts(t *tbl, svc *Service, s *Spec, volumeOrder *[]str
 	}
 }
 
-// decodeServiceHooks reads [[services.<name>.post_start]] or pre_stop.
+// decodeServiceHooks reads services.<name>.post_start or pre_stop.
 func (d *decoder) decodeServiceHooks(t *tbl, svc *Service, kind ServiceHookKind) []ServiceHook {
 	v, ok := t.declare(string(kind))
 	if !ok {
@@ -725,7 +725,7 @@ func (d *decoder) decodeServiceHooks(t *tbl, svc *Service, kind ServiceHookKind)
 	key := t.key(string(kind))
 	arr, isArr := v.([]any)
 	if !isArr {
-		d.errorf(key, "must be an array of tables written [[services.%s.%s]], got %s", svc.Name, kind, typeName(v))
+		d.errorf(key, "must be a list of commands, each a mapping with command, got %s", typeName(v))
 		return nil
 	}
 	var out []ServiceHook
@@ -874,16 +874,16 @@ func (d *decoder) decodeFork(t *tbl, s *Spec) {
 	t.finish()
 }
 
-// legacySecretsKeys are the keys of the earlier single [secrets] table.
+// legacySecretsKeys are the keys of the earlier single secrets table.
 var legacySecretsKeys = []string{"provider", "refs", "generate", "file", "run", "required"}
 
-// decodeSecrets reads one [secrets.<NAME>] table per secret.
+// decodeSecrets reads one secrets.<NAME> mapping per secret.
 func (d *decoder) decodeSecrets(st *tbl, s *Spec) {
 	for _, name := range st.entries() {
 		path := st.key(name)
 		v := st.m[name]
 		if contains(legacySecretsKeys, name) {
-			d.errorf(path, "is now one table per secret: [secrets.NAME] with environment, file, ref or generate")
+			d.errorf(path, "is now one mapping per secret: secrets.NAME with environment, file, ref or generate")
 			continue
 		}
 		t := d.table(path, v)
@@ -956,7 +956,7 @@ func (d *decoder) decodeEnvFile(t *tbl, s *Spec) {
 	}
 	d.checkEnvNames("env_file.environment", s.EnvFile.Environment)
 	t.legacy("vars", "is now environment")
-	t.legacy("include_secrets", `is now a list: secrets = ["NAME"]`)
+	t.legacy("include_secrets", `is now a list: secrets: [NAME]`)
 	t.finish()
 }
 

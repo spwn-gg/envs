@@ -96,7 +96,7 @@ func newEnvCtx(stdout, stderr io.Writer, asJSON bool) (*envCtx, error) {
 	}, nil
 }
 
-// loadSpec finds and loads spwn.toml for the caller's worktree with the profile selection its env was brought up
+// loadSpec finds and loads spwn.yaml for the caller's worktree with the profile selection its env was brought up
 // with, printing diagnostics. It returns ok=false with the exit code to use when the spec cannot be used.
 func (c *envCtx) loadSpec(ctx context.Context) (*config.Spec, int, bool) {
 	return c.loadSpecWith(ctx, c.recordedProfiles(ctx))
@@ -112,7 +112,7 @@ func (c *envCtx) loadSpecWith(ctx context.Context, profiles []string) (*config.S
 	path, err := config.Find(ctx, c.caller.Cwd)
 	if err != nil {
 		if errors.Is(err, config.ErrNotFound) {
-			return nil, c.errorOut(api.CodeNotFound, ExitUsage, "no spwn.toml found for "+c.caller.Cwd, nil), false
+			return nil, c.errorOut(api.CodeNotFound, ExitUsage, "no spwn.yaml found for "+c.caller.Cwd, nil), false
 		}
 		return nil, c.errorOut(api.CodeUsage, ExitUsage, err.Error(), nil), false
 	}
@@ -124,12 +124,12 @@ func (c *envCtx) loadSpecWith(ctx context.Context, profiles []string) (*config.S
 		fmt.Fprintln(c.stderr, config.FormatDiagnostic(d))
 	}
 	if config.HasErrors(diags) || spec == nil {
-		return nil, c.errorOut(api.CodeUsage, ExitError, "spwn.toml has errors; run `spwn check`", nil), false
+		return nil, c.errorOut(api.CodeUsage, ExitError, "spwn.yaml has errors; run `spwn check`", nil), false
 	}
 	return spec, ExitOK, true
 }
 
-// worktree is the env's worktree: the directory holding spwn.toml, or the git root of cwd when there is none.
+// worktree is the env's worktree: the directory holding spwn.yaml, or the git root of cwd when there is none.
 func (c *envCtx) worktree(ctx context.Context) string {
 	if path, err := config.Find(ctx, c.caller.Cwd); err == nil {
 		return filepath.Dir(path)
@@ -370,7 +370,7 @@ func downForeground(ctx context.Context, args []string, asJSON bool, stdout, std
 	spec := c.optionalSpec(ctx)
 	if spec == nil {
 		if _, err := config.Find(ctx, c.caller.Cwd); err == nil {
-			fmt.Fprintln(stderr, "spwn: spwn.toml does not load; skipping teardown hooks")
+			fmt.Fprintln(stderr, "spwn: spwn.yaml does not load; skipping teardown hooks")
 		}
 	}
 	t := c.target(ctx, *envSel)

@@ -46,7 +46,7 @@ func Reserve(t testing.TB) ports.Range {
 	return rng
 }
 
-// String formats r as config.toml's port_range expects it.
+// String formats r as config.yaml's port_range expects it.
 func String(r ports.Range) string {
 	return fmt.Sprintf("%d-%d", r.Low, r.High)
 }

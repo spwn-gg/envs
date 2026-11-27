@@ -6,7 +6,7 @@ Guidance for Claude Code when working in this repository.
 
 **spwn** (repo: spwn_env) is an environment engine for coding agents. It lets an agent fork its whole running
 world (services, databases, files, and the ports and URL bound to them) in seconds, mid-task, and reset it when it
-breaks something. The world is defined in a committed `spwn.toml` and driven by the agent over MCP. v1 is one Go
+breaks something. The world is defined in a committed `spwn.yaml` and driven by the agent over MCP. v1 is one Go
 binary with two front doors, a CLI that hosts (Claude Code, Herdr, Cursor) call and an MCP server the agent calls,
 both driving the same engine.
 
@@ -15,7 +15,7 @@ spwn does **not** run or supervise agents, manage sessions, or host cloud sandbo
 carries over from it.
 
 The source of truth for *what* to build is [`product_requirements/`](product_requirements/README.md); the
-`spwn.toml` contract is [`product_requirements/spec/spwn-toml-v1.md`](product_requirements/spec/spwn-toml-v1.md).
+`spwn.yaml` contract is [`product_requirements/spec/spwn-yaml-v1.md`](product_requirements/spec/spwn-yaml-v1.md).
 The technical design (processes, state on disk, the fork algorithm, package responsibilities, build order, test
 strategy) is [`design/001-architecture.md`](design/001-architecture.md); feature PRDs reference it instead of
 restating it. This file covers conventions.
@@ -55,10 +55,11 @@ unresolved: if work depends on one, ask instead of picking an answer.
 - **Module:** `github.com/spwn-gg/envs`, single module at the repo root; the binary is still called `spwn`.
 - **Output:** one static binary for macOS (APFS) and Linux (ext4, XFS, btrfs, ZFS)
 - **Dependencies:** prefer the standard library; add a third-party dependency only when it clearly earns its place,
-  and mention it when you do. The design allows exactly these: `github.com/pelletier/go-toml/v2` (TOML with key
-  positions), `github.com/compose-spec/compose-go/v2` (R4: read Compose files exactly as Docker does),
-  `github.com/modelcontextprotocol/go-sdk` (MCP), `golang.org/x/sys` (clonefile, FICLONE, flock, setpgid),
-  `go.yaml.in/yaml/v4` (compose-go's own YAML parser, for what its model drops: service order and raw values).
+  and mention it when you do. The design allows exactly these: `github.com/compose-spec/compose-go/v2` (R4: read
+  Compose files exactly as Docker does), `github.com/modelcontextprotocol/go-sdk` (MCP), `golang.org/x/sys`
+  (clonefile, FICLONE, flock, setpgid), `go.yaml.in/yaml/v4` (compose-go's own YAML parser; it also reads
+  `spwn.yaml`, with node positions for file:line:col diagnostics, and what compose-go's model drops: service order
+  and raw values).
   Containers go through the `docker` CLI, not an SDK. Anything else needs a note in `design/001-architecture.md`.
 
 ## Repository layout
@@ -67,7 +68,7 @@ unresolved: if work depends on one, ask instead of picking an answer.
 cmd/spwn/            # the single binary (CLI, MCP server, daemon); main.go stays thin
 internal/            # application code, not importable by other modules; one package per responsibility,
                      # see design/001-architecture.md §9 for the full table and what each package must never do
-  config/            # spwn.toml layering, strict decode, file:line diagnostics (R1)
+  config/            # spwn.yaml layering, strict decode, file:line diagnostics (R1)
   engine/            # the verbs and the lifecycle state machine; a library the daemon hosts
   drivers/           # Driver interface; process/, container/, compose/, external/
   data/              # [data.*] materialize/fork/reset, golden snapshots; fs/ backends, pg/
@@ -139,5 +140,5 @@ Hard constraints from the non-functional requirements (full list in `product_req
 
 - Small, focused commits. Reference the PRD number in the message when relevant, e.g. `feat(001): ...`.
 - Record design decisions in `design/001-architecture.md` §10 and mirror spec changes into
-  `product_requirements/spec/spwn-toml-v1.md`.
+  `product_requirements/spec/spwn-yaml-v1.md`.
 - Don't commit generated binaries, `.env` files, or credentials.

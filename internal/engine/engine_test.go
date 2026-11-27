@@ -111,7 +111,7 @@ func newTestEngine(t *testing.T, stateDir string) *Engine {
 // testSpec returns a spec with every default the parser would apply.
 func testSpec(root string) *config.Spec {
 	return &config.Spec{
-		File: filepath.Join(root, "spwn.toml"), Root: root, Version: 1, Name: "t",
+		File: filepath.Join(root, "spwn.yaml"), Root: root, Version: 1, Name: "t",
 		Shell:     []string{"sh", "-c"},
 		Proxy:     config.Proxy{Enabled: true, Domain: "localhost", Host: "{{ route }}.{{ env.slug }}.{{ domain }}", Listen: 8642},
 		Hooks:     map[config.HookPoint][]config.Hook{},
@@ -760,22 +760,22 @@ func TestAlreadyUp(t *testing.T) {
 func TestProfiles(t *testing.T) {
 	root := t.TempDir()
 	e := newTestEngine(t, t.TempDir())
-	src := `version = 1
-name = "prof"
+	src := `version: 1
+name: prof
 
-[services.web]
-run = ` + helperBin + `
-environment = { SPWN_ENGINE_HELPER = "sleep" }
-healthcheck = { log = "sleeping" }
-
-[services.worker]
-run = ` + helperBin + `
-environment = { SPWN_ENGINE_HELPER = "sleep" }
-healthcheck = { log = "sleeping" }
-volumes = ["queue"]
-profiles = ["full"]
+services:
+  web:
+    run: ` + helperBin + `
+    environment: { SPWN_ENGINE_HELPER: sleep }
+    healthcheck: { log: sleeping }
+  worker:
+    run: ` + helperBin + `
+    environment: { SPWN_ENGINE_HELPER: sleep }
+    healthcheck: { log: sleeping }
+    volumes: [queue]
+    profiles: [full]
 `
-	path := filepath.Join(root, "spwn.toml")
+	path := filepath.Join(root, "spwn.yaml")
 	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}

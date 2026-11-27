@@ -50,11 +50,11 @@ names.
 
 **Configuration**
 
-- **FR-1: `[limits] active`.** An integer, default `0` meaning unlimited (today's behaviour). When set to `n ≥ 1`,
+- **FR-1: `limits.active`.** An integer, default `0` meaning unlimited (today's behaviour). When set to `n ≥ 1`,
   at most `n` envs of this repo on this machine are **active** (services running); every other env is **parked**
-  or waiting. The lock is per repo, like `max_envs`. `[limits] lock_idle` (duration, default `"30m"`) is how long a
-  holder may be silent before its lock is released (FR-6). Both keys live in `spwn.toml` and can be overridden by
-  `spwn.local.toml` and profiles like any other key.
+  or waiting. The lock is per repo, like `max_envs`. `limits.lock_idle` (duration, default `"30m"`) is how long a
+  holder may be silent before its lock is released (FR-6). Both keys live in `spwn.yaml` and can be overridden by
+  `spwn.local.yaml` and profiles like any other key.
 
 **States**
 
@@ -145,11 +145,11 @@ names.
 
 ### Config
 
-```toml
-[limits]
-max_envs  = 6
-active    = 1        # 0 (default) = unlimited; 1 = one running env per repo on this machine
-lock_idle = "30m"    # a silent holder loses its lock after this
+```yaml
+limits:
+  max_envs: 6
+  active: 1          # 0 (default) = unlimited; 1 = one running env per repo on this machine
+  lock_idle: 30m     # a silent holder loses its lock after this
 ```
 
 ### CLI
@@ -215,7 +215,7 @@ parked   api-main    since 14:02
 
 - A machine-wide cap across repos (the lock is per repo, like `max_envs`); see open questions.
 - A freeze mode (`docker pause`, `SIGSTOP`) that keeps memory for sub-second resume. Memory is the goal here; a
-  freeze would be a separate `[limits] park = "freeze"` option later.
+  freeze would be a separate `limits.park: freeze` option later.
 - Priorities, fair scheduling, or preempting a holder other than by a human's `--force`.
 - The idle and TTL reaper itself (R21). The lock reuses its stop-and-keep semantics but does not replace it.
 - Auto-activating an env from proxy traffic.
@@ -289,7 +289,7 @@ Implementation decisions (2026-11-11):
 - [x] **Foreground.** `up --foreground` warns and is not counted; the daemon never parks an env a live foreground
       process owns.
 - [x] **CLI.** `spwn unlock` never starts a daemon (no daemon: nothing holds a lock, so it is a no-op that fits the
-      SessionEnd budget); `--force` ignores `--keep-running`. `[agent].tools` lists `env_lock` and `env_unlock` by
+      SessionEnd budget); `--force` ignores `--keep-running`. `agent.tools` lists `env_lock` and `env_unlock` by
       default; the server hides them while `active = 0`.
 - [x] **Hooks** registered by `spwn install` in `.claude/settings.json`: `SessionStart` (`startup|resume`) →
       `spwn up --no-wait --json`, `SessionEnd` → `spwn unlock --json --detach`; `.mcp.json` gets
@@ -310,18 +310,18 @@ Implementation decisions (2026-11-11):
       (PRD 015 added all but `env_exec` on 2026-11-27, and AGENT.md's Tools line is now rendered from the served set). The
       server resolves its env from `SPWN_ENV_ID`, else its worktree; unscoped, every tool says how to scope it.
       Its session stream opens on the first `env_lock` and reopens after a daemon restart.
-- [x] **AGENT.md** is written at `ready` (so every resume refreshes it) to `[agent].context_file`; a shared-worktree
+- [x] **AGENT.md** is written at `ready` (so every resume refreshes it) to `agent.context_file`; a shared-worktree
       child writes its own under `.spwn/forks/<slug>/`. It opens with the lock rule when `active ≥ 1`, then the env,
-      ports and preview URLs, data URLs, the MCP tools it can call, fork and reset guidance and `[agent] notes`;
+      ports and preview URLs, data URLs, the MCP tools it can call, fork and reset guidance and `agent.notes`;
       `include_in` files get an import line in a marked block. `.spwn/env` is not written yet (R10).
 - [x] **A failed resume stops what it started (2026-11-11).** Unlike a plain failed `up`, which leaves its services
       for inspection, a resume that fails gives its slot up, so the services it brought up before the failure are
       stopped (NFR-2) and the env stays `failed` with its error and no owner. Without a daemon job runner the
       engine runs its own lock jobs serialized per env, as the daemon does, so a resume never races a `down`.
 
-- [x] **Scope: per repo (decision 2026-11-11).** Memory is machine-wide, but `spwn.toml` is per repo and the design
-      has no cross-repo config besides `config.toml`. Per repo matches `max_envs`. A `active_envs` key in the user's
-      `config.toml` is a follow-up if two repos on one laptop turn out to be common.
+- [x] **Scope: per repo (decision 2026-11-11).** Memory is machine-wide, but `spwn.yaml` is per repo and the design
+      has no cross-repo config besides `config.yaml`. Per repo matches `max_envs`. A `active_envs` key in the user's
+      `config.yaml` is a follow-up if two repos on one laptop turn out to be common.
 - [x] **Fork shares the holder's slot, FR-9 (decision 2026-11-11).** "Fork parks the parent" keeps memory at exactly
       one stack but breaks the fork-then-compare workflow. Bounded by `max_forks`.
 - [x] **Priority P1 (decision 2026-11-11).** P0 is open and R21's reaper is P1. Revisit if two-worktree sessions

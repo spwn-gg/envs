@@ -5,7 +5,7 @@
 **Owner:** Mark
 **Last updated:** 2026-11-08 (implemented)
 **Requirements:** R2, R3, R8
-**Related:** [spec](../spec/spwn-toml-v1.md) "Lifecycle and hooks", "Ports and preview URLs", "Services";
+**Related:** [spec](../spec/spwn-yaml-v1.md) "Lifecycle and hooks", "Ports and preview URLs", "Services";
 [design §1, §2, §3, §5, §11 milestone 1](../../design/001-architecture.md); depends on [001](001-spwn-toml-parser.md)
 
 ## Summary
@@ -47,7 +47,7 @@ running env to fork, and the benchmark (R15) needs `up` to be fast and repeatabl
 
 **Ports (R2)**
 
-- **FR-4:** The machine-wide range comes from `$XDG_CONFIG_HOME/spwn/config.toml` `port_range`, default
+- **FR-4:** The machine-wide range comes from `$XDG_CONFIG_HOME/spwn/config.yaml` `port_range`, default
   `41000-49999`. Block size is the number of named ports rounded up to 10.
 - **FR-5:** The allocator starts at `hash(env.id) mod blocks` and takes the first block that no registered env
   holds and where every port passes a bind test on 127.0.0.1. Each named port's host port is
@@ -57,7 +57,7 @@ running env to fork, and the benchmark (R15) needs `up` to be fast and repeatabl
 
 **Services (R3)**
 
-- **FR-7:** `run` services start with `sh -c` (or `[shell]`) in `cwd` (default the worktree), in their own process
+- **FR-7:** `run` services start with `sh -c` (or `shell`) in `cwd` (default the worktree), in their own process
   group, with stdout and stderr appended to `.spwn/logs/<service>.log`. Their environment is the caller's
   environment, plus `[env_file].vars`, plus the service's `env`, plus the spwn variables (FR-14), each rendered
   with templates.
@@ -201,7 +201,7 @@ Non-functional targets measured manually on macOS (Apple silicon), 2026-11-08:
 - Container and Compose services, hook `in` (milestone 4: R4, R16).
 - Writing `.spwn/env` and `.spwn/AGENT.md` (R10, milestone 5). `[env_file].vars` are injected into processes here
   but not written to a file.
-- Profiles and `spwn.local.toml` (R22), secrets providers beyond `env` (R20), `[limits]` enforcement (R21).
+- Profiles and `spwn.local.yaml` (R22), secrets providers beyond `env` (R20), `limits` enforcement (R21).
 
 ## Edge cases and failure modes
 
@@ -253,7 +253,7 @@ Non-functional targets measured manually on macOS (Apple silicon), 2026-11-08:
 - **Decision (2026-11-08):** with `--json`, env verbs report errors as an `api.Response` on stdout, the same shape
   `spwn check` uses; human-readable errors always go to stderr.
 - **Decision (2026-11-08):** a hook's process group is stopped when the hook exits, so `daemon &` inside a hook
-  does not outlive it. Long-running processes belong in `[services]`.
+  does not outlive it. Long-running processes belong in `services`.
 - **Decision (2026-11-08):** the worktree index canonicalises paths (absolute, cleaned, symlinks resolved), so
   `/var/...` and `/private/var/...` on macOS are the same worktree.
 - **Decision (2026-11-10, resource review):** `.spwn/logs/*.log` (services and hooks) and the daemon's `daemon.log`

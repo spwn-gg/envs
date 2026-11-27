@@ -6,25 +6,25 @@
 **Last updated:** 2026-11-27
 **Requirements:** R10 (`.spwn/AGENT.md` and `.spwn/env` written at `ready`); the file half, left open by
 [002](002-foreground-env-lifecycle.md) ("writing `.spwn/env` and `.spwn/AGENT.md`: milestone 5")
-**Related:** [spec](../spec/spwn-toml-v1.md) "`[env_file]`", "Environment of a service"; [002](002-foreground-env-lifecycle.md)
-(the `[env_file].environment` injection into host processes and hooks), [013](013-env-lock.md) and
+**Related:** [spec](../spec/spwn-yaml-v1.md) "`env_file`", "Environment of a service"; [002](002-foreground-env-lifecycle.md)
+(the `env_file.environment` injection into host processes and hooks), [013](013-env-lock.md) and
 [015](015-mcp-env-tools.md) (AGENT.md), [005](005-world-fork.md) FR-7 (shared-worktree forks keep state under
 `.spwn/forks/<slug>/`); design [§9 `agentctx`](../../design/001-architecture.md)
 
 ## Summary
 
-At `ready`, spwn writes the env's identity, ports and `[env_file].environment` values to a dotenv (or JSON) file in
+At `ready`, spwn writes the env's identity, ports and `env_file.environment` values to a dotenv (or JSON) file in
 the worktree, `.spwn/env` by default, so the developer's shell, test runners, frameworks that auto-load `.env.local`
 and the agent all see the same per-env values that spwn already gives host processes and hooks. The file never
-holds a secret unless `[env_file].secrets` names it, and `down` removes it.
+holds a secret unless `env_file.secrets` names it, and `down` removes it.
 
 ## Problem / motivation
 
-R10 asks for two files at `ready`. `AGENT.md` is written (PRD 013, 015). The env file is not: `[env_file]` parses,
+R10 asks for two files at `ready`. `AGENT.md` is written (PRD 013, 015). The env file is not: `env_file` parses,
 its `environment` entries reach `run` services and hooks through their process environment (PRD 002), and the
 spec promises the same values in a file ("the shell, tests, the agent, host hooks and `run` services receive it"),
 but no file appears. In a manual walk of `main` on 2026-11-27, `.spwn/` held `AGENT.md`, `context.json`, logs and
-data and no `env`. `path`, `format` and `secrets` under `[env_file]` are parsed and ignored.
+data and no `env`. `path`, `format` and `secrets` under `env_file` are parsed and ignored.
 
 What that costs: a developer running the test suite from their shell has to copy ports out of `spwn status`; a
 framework that auto-loads `.env.local` cannot be pointed at spwn's values, which is the adoption path the spec
@@ -38,7 +38,7 @@ out of `AGENT.md` prose instead of a file it can `source`. `context.json` is not
   test runner and my app use this worktree's ports and database URL without my looking them up.
 - As an **agent**, I want `SPWN_PORT_<NAME>` and `DATABASE_URL` in a file at a path I know so that I read the
   values with one command instead of parsing `AGENT.md`.
-- As a **tech lead**, I want a committed `[env_file]` table that names the variables my app expects (`PORT`,
+- As a **tech lead**, I want a committed `env_file` mapping that names the variables my app expects (`PORT`,
   `DATABASE_URL`, `REDIS_URL`) so that every env, on every machine, starts with a correct env file and nobody
   edits one by hand.
 - As a **security-minded developer**, I want secrets kept out of the file unless I list them, and never written
@@ -51,7 +51,7 @@ out of `AGENT.md` prose instead of a file it can `source`. `context.json` is not
 - **FR-1 Written at `ready`.** After the `ready` hooks and together with `AGENT.md`, before the env is marked
   `running`, `up` writes the env file. A re-`up`, a resume of a parked env, a reset and a fork's child each write
   it again for their env, so it always matches the current ports. Unchanged content is not rewritten.
-- **FR-2 Path.** `[env_file].path`, default `.spwn/env`, relative to the worktree root. `spwn check` rejects an
+- **FR-2 Path.** `env_file.path`, default `.spwn/env`, relative to the worktree root. `spwn check` rejects an
   absolute path or one that escapes the worktree. A shared-worktree child (PRD 005 FR-7) writes
   `.spwn/forks/<slug>/env` whatever `path` says, and leaves the primary env's file alone, as it does for
   `AGENT.md`.
@@ -59,11 +59,11 @@ out of `AGENT.md` prose instead of a file it can `source`. `context.json` is not
   order: `SPWN_ENV_ID`, `SPWN_ENV_SLUG`, `SPWN_PARENT_ID`, `SPWN_WORKTREE`; for each declared port, both
   `SPWN_PORT_<NAME>` and the port's `env` name (`<NAME>_PORT` by default, `PGPORT` when set); one
   `SPWN_URL_<ROUTE>` per preview URL (http ports with a route, when the proxy is on), which services, hooks and
-  containers receive as an automatic variable too; then `[env_file].environment` rendered with the same templates
+  containers receive as an automatic variable too; then `env_file.environment` rendered with the same templates
   and precedence as PRD 002 (later wins, sorted by key); then the secrets of FR-4. Not written: the caller's
   environment, a service's own `environment`, and `SPWN_CONTEXT` (hooks only; the file is for apps and shells).
-- **FR-4 Secrets.** Only the names in `[env_file].secrets` are written, with their resolved values. A template in
-  `[env_file].environment` may reference only those secrets (already enforced by `spwn check`). When the list is
+- **FR-4 Secrets.** Only the names in `env_file.secrets` are written, with their resolved values. A template in
+  `env_file.environment` may reference only those secrets (already enforced by `spwn check`). When the list is
   non-empty, `up` fails before writing if the path is not ignored by git in that worktree (`git check-ignore`),
   with an error that names the path and says to gitignore it or drop the secrets. The default path is covered by
   `.spwn/.gitignore`, which `up` already writes.
@@ -78,20 +78,20 @@ out of `AGENT.md` prose instead of a file it can `source`. `context.json` is not
 - **FR-7 Removed on `down`.** `down` removes the file when it carries the marker (any env id), alongside
   `context.json`. A shared child's `down` removes only its own `.spwn/forks/<slug>/env`. `down --remove-worktree`
   needs nothing extra.
-- **FR-8 Mode.** The file is created 0600 when `[env_file].secrets` is non-empty and 0644 otherwise, and the mode
+- **FR-8 Mode.** The file is created 0600 when `env_file.secrets` is non-empty and 0644 otherwise, and the mode
   is reapplied on every write.
 - **FR-9 AGENT.md names it.** The Ports section of `AGENT.md` gains one line: the file's path, its format, and
   that `source`-ing it (or pointing a framework at it) gives the shell the same ports and URLs. The line is
   omitted for a shared child's primary-file path and names `.spwn/forks/<slug>/env` instead.
 - **FR-10 `status` shows it.** `spwn status` prints the env file's path on its own line, and `--json` carries
   `env_file: {path, format}` with the path relative to the worktree, so hosts (R11, R12) can find it without
-  parsing `spwn.toml`.
+  parsing `spwn.yaml`.
 
 ### Non-functional
 
 - **NFR-1** No secret value is ever written outside the FR-4 opt-in, and never to a path git would track; the
   `secrets` list, not the template, is the only gate (design §9: `agentctx` must not "include secrets unless
-  `[env_file] secrets` lists them").
+  `env_file.secrets` lists them").
 - **NFR-2** Writing the file is atomic (write a temp file in the same directory, then rename), so a reader never
   sees a half-written file during a re-`up` or fork.
 - **NFR-3** The file is derived state: deleting it is harmless and the next `up` or resume restores it. `doctor`
@@ -102,12 +102,14 @@ out of `AGENT.md` prose instead of a file it can `source`. `context.json` is not
 
 ## Interface
 
-```toml
-[env_file]                                  # all keys optional; the table itself is optional
-path = ".env.local"                         # default ".spwn/env"; relative to the worktree, inside it
-format = "dotenv"                           # or "json"
-environment = { DATABASE_URL = "{{ volumes.pgdata.url }}", PORT = "{{ ports.api }}" }
-secrets = ["STRIPE_KEY"]                    # written only when listed; path must be gitignored
+```yaml
+env_file:                                   # all keys optional; the mapping itself is optional
+  path: .env.local                          # default ".spwn/env"; relative to the worktree, inside it
+  format: dotenv                            # or "json"
+  environment:
+    DATABASE_URL: "{{ volumes.pgdata.url }}"
+    PORT: "{{ ports.api }}"
+  secrets: [STRIPE_KEY]                     # written only when listed; path must be gitignored
 ```
 
 `.spwn/env` for the spec's full example, lock off, two ports:
@@ -142,7 +144,7 @@ The same ports and URLs are in `.spwn/env` (dotenv): `source` it, or point your 
 
 - [x] `spwn up` on a process-service world writes `.spwn/env` at `ready` with the FR-3 variables in order, before
       the env is `running`; `spwn status` shows `running` and the file exists. (unit, fake runtime)
-- [x] `[env_file].environment` templates render with ports and volume URLs; a key set in both the automatic set and
+- [x] `env_file.environment` templates render with ports and volume URLs; a key set in both the automatic set and
       `environment` takes the `environment` value. (unit, golden file)
 - [x] `format = "json"` writes a flat object with sorted keys and the `_spwn` marker. (unit, golden file)
 - [x] Dotenv quoting: values with a space, a `#`, quotes, a backslash, a `$`, a backtick, a newline and an empty
@@ -179,7 +181,7 @@ The same ports and URLs are in `.spwn/env` (dotenv): `source` it, or point your 
 - **Writing into a file the user already maintains**, such as appending spwn's lines to an existing `.env`. FR-6
   refuses instead; `include_in` does that job for context files, not env files.
 - **Volume URLs and per-service hosts as automatic variables.** Repos that want them add them under
-  `[env_file].environment` with templates (`{{ volumes.pgdata.url }}`, `{{ services.postgres.host }}`).
+  `env_file.environment` with templates (`{{ volumes.pgdata.url }}`, `{{ services.postgres.host }}`).
 - **`doctor` checks** for stale env files in worktrees whose env is gone (NFR-3 makes them harmless).
 - Windows paths and permissions (outside WSL is a v1 non-goal).
 
@@ -196,7 +198,7 @@ The same ports and URLs are in `.spwn/env` (dotenv): `source` it, or point your 
   directory (FR-2). A `source .spwn/env` in a shared worktree always means the primary.
 - **`path` inside `.spwn/` but not `env`** (say `.spwn/app.env`): allowed; `.spwn/.gitignore` covers it, and
   `down`'s existing cleanup of `.spwn/` for clone forks removes it with the directory.
-- **Marker present but from another project** (the worktree was re-pointed at a different `spwn.toml`): overwritten,
+- **Marker present but from another project** (the worktree was re-pointed at a different `spwn.yaml`): overwritten,
   since the marker is spwn's and the content is derived state.
 - **A secret fails to resolve** at `up`: `up` already fails for a required secret (PRD 002); an optional one that is
   unset is omitted from the file, not written empty.

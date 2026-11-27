@@ -59,14 +59,14 @@ func (x *e2e) jsonIn(dir string, v any, args ...string) int {
 	return code
 }
 
-// lockWorktree adds a git worktree of the repo with the same spwn.toml.
+// lockWorktree adds a git worktree of the repo with the same spwn.yaml.
 func (x *e2e) lockWorktree(name, spec string) string {
 	x.t.Helper()
 	wt := filepath.Join(x.dir, name)
 	if out, err := exec.Command("git", "-C", x.repo, "worktree", "add", "-q", wt).CombinedOutput(); err != nil {
 		x.t.Fatalf("git worktree add: %v\n%s", err, out)
 	}
-	if err := os.WriteFile(filepath.Join(wt, "spwn.toml"), []byte(spec), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(wt, "spwn.yaml"), []byte(spec), 0o644); err != nil {
 		x.t.Fatal(err)
 	}
 	return wt
@@ -78,19 +78,20 @@ func (x *e2e) lockWorktree(name, spec string) string {
 func TestLockEndToEnd(t *testing.T) {
 	x := newE2E(t)
 	x.daemonMode("2m")
-	spec := fmt.Sprintf(`version = 1
-name = "e2elock"
+	spec := fmt.Sprintf(`version: 1
+name: e2elock
 
-[services.web]
-run = %q
-ports = ["web"]
-environment = { E2E_HELPER = "serve" }
-healthcheck = { http = "/" }
+services:
+  web:
+    run: %q
+    ports: [web]
+    environment: { E2E_HELPER: serve }
+    healthcheck: { http: / }
 
-[limits]
-active = 1
+limits:
+  active: 1
 `, os.Args[0])
-	if err := os.WriteFile(filepath.Join(x.repo, "spwn.toml"), []byte(spec), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(x.repo, "spwn.yaml"), []byte(spec), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	wt2 := x.lockWorktree("wt2", spec)
@@ -218,19 +219,20 @@ active = 1
 func TestLockMCPStdioCloseReleases(t *testing.T) {
 	x := newE2E(t)
 	x.daemonMode("2m")
-	spec := fmt.Sprintf(`version = 1
-name = "e2emcp"
+	spec := fmt.Sprintf(`version: 1
+name: e2emcp
 
-[services.web]
-run = %q
-ports = ["web"]
-environment = { E2E_HELPER = "serve" }
-healthcheck = { http = "/" }
+services:
+  web:
+    run: %q
+    ports: [web]
+    environment: { E2E_HELPER: serve }
+    healthcheck: { http: / }
 
-[limits]
-active = 1
+limits:
+  active: 1
 `, os.Args[0])
-	if err := os.WriteFile(filepath.Join(x.repo, "spwn.toml"), []byte(spec), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(x.repo, "spwn.yaml"), []byte(spec), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	wt2 := x.lockWorktree("wt2", spec)

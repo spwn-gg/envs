@@ -1,4 +1,4 @@
-// Package hooks runs the lifecycle hook arrays from spwn.toml (R8).
+// Package hooks runs the lifecycle hook arrays from spwn.yaml (R8).
 //
 // Responsibility: execute the create, provision, ready, pre_fork, post_fork,
 // pre_snapshot, post_reset and teardown hooks in order, each with its cwd,

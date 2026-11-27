@@ -141,19 +141,21 @@ func TestDaemonUp(t *testing.T) {
 	x := newE2E(t)
 	x.daemonMode("2m")
 	seen := filepath.Join(x.dir, "seen")
-	spec := fmt.Sprintf(`version = 1
-name = "e2e"
+	spec := fmt.Sprintf(`version: 1
+name: e2e
 
-[services.web]
-run = %q
-ports = ["web"]
-environment = { E2E_HELPER = "serve" }
-healthcheck = { http = "/" }
+services:
+  web:
+    run: %q
+    ports: [web]
+    environment: { E2E_HELPER: serve }
+    healthcheck: { http: / }
 
-[[hooks.create]]
-run = "echo \"$FROM_CLIENT\" >> %s"
+hooks:
+  create:
+    - run: 'echo "$FROM_CLIENT" >> %s'
 `, os.Args[0], seen)
-	if err := os.WriteFile(filepath.Join(x.repo, "spwn.toml"), []byte(spec), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(x.repo, "spwn.yaml"), []byte(spec), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	base := x.env
@@ -199,7 +201,7 @@ run = "echo \"$FROM_CLIENT\" >> %s"
 	if out, err := exec.Command("git", "-C", x.repo, "worktree", "add", "-q", wt).CombinedOutput(); err != nil {
 		t.Fatalf("git worktree add: %v\n%s", err, out)
 	}
-	if err := os.WriteFile(filepath.Join(wt, "spwn.toml"), []byte(spec), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(wt, "spwn.yaml"), []byte(spec), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if out, code := x.runIn(wt, "up"); code != 0 {
@@ -313,13 +315,14 @@ func TestDaemonInterruptAndDetach(t *testing.T) {
 	x := newE2E(t)
 	x.daemonMode("2m")
 	marker := filepath.Join(x.dir, "hook-started")
-	spec := fmt.Sprintf(`version = 1
-name = "slow"
+	spec := fmt.Sprintf(`version: 1
+name: slow
 
-[[hooks.create]]
-run = "echo slow-hook; touch %s; sleep 60"
+hooks:
+  create:
+    - run: 'echo slow-hook; touch %s; sleep 60'
 `, marker)
-	if err := os.WriteFile(filepath.Join(x.repo, "spwn.toml"), []byte(spec), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(x.repo, "spwn.yaml"), []byte(spec), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	waitMarker := func() {
@@ -550,8 +553,8 @@ func TestDaemonProxyPortTaken(t *testing.T) {
 	}
 	defer l.Close()
 	port := l.Addr().(*net.TCPAddr).Port
-	cfg := fmt.Sprintf("port_range = %q\nproxy_listen = %d\n", portstest.String(portstest.Reserve(t)), port)
-	if err := os.WriteFile(filepath.Join(x.dir, "config", "spwn", "config.toml"), []byte(cfg), 0o644); err != nil {
+	cfg := fmt.Sprintf("port_range: %s\nproxy_listen: %d\n", portstest.String(portstest.Reserve(t)), port)
+	if err := os.WriteFile(filepath.Join(x.dir, "config", "spwn", "config.yaml"), []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if out, code := x.run("up"); code != 0 {

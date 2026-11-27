@@ -6,12 +6,12 @@ an uploads directory, with a load generator writing to Postgres so every fork is
 
 | Service    | Driver    | Volume                                                  |
 | ---------- | --------- | ------------------------------------------------------- |
-| `postgres` | container | `[volumes.pgdata]`, cloned from the `seeded` golden snapshot (about 2 GB); seeded by its `post_start` entries |
-| `redis`    | container | `[volumes.redisdata]`, starts empty                     |
-| `api`      | container | `[volumes.uploads]`, 1,000 files from the `seeded` snapshot |
+| `postgres` | container | `volumes.pgdata`, cloned from the `seeded` golden snapshot (about 2 GB); seeded by its `post_start` entries |
+| `redis`    | container | `volumes.redisdata`, starts empty                     |
+| `api`      | container | `volumes.uploads`, 1,000 files from the `seeded` snapshot |
 | `load`     | container | none; runs pgbench against Postgres so forks are taken mid-run |
 
-- `spwn.toml` is the world. `spwn check testdata/bench-world/spwn.toml` must pass.
+- `spwn.yaml` is the world. `spwn check testdata/bench-world/spwn.yaml` must pass.
 - `bench.sh [forks]` brings the world up in a scratch git repository, forks it `forks` times (default 4) while the
   load runs, and prints each fork's `pause_ms` and the total time. Set `BENCH_SCALE` for a smaller database.
 - Every service is an image (`postgres:17`, `redis:7`, `nginx:1.27-alpine`), so the host needs only spwn, git and a

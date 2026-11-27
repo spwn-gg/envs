@@ -5,7 +5,7 @@
 **Owner:** Mark
 **Last updated:** 2026-11-08 (implemented; Postgres and bench-world runs unverified)
 **Requirements:** R6 (and the fork half of R9's semantics: a fork returns the new env's ports and URL)
-**Related:** [spec](../spec/spwn-toml-v1.md) "Fork strategies", "Forking the worktree"; [design §4](../../design/001-architecture.md);
+**Related:** [spec](../spec/spwn-yaml-v1.md) "Fork strategies", "Forking the worktree"; [design §4](../../design/001-architecture.md);
 depends on [003](003-data-entries.md) and [004](004-golden-snapshots-and-reset.md)
 
 ## Summary
@@ -37,7 +37,7 @@ services' data is copied one entry at a time, or while services write, the copy 
 ### Functional
 
 - **FR-1: Verb.** `spwn fork [--name <label>] [--worktree clone|shared] [--json]` forks the env of the current
-  worktree. `--worktree` defaults to `[fork].worktree` (default `clone`). `branch` mode is P1 (R19) and refused.
+  worktree. `--worktree` defaults to `fork.worktree` (default `clone`). `branch` mode is P1 (R19) and refused.
   The parent must be `running` or `degraded`.
 - **FR-2: Child identity.** The child gets a new id, slug and port block, records `parent`, and is added to the
   parent's `children`. `--name` is stored as a label and shown in `status` and `list`.
@@ -64,7 +64,7 @@ services' data is copied one entry at a time, or while services write, the copy 
   worktree is copied with the best available mechanism to a sibling directory `<parent>-<child-slug>`. The copy
   includes untracked and ignored files (`node_modules`, build caches) but excludes `.spwn/` except
   `.spwn/hooks/` (create-hook hashes, so dependency installs are skipped). The copy is registered as a git
-  worktree on a new branch `[fork].branch` (default `spwn/<child-slug>`) at the parent's HEAD, with the parent's
+  worktree on a new branch `fork.branch` (default `spwn/<child-slug>`) at the parent's HEAD, with the parent's
   index, so `git status` in the child shows exactly the parent's uncommitted changes.
 - **FR-7: Worktree, `shared` mode.** The child uses the parent's worktree; its state directory is
   `.spwn/forks/<child-slug>/` and its env file, context and logs live there. The worktree index maps the path to
@@ -73,7 +73,7 @@ services' data is copied one entry at a time, or while services write, the copy 
   (`fork@<child-id>`), so `spwn reset` in the child returns to the fork point (004 FR-12). It is deleted with the
   child.
 - **FR-9: Child start.** The child comes up like `up` (002) with `post_fork` before infra services. Create hooks
-  are re-run only if `[fork].rerun_create` is true (default false for `clone`).
+  are re-run only if `fork.rerun_create` is true (default false for `clone`).
 - **FR-10: Owner.** As with `up` in this milestone, `spwn fork` stays attached as the child's owner and supervises
   it until `SIGINT`/`SIGTERM`. It prints the child's summary first: id, slug, worktree, ports, URLs, `pause_ms`
   (`--json`: `engine.ForkResult`).
@@ -217,7 +217,7 @@ pgbench scale 140 (3.1 GB on disk), Redis, 1,000 uploads (98 MB), pgbench load o
 | `up` from the golden snapshot | 1.1 s to running |
 | Parent pause per fork, 4 forks | 225, 229, 235, 236 ms |
 | 4 forks, including each child's start | 23.0 s in total (about 2 s of it is each child's Postgres crash recovery) |
-- **Decision (2026-11-10, user, after the resource review):** `[agent].max_forks` and `[limits].max_envs` are
+- **Decision (2026-11-10, user, after the resource review):** `agent.max_forks` and `limits.max_envs` are
   enforced under the registry lock, so concurrent forks cannot both take the last slot. `max_forks` counts live
   descendants (not stopped, failed or being destroyed) of the parent *and of each ancestor*, so a fork of a fork
   cannot get around a limit set on the root; `0` disables forks. `max_envs` counts live envs of the project, forks

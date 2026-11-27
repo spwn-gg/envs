@@ -1,5 +1,7 @@
 # 012: Postgres database entries (`kind = "pg-database"`)
 
+> Written when the file was TOML; since PRD 017 (2026-11-27) the file is `spwn.yaml` and the same keys are YAML. The mapping below is unchanged.
+
 **Status:** Deferred (dropped by the user on 2026-11-10; kept for the record)
 
 > **Dropped.** spwn must not assume anything about the user's infrastructure, Postgres included. The config lists
@@ -10,7 +12,7 @@
 **Last updated:** 2026-11-10
 **Requirements:** R5 (data entries for directories and Postgres; Postgres forks use Postgres 18
 `file_copy_method = clone`)
-**Related:** [spec](../spec/spwn-toml-v1.md) "`[data.<name>]`", "Fork strategies" (`template`), open question
+**Related:** [spec](../spec/spwn-yaml-v1.md) "`[data.<name>]`", "Fork strategies" (`template`), open question
 "Postgres `template` speed", decision "Postgres paths"; [design §0, §4 `template`, §10 decision 8, §11 milestone
 5](../../design/001-architecture.md); builds on [003](003-data-entries.md), [004](004-golden-snapshots-and-reset.md),
 [005](005-world-fork.md), [006](006-container-driver.md), [009](009-doctor.md)

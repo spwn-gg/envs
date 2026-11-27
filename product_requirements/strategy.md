@@ -61,11 +61,11 @@ The threat is platforms absorbing environments, not startups. Docker Sandboxes, 
 
 ## Packaging
 
-Free for one developer on one machine; paid per seat for teams; sold to regulated orgs as an add-on to the Coder or Okteto platform they already run. The `[remote]` table in `spwn.toml` is the seam between free and paid.
+Free for one developer on one machine; paid per seat for teams; sold to regulated orgs as an add-on to the Coder or Okteto platform they already run. The `remote` mapping in `spwn.yaml` is the seam between free and paid.
 
 |  | Open source (Apache-2.0) | Team tier (commercial) |
 | --- | --- | --- |
-| Spec and CLI | `spwn.toml`, `up`, `down`, `fork`, `reset`, `snapshot`, `check`, `init`, `doctor` | Same |
+| Spec and CLI | `spwn.yaml`, `up`, `down`, `fork`, `reset`, `snapshot`, `check`, `init`, `doctor` | Same |
 | Runtime | Port blocks, process and Compose drivers, local copy-on-write world fork, golden snapshots, proxy | Remote placement, warm pools of pre-seeded envs |
 | Agent | MCP server, context file, Claude Code, Herdr and Cursor integrations | Same, plus policy on which data an agent may touch |
 | Data | Local snapshots | Shared snapshot registry: one golden world every agent forks |
@@ -105,7 +105,7 @@ Top three: platforms absorb per-session environments for free; workz or a DB too
 
 ## Sources
 
-- Config contract: spwn.toml — Environment Spec v1 (draft)
+- Config contract: spwn.yaml — Environment Spec v1 (draft)
 - [Upsun: git worktrees for parallel AI coding agents](https://developer.upsun.com/posts/ai/git-worktrees-for-parallel-ai-coding-agents)
 - [Matrix OS: avoiding parallel-agent port and database conflicts](https://matrix-os.com/blog/avoid-parallel-agent-port-database-conflicts)
 - [Signadot: running coding agents in parallel](https://www.signadot.com/blog/running-coding-agents-in-parallel/)

@@ -16,7 +16,7 @@
 //     override.
 //   - Ports are published on 127.0.0.1 only.
 //   - It does not import package config: config loads Compose includes through
-//     it, and validation against spwn.toml happens there.
+//     it, and validation against spwn.yaml happens there.
 //
 // It must never edit or rewrite a user's Compose file.
 package compose

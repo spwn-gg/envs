@@ -1,13 +1,14 @@
-# spwn.toml drafted by spwn init. No Compose file was found, so this is a skeleton: one placeholder
+# spwn.yaml drafted by spwn init. No Compose file was found, so this is a skeleton: one placeholder
 # service to replace with your own. `spwn check` validates the file; `spwn up` brings the env up.
 
-version = 1
-name = "empty-repo"
+version: 1
+name: empty-repo
 
-[services.app]
-run = "sleep 86400"  # spwn init: placeholder that keeps the service up until you replace it
-ports = ["app"]  # spwn init: http, so the env gets a preview URL; the service reads the host port from $APP_PORT
-# TODO spwn init: replace run with the command that starts your app on $APP_PORT, and add a readiness check such as healthcheck = { http = "/healthz" }
+services:
+  app:
+    run: sleep 86400  # spwn init: placeholder that keeps the service up until you replace it
+    ports: ["app"]  # spwn init: http, so the env gets a preview URL; the service reads the host port from $APP_PORT
+    # TODO spwn init: replace run with the command that starts your app on $APP_PORT, and add a readiness check such as healthcheck: { http: /healthz }
 
 --- notes ---
 no Compose file found in <dir>; the draft has one placeholder service, replace its run command

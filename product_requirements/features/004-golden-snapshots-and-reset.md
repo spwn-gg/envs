@@ -5,7 +5,7 @@
 **Owner:** Mark
 **Last updated:** 2026-11-08 (implemented; Postgres consistency unverified)
 **Requirements:** R7
-**Related:** [spec](../spec/spwn-toml-v1.md) "Golden snapshots", "Hook points"; [design §6](../../design/001-architecture.md);
+**Related:** [spec](../spec/spwn-yaml-v1.md) "Golden snapshots", "Hook points"; [design §6](../../design/001-architecture.md);
 depends on [003](003-data-entries.md); used by [005](005-world-fork.md)
 
 ## Summary

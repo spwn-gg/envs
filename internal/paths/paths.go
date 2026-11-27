@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/netip"
 	"os"
@@ -13,13 +14,13 @@ import (
 	"strconv"
 	"strings"
 
-	toml "github.com/pelletier/go-toml/v2"
+	"go.yaml.in/yaml/v4"
 )
 
 // Dirs is the set of directories and paths spwn uses on one machine. All
 // fields are absolute paths.
 type Dirs struct {
-	// Config is $XDG_CONFIG_HOME/spwn, which holds config.toml.
+	// Config is $XDG_CONFIG_HOME/spwn, which holds config.yaml.
 	Config string
 	// State is $XDG_STATE_HOME/spwn, which holds envs/, worktrees/ and the
 	// singleton lock.
@@ -35,7 +36,7 @@ type Dirs struct {
 }
 
 // Resolve computes Dirs from the environment given by getenv (usually
-// os.Getenv). Nothing is created. Directory overrides from config.toml are
+// os.Getenv). Nothing is created. Directory overrides from config.yaml are
 // applied separately with LoadUserConfig and Dirs.WithUserConfig.
 func Resolve(getenv func(string) string) (Dirs, error) {
 	home := getenv("HOME")
@@ -86,7 +87,7 @@ const (
 	DefaultNetworkPool = "172.28.0.0/14"
 )
 
-// UserConfig is the machine-wide $XDG_CONFIG_HOME/spwn/config.toml. It never
+// UserConfig is the machine-wide $XDG_CONFIG_HOME/spwn/config.yaml. It never
 // lives in a repository.
 type UserConfig struct {
 	// PortLow and PortHigh bound the inclusive port range env blocks are
@@ -103,20 +104,20 @@ type UserConfig struct {
 }
 
 type userConfigFile struct {
-	PortRange    string `toml:"port_range"`
-	DataRoot     string `toml:"data_root"`
-	WorktreeRoot string `toml:"worktree_root"`
-	ProxyListen  int    `toml:"proxy_listen"`
-	Telemetry    bool   `toml:"telemetry"`
-	NetworkPool  string `toml:"network_pool"`
+	PortRange    string `yaml:"port_range"`
+	DataRoot     string `yaml:"data_root"`
+	WorktreeRoot string `yaml:"worktree_root"`
+	ProxyListen  int    `yaml:"proxy_listen"`
+	Telemetry    bool   `yaml:"telemetry"`
+	NetworkPool  string `yaml:"network_pool"`
 }
 
-// LoadUserConfig reads d.Config/config.toml. A missing file yields the
+// LoadUserConfig reads d.Config/config.yaml. A missing file yields the
 // defaults; unknown keys are an error.
 func LoadUserConfig(d Dirs) (UserConfig, error) {
 	uc := UserConfig{PortLow: DefaultPortLow, PortHigh: DefaultPortHigh, ProxyListen: DefaultProxyListen,
 		NetworkPool: netip.MustParsePrefix(DefaultNetworkPool)}
-	path := filepath.Join(d.Config, "config.toml")
+	path := filepath.Join(d.Config, "config.yaml")
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return uc, nil
@@ -125,18 +126,10 @@ func LoadUserConfig(d Dirs) (UserConfig, error) {
 		return uc, fmt.Errorf("reading %s: %w", path, err)
 	}
 	var f userConfigFile
-	dec := toml.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&f); err != nil {
-		var strict *toml.StrictMissingError
-		if errors.As(err, &strict) {
-			keys := make([]string, 0, len(strict.Errors))
-			for _, e := range strict.Errors {
-				keys = append(keys, strings.Join(e.Key(), "."))
-			}
-			return uc, fmt.Errorf("parsing %s: unknown keys: %s", path, strings.Join(keys, ", "))
-		}
-		return uc, fmt.Errorf("parsing %s: %w", path, err)
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	if err := dec.Decode(&f); err != nil && !errors.Is(err, io.EOF) {
+		return uc, fmt.Errorf("parsing %s: %s", path, strings.TrimPrefix(err.Error(), "yaml: "))
 	}
 	if f.PortRange != "" {
 		lo, hi, err := parseRange(f.PortRange)

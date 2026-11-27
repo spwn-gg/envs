@@ -94,7 +94,7 @@ func newE2E(t *testing.T) *e2e {
 	if err := os.MkdirAll(cfg, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cfg, "config.toml"), []byte("port_range = \""+portstest.String(portstest.Reserve(t))+"\"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cfg, "config.yaml"), []byte("port_range: "+portstest.String(portstest.Reserve(t))+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	gitEnv := append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t",
@@ -106,16 +106,17 @@ func newE2E(t *testing.T) *e2e {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
-	toml := fmt.Sprintf(`version = 1
-name = "e2e"
+	spec := fmt.Sprintf(`version: 1
+name: e2e
 
-[services.web]
-run = %q
-ports = ["web"]
-environment = { E2E_HELPER = "serve" }
-healthcheck = { http = "/" }
+services:
+  web:
+    run: %q
+    ports: [web]
+    environment: { E2E_HELPER: serve }
+    healthcheck: { http: / }
 `, os.Args[0])
-	if err := os.WriteFile(filepath.Join(repo, "spwn.toml"), []byte(toml), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, "spwn.yaml"), []byte(spec), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	env := append(os.Environ(),
@@ -128,25 +129,25 @@ healthcheck = { http = "/" }
 	return &e2e{t: t, bin: bin, dir: dir, repo: repo, env: append(env, gitEnv[len(os.Environ()):]...)}
 }
 
-// dataSpec replaces spwn.toml with one whose service counts up in a data entry.
+// dataSpec replaces spwn.yaml with one whose service counts up in a data entry.
 func (x *e2e) dataSpec() {
 	x.t.Helper()
-	toml := fmt.Sprintf(`version = 1
-name = "e2edata"
+	spec := fmt.Sprintf(`version: 1
+name: e2edata
 
-[services.web]
-run = %q
-ports = ["web"]
-environment = { E2E_HELPER = "serve" }
-healthcheck = { http = "/" }
-
-[services.counter]
-run = %q
-environment = { E2E_HELPER = "write", E2E_FILE = "{{ volumes.store.path }}/n" }
-volumes = ["store"]
-healthcheck = { log = "writing" }
+services:
+  web:
+    run: %q
+    ports: [web]
+    environment: { E2E_HELPER: serve }
+    healthcheck: { http: / }
+  counter:
+    run: %q
+    environment: { E2E_HELPER: write, E2E_FILE: "{{ volumes.store.path }}/n" }
+    volumes: [store]
+    healthcheck: { log: writing }
 `, os.Args[0], os.Args[0])
-	if err := os.WriteFile(filepath.Join(x.repo, "spwn.toml"), []byte(toml), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(x.repo, "spwn.yaml"), []byte(spec), 0o644); err != nil {
 		x.t.Fatal(err)
 	}
 }
@@ -475,22 +476,27 @@ func TestForkThroughCLI(t *testing.T) {
 func TestKilledSnapshotBuild(t *testing.T) {
 	x := newE2E(t)
 	marker := filepath.Join(t.TempDir(), "step-started")
-	toml := fmt.Sprintf(`version = 1
-name = "killbuild"
+	spec := fmt.Sprintf(`version: 1
+name: killbuild
 
-[services.db]
-run = %q
-environment = { E2E_HELPER = "sleep" }
-volumes = ["store"]
+services:
+  db:
+    run: %q
+    environment: { E2E_HELPER: sleep }
+    volumes: [store]
 
-[volumes.store]
-source = "snapshot:seeded"
+volumes:
+  store:
+    source: snapshot:seeded
 
-[snapshots.seeded]
-steps = ["touch %s; [ -n \"$FAST\" ] || sleep 60", "echo seeded > {{ volumes.store.path }}/seed"]
-inputs = ["spwn.toml"]
+snapshots:
+  seeded:
+    steps:
+      - 'touch %s; [ -n "$FAST" ] || sleep 60'
+      - 'echo seeded > {{ volumes.store.path }}/seed'
+    inputs: [spwn.yaml]
 `, os.Args[0], marker)
-	if err := os.WriteFile(filepath.Join(x.repo, "spwn.toml"), []byte(toml), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(x.repo, "spwn.yaml"), []byte(spec), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)

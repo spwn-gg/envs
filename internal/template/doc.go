@@ -1,5 +1,5 @@
 // Package template parses and renders the {{ ns.key }} placeholders used in
-// spwn.toml.
+// spwn.yaml.
 //
 // Responsibility: find the placeholders in a string (Parse), so package config
 // can check every name statically at spwn check time, and substitute dotted

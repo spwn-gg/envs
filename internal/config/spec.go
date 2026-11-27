@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// This file is the typed form of spwn.toml v1 (product_requirements/spec/spwn-toml-v1.md), Compose-shaped since
+// This file is the typed form of spwn.yaml v1 (product_requirements/spec/spwn-yaml-v1.md), Compose-shaped since
 // PRD 014. It is the contract between the parser (feature 001) and every consumer (engine, drivers, hooks,
 // agentctx, mcp). Load returns a Spec with every spec default already applied, so consumers never test for zero
 // values; fields documented as "resolved" are filled by Load from other fields.
@@ -14,9 +14,9 @@ import (
 // post_start and pre_stop); the Spec keeps the flat Ports slice and Volumes map the engine and drivers read, each
 // entry carrying its owning service (PRD 014, internal Spec recommendation).
 
-// Spec is a fully loaded, validated and defaulted spwn.toml.
+// Spec is a fully loaded, validated and defaulted spwn.yaml.
 type Spec struct {
-	// File is the path of the spwn.toml that was loaded; Root is its directory (the worktree root).
+	// File is the path of the spwn.yaml that was loaded; Root is its directory (the worktree root).
 	File string
 	Root string
 
@@ -37,12 +37,12 @@ type Spec struct {
 	// Hooks by point, each in file order. Points with no hooks are absent.
 	Hooks    map[HookPoint][]Hook
 	Services map[string]*Service
-	// Volumes are the named volumes, declared under [volumes.<name>] or implied by a service's volumes entry.
+	// Volumes are the named volumes, declared under volumes.<name> or implied by a service's volumes entry.
 	Volumes map[string]*Volume
 	// Snapshots are golden snapshots, by name.
 	Snapshots map[string]*Snapshot
 	Fork      Fork
-	// Secrets by name, one [secrets.<NAME>] table each.
+	// Secrets by name, one secrets.<NAME> mapping each.
 	Secrets map[string]*Secret
 	EnvFile EnvFile
 	Agent   Agent
@@ -57,7 +57,7 @@ type Spec struct {
 }
 
 // Position returns where key was set, falling back to the nearest ancestor key that was, then to the file's first
-// line; it is how checks outside the parser report a spwn.toml file:line.
+// line; it is how checks outside the parser report a spwn.yaml file:line.
 func (s *Spec) Position(key string) Position {
 	for p := key; ; p = parentPath(p) {
 		if pos, ok := s.Origin[p]; ok {
@@ -167,11 +167,11 @@ type Port struct {
 	// Offset is the fixed position in the env's block (resolved).
 	Offset   int
 	Protocol Protocol
-	// Route is the proxy route name; empty when the port has no route (tcp, or proxy = false).
+	// Route is the proxy route name; empty when the port has no route (tcp, or proxy: false).
 	Route string
 }
 
-// Proxy is the [proxy] table.
+// Proxy is the proxy mapping.
 type Proxy struct {
 	Enabled bool   // default true
 	Domain  string // default "localhost"
@@ -206,7 +206,7 @@ const (
 	OnFailWarn  OnFail = "warn"
 )
 
-// Hook is one [[hooks.<point>]] entry: a command on the host.
+// Hook is one hooks.<point> entry: a command on the host.
 type Hook struct {
 	Point HookPoint
 	// Name defaults to the run string, truncated to 40 characters.
@@ -246,7 +246,7 @@ const (
 	RestartOnFailure Restart = "on-failure"
 )
 
-// Service is a [services.<name>] entry.
+// Service is a services.<name> entry.
 type Service struct {
 	Name   string
 	Driver Driver
@@ -294,7 +294,7 @@ const (
 	PreStop   ServiceHookKind = "pre_stop"
 )
 
-// ServiceHook is one [[services.<name>.post_start]] or [[services.<name>.pre_stop]] entry: a command inside the
+// ServiceHook is one services.<name>.post_start or services.<name>.pre_stop entry: a command inside the
 // service's container.
 type ServiceHook struct {
 	Service string
@@ -328,7 +328,7 @@ const (
 	VolumeSQLite VolumeKind = "sqlite"
 )
 
-// Volume is a named volume: a [volumes.<name>] table (or the defaults, when a service mounts a name with no
+// Volume is a named volume: a volumes.<name> mapping (or the defaults, when a service mounts a name with no
 // table) plus the owner and mount from the one service's volumes entry that names it.
 type Volume struct {
 	Name string
@@ -356,7 +356,7 @@ func (v *Volume) SourceSnapshot() string {
 	return ""
 }
 
-// Snapshot is a [snapshots.<name>] entry.
+// Snapshot is a snapshots.<name> entry.
 type Snapshot struct {
 	Name     string
 	From     string   // "empty" (default) or another snapshot's name
@@ -375,7 +375,7 @@ type Fork struct {
 	RerunCreate bool   // resolved: false for clone, true otherwise, unless set
 }
 
-// Secret is a [secrets.<NAME>] table. Exactly one of Environment, File, Ref and Generate is set.
+// Secret is a secrets.<NAME> mapping. Exactly one of Environment, File, Ref and Generate is set.
 type Secret struct {
 	Name string
 	// Environment is the variable read from the invoking shell; default the secret's own name.
@@ -402,7 +402,7 @@ func (s *Secret) Source() string {
 	return "environment"
 }
 
-// EnvFile is the [env_file] table.
+// EnvFile is the env_file mapping.
 type EnvFile struct {
 	Path        string // default ".spwn/env"
 	Format      string // "dotenv" (default) or "json"
@@ -411,7 +411,7 @@ type EnvFile struct {
 	Secrets []string
 }
 
-// Agent is the [agent] table.
+// Agent is the agent mapping.
 type Agent struct {
 	Tools        []string // default: every tool except env_destroy
 	MaxForks     int      // default 4
@@ -422,7 +422,7 @@ type Agent struct {
 	Notes        string
 }
 
-// Limits is the [limits] table.
+// Limits is the limits mapping.
 type Limits struct {
 	MaxEnvs int // default 8
 	// Active caps how many envs of the repo run at once (PRD 013 FR-1); 0, the default, means no cap and no lock.

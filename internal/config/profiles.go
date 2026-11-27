@@ -73,7 +73,7 @@ func (d *decoder) applyProfiles(s *Spec) {
 		svc := s.Services[name]
 		if cd := d.composeDeps[name]; len(cd) > 0 {
 			// A dependency copied from the Compose file on a service its profile left out goes quietly, as docker
-			// compose leaves it out; only what spwn.toml wrote is an error.
+			// compose leaves it out; only what spwn.yaml wrote is an error.
 			svc.DependsOn = keep(svc.DependsOn, func(n string) bool { _, gone := dropped[n]; return !gone || !cd[n] })
 		}
 		refList("services."+name+".depends_on", svc.DependsOn, isDropped)

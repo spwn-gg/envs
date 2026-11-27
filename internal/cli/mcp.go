@@ -48,7 +48,7 @@ func runMCPOn(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		if spec := c.optionalSpec(ctx); spec != nil {
 			opts.Spec = spec
 		}
-		// Fork, reset and snapshot jobs load the env's own spwn.toml, as `spwn fork` passes it (PRD 015).
+		// Fork, reset and snapshot jobs load the env's own spwn.yaml, as `spwn fork` passes it (PRD 015).
 		if p, err := config.Find(ctx, st.Worktree); err == nil {
 			opts.SpecPath = p
 		}

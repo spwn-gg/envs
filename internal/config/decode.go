@@ -12,7 +12,7 @@ import (
 	"github.com/spwn-gg/envs/internal/compose"
 )
 
-// decoder collects diagnostics for one merged document. file is the main spwn.toml; pos knows every layer.
+// decoder collects diagnostics for one merged document. file is the main spwn.yaml; pos knows every layer.
 type decoder struct {
 	file  string
 	pos   *positions
@@ -39,7 +39,7 @@ func (d *decoder) position(off int) Position {
 	return d.pos.position(off)
 }
 
-// setInMain reports whether path was set by the main file rather than an included base or spwn.local.toml.
+// setInMain reports whether path was set by the main file rather than an included base or spwn.local.yaml.
 func (d *decoder) setInMain(path string) bool {
 	f := d.pos.fileOf(path)
 	return f == "" || f == d.file
@@ -68,7 +68,7 @@ func (d *decoder) warnf(key, format string, args ...any) {
 	d.add(SeverityWarning, key, d.at(key), format, args...)
 }
 
-// tbl reads one TOML table. Every accessor declares its key as known, whether or not it is present, so finish can
+// tbl reads one mapping. Every accessor declares its key as known, whether or not it is present, so finish can
 // report the keys nobody asked for.
 type tbl struct {
 	d     *decoder
@@ -78,7 +78,7 @@ type tbl struct {
 	order []string
 }
 
-// table wraps v, which must be a TOML table or nil. A non-table is reported and treated as empty.
+// table wraps v, which must be a mapping or nil (a key with no value). Anything else is reported and treated as empty.
 func (d *decoder) table(path string, v any) *tbl {
 	t := &tbl{d: d, path: path, known: map[string]bool{}}
 	switch m := v.(type) {
@@ -86,7 +86,7 @@ func (d *decoder) table(path string, v any) *tbl {
 	case map[string]any:
 		t.m = m
 	default:
-		d.errorf(path, "must be a table, got %s", typeName(v))
+		d.errorf(path, "must be a mapping, got %s", typeName(v))
 	}
 	return t
 }
@@ -99,6 +99,10 @@ func (t *tbl) declare(k string) (any, bool) {
 		t.order = append(t.order, k)
 	}
 	v, ok := t.m[k]
+	if v == nil {
+		// A key with no value (`redisdata:`) is the same as no key: the YAML spelling of an empty table (PRD 017 FR-5).
+		return nil, false
+	}
 	return v, ok
 }
 
@@ -251,7 +255,7 @@ func (t *tbl) list(k string) []string {
 	}
 	arr, isArr := v.([]any)
 	if !isArr {
-		t.d.errorf(t.key(k), "must be an array of strings, got %s", typeName(v))
+		t.d.errorf(t.key(k), "must be a list of strings, got %s", typeName(v))
 		return nil
 	}
 	out := make([]string, 0, len(arr))
@@ -273,7 +277,7 @@ func (t *tbl) strMap(k string) map[string]string {
 	}
 	m, isMap := v.(map[string]any)
 	if !isMap {
-		t.d.errorf(t.key(k), "must be a table of strings, got %s", typeName(v))
+		t.d.errorf(t.key(k), "must be a mapping of strings, got %s", typeName(v))
 		return map[string]string{}
 	}
 	out := make(map[string]string, len(m))
@@ -293,7 +297,7 @@ func (t *tbl) sub(k string) *tbl {
 	return t.d.table(t.key(k), v)
 }
 
-// entries returns the table's keys in declaration order (by position in the file), declaring them all.
+// entries returns the mapping's keys in declaration order (by position in the file), declaring them all.
 func (t *tbl) entries() []string {
 	names := make([]string, 0, len(t.m))
 	for n := range t.m {
@@ -319,7 +323,7 @@ func (d *decoder) sortByPosition(parent string, names []string) {
 	})
 }
 
-// finish reports every key of the table that no accessor declared.
+// finish reports every key of the mapping that no accessor declared.
 func (t *tbl) finish() {
 	var unknown []string
 	for k := range t.m {
@@ -350,9 +354,9 @@ func typeName(v any) string {
 	case bool:
 		return "a boolean"
 	case []any:
-		return "an array"
+		return "a list"
 	case map[string]any:
-		return "a table"
+		return "a mapping"
 	case nil:
 		return "nothing"
 	default:

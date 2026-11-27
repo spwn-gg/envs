@@ -29,8 +29,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir "$work/world" && cp "$here/spwn.toml" "$work/world/"
-cd "$work/world" && git init -q && git add spwn.toml && git -c user.name=bench -c user.email=bench@localhost commit -q -m world
+mkdir "$work/world" && cp "$here/spwn.yaml" "$work/world/"
+cd "$work/world" && git init -q && git add spwn.yaml && git -c user.name=bench -c user.email=bench@localhost commit -q -m world
 
 echo "bringing the world up (the first run builds the golden snapshot)..." >&2
 spwn up >"$work/up.out" 2>"$work/up.err" &

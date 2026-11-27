@@ -47,7 +47,7 @@ func jobFake() *fakeD {
 
 func TestForkResetSnapshotRunDaemonJobs(t *testing.T) {
 	f := jobFake()
-	s := mcp.New(mcp.Options{EnvID: "ENV", Spec: specWith(0), Daemon: f, SpecPath: "/wt/spwn.toml"})
+	s := mcp.New(mcp.Options{EnvID: "ENV", Spec: specWith(0), Daemon: f, SpecPath: "/wt/spwn.yaml"})
 	c := serve(t, s)
 	defer func() { c.in.Close(); <-c.served }()
 
@@ -57,7 +57,7 @@ func TestForkResetSnapshotRunDaemonJobs(t *testing.T) {
 	}
 	var fa api.ForkArgs
 	_ = json.Unmarshal(f.reqs[0].Args, &fa)
-	if f.reqs[0].Verb != api.VerbFork || fa.ID != "ENV" || fa.Spec != "/wt/spwn.toml" || fa.Label != "try-migration" || fa.Mode != "shared" {
+	if f.reqs[0].Verb != api.VerbFork || fa.ID != "ENV" || fa.Spec != "/wt/spwn.yaml" || fa.Label != "try-migration" || fa.Mode != "shared" {
 		t.Errorf("fork args = %+v", fa)
 	}
 	if f.reqs[0].Cwd == "" || len(f.reqs[0].Environ) == 0 {
@@ -77,7 +77,7 @@ func TestForkResetSnapshotRunDaemonJobs(t *testing.T) {
 	}
 	var ra api.ResetArgs
 	_ = json.Unmarshal(f.reqs[len(f.reqs)-1].Args, &ra)
-	if f.reqs[len(f.reqs)-1].Verb != api.VerbReset || ra.ID != "ENV" || ra.To != "snap-1" || ra.Spec != "/wt/spwn.toml" {
+	if f.reqs[len(f.reqs)-1].Verb != api.VerbReset || ra.ID != "ENV" || ra.To != "snap-1" || ra.Spec != "/wt/spwn.yaml" {
 		t.Errorf("reset args = %+v", ra)
 	}
 
@@ -100,7 +100,7 @@ func TestForkResetSnapshotRunDaemonJobs(t *testing.T) {
 func TestFailedJobIsAToolError(t *testing.T) {
 	f := &fakeD{reply: func(req api.Request) api.JobEvent {
 		return api.JobEvent{Kind: api.JobFailed, Error: &api.Error{Code: "max_forks",
-			Message: "env aaaa already has 4 live forks ([agent] max_forks); `spwn down --env <slug>` one first"}}
+			Message: "env aaaa already has 4 live forks (agent.max_forks); `spwn down --env <slug>` one first"}}
 	}}
 	c := serve(t, mcp.New(mcp.Options{EnvID: "ENV", Spec: specWith(0), Daemon: f}))
 	defer func() { c.in.Close(); <-c.served }()
@@ -155,11 +155,11 @@ func TestLogsReadsThroughTheEngineWithDefaults(t *testing.T) {
 }
 
 func TestEveryToolSaysHowToScopeAnUnscopedServer(t *testing.T) {
-	c := serve(t, mcp.New(mcp.Options{Unscoped: "no spwn.toml in /tmp", Spec: specWith(1), Daemon: newFake(),
+	c := serve(t, mcp.New(mcp.Options{Unscoped: "no spwn.yaml in /tmp", Spec: specWith(1), Daemon: newFake(),
 		Logs: func(context.Context, string, mcp.LogsInput, io.Writer) error { return nil }}))
 	defer func() { c.in.Close(); <-c.served }()
 	for _, tool := range []string{"env_status", "env_logs", "env_reset", "env_snapshot", "env_fork", "env_lock", "env_unlock"} {
-		if text, isErr := c.tool(tool, nil); !isErr || !strings.Contains(text, "SPWN_ENV_ID") || !strings.Contains(text, "no spwn.toml in /tmp") {
+		if text, isErr := c.tool(tool, nil); !isErr || !strings.Contains(text, "SPWN_ENV_ID") || !strings.Contains(text, "no spwn.yaml in /tmp") {
 			t.Errorf("%s unscoped = %s %v", tool, text, isErr)
 		}
 	}

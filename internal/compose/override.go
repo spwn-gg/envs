@@ -19,7 +19,7 @@ const (
 // OverrideFile is the override's name under the env's state directory.
 const OverrideFile = "compose.override.yml"
 
-// Started is one Compose service the env starts, as spwn.toml and the env resolve it (PRD 010 FR-5).
+// Started is one Compose service the env starts, as spwn.yaml and the env resolve it (PRD 010 FR-5).
 type Started struct {
 	// Name is the service's name in the Compose file, which is also its spwn name.
 	Name string

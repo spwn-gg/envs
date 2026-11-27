@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Agent tools and AGENT.md: spwn docs</title>
-<meta name="description" content="The env-scoped MCP tools an agent gets, the AGENT.md context file, the env file and the [agent] table.">
+<meta name="description" content="The env-scoped MCP tools an agent gets, the AGENT.md context file, the env file and the agent mapping.">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -22,7 +22,7 @@
     </a>
     <nav>
       <a href="./" aria-current="page">Docs</a>
-      <a class="hide-sm" href="spwn-toml.html">spwn.toml</a>
+      <a class="hide-sm" href="spwn-yaml.html">spwn.yaml</a>
       <a class="hide-sm" href="mcp.html">Agent tools</a>
       <a href="https://github.com/spwn-gg/envs">GitHub</a>
       <button class="theme-toggle" type="button" aria-label="Switch theme"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5a6.5 6.5 0 1 0 0 13V1.5z" fill="currentColor"/><circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.4" fill="none"/></svg></button>
@@ -42,7 +42,7 @@
         </ul>
         <h4>Reference</h4>
         <ul>
-          <li><a href="spwn-toml.html">spwn.toml</a></li>
+          <li><a href="spwn-yaml.html">spwn.yaml</a></li>
           <li><a href="cli.html">Command line</a></li>
           <li><a href="mcp.html" aria-current="page">Agent tools and AGENT.md</a></li>
         </ul>
@@ -72,19 +72,19 @@
       <tbody>
         <tr><td><code>env_status</code></td><td>none</td><td>State, services and health, URLs, ports, volumes, snapshot id, secret names, and whether this env holds the lock</td><td>always</td></tr>
         <tr><td><code>env_logs</code></td><td><code>service</code>, <code>lines</code>, <code>grep</code></td><td>Log tail (200 lines by default)</td><td>always</td></tr>
-        <tr><td><code>env_exec</code></td><td><code>service</code>, <code>cmd</code></td><td>Exit code and output of a command run inside a service</td><td>not built yet: not listed by <code>tools/list</code> or named in <code>AGENT.md</code>. What "inside" means for a host-process service is undecided; <code>[agent] exec_services</code> parses but has nothing to limit.</td></tr>
+        <tr><td><code>env_exec</code></td><td><code>service</code>, <code>cmd</code></td><td>Exit code and output of a command run inside a service</td><td>not built yet: not listed by <code>tools/list</code> or named in <code>AGENT.md</code>. What "inside" means for a host-process service is undecided; <code>agent.exec_services</code> parses but has nothing to limit.</td></tr>
         <tr><td><code>env_reset</code></td><td><code>to</code> (optional snapshot id)</td><td>The new status after volumes are restored</td><td>always</td></tr>
         <tr><td><code>env_snapshot</code></td><td><code>name</code></td><td>Snapshot id</td><td>always</td></tr>
-        <tr><td><code>env_fork</code></td><td><code>name</code>, <code>worktree</code> (<code>clone</code> or <code>shared</code>)</td><td>Child env id, worktree path, ports and URLs</td><td>always; at most <code>[agent] max_forks</code> live descendants</td></tr>
-        <tr><td><code>env_lock</code></td><td><code>wait</code> (default true), <code>timeout</code> (default 10m)</td><td><code>state</code> (<code>active</code> or <code>waiting</code>), the holder, queue position, ports and URLs</td><td>when <code>[limits] active ≥ 1</code></td></tr>
-        <tr><td><code>env_unlock</code></td><td>none</td><td><code>state: "parked"</code> and the env that got the slot</td><td>when <code>[limits] active ≥ 1</code></td></tr>
+        <tr><td><code>env_fork</code></td><td><code>name</code>, <code>worktree</code> (<code>clone</code> or <code>shared</code>)</td><td>Child env id, worktree path, ports and URLs</td><td>always; at most <code>agent.max_forks</code> live descendants</td></tr>
+        <tr><td><code>env_lock</code></td><td><code>wait</code> (default true), <code>timeout</code> (default 10m)</td><td><code>state</code> (<code>active</code> or <code>waiting</code>), the holder, queue position, ports and URLs</td><td>when <code>limits.active ≥ 1</code></td></tr>
+        <tr><td><code>env_unlock</code></td><td>none</td><td><code>state: "parked"</code> and the env that got the slot</td><td>when <code>limits.active ≥ 1</code></td></tr>
         <tr><td><code>env_destroy</code></td><td><code>env</code> (self or a child)</td><td>Confirmation</td><td>not built yet: off by default in the spec, and <code>spwn mcp --enable-destroy</code> does not list it until it exists</td></tr>
       </tbody>
     </table>
-    <p><code>[agent] tools</code> narrows the list further. A fork returns a complete new world, not a database branch: the child has its own id, worktree, port block and URL, and the agent can address it with the same tools.</p>
+    <p><code>agent.tools</code> narrows the list further. A fork returns a complete new world, not a database branch: the child has its own id, worktree, port block and URL, and the agent can address it with the same tools.</p>
 
     <h2 id="agent-md">The context file</h2>
-    <p>Most agents won't call a tool they don't know about, but they do read a file that tells them where the API is and how to reset the database. At <code>ready</code>, spwn writes <code>.spwn/AGENT.md</code> (or <code>[agent] context_file</code>). It is byte-identical for the same env, so it diffs cleanly. The default output for a forked env looks like this:</p>
+    <p>Most agents won't call a tool they don't know about, but they do read a file that tells them where the API is and how to reset the database. At <code>ready</code>, spwn writes <code>.spwn/AGENT.md</code> (or <code>agent.context_file</code>). It is byte-identical for the same env, so it diffs cleanly. The default output for a forked env looks like this:</p>
 <pre><code># spwn env k7mq
 
 This worktree runs in its own spwn env `k7mq` (id `01JF…`, project `orders`),
@@ -120,13 +120,13 @@ The `spwn` MCP server acts on this env and its forks only: `env_fork`,
 ## Notes
 
 Run `make test-int` against this env.</code></pre>
-    <p>The Notes section is <code>[agent] notes</code> from your <code>spwn.toml</code>: repo-specific guidance such as which test command reads the env file. <code>[agent] include_in = ["CLAUDE.md"]</code> adds an <code>@.spwn/AGENT.md</code> import line to the files you list, so hosts that read <code>CLAUDE.md</code> pick the context up without you pasting it.</p>
+    <p>The Notes section is <code>agent.notes</code> from your <code>spwn.yaml</code>: repo-specific guidance such as which test command reads the env file. <code>agent.include_in: [CLAUDE.md]</code> adds an <code>@.spwn/AGENT.md</code> import line to the files you list, so hosts that read <code>CLAUDE.md</code> pick the context up without you pasting it.</p>
 
     <h3 id="lock-rule">With the env lock on</h3>
-    <p>When the repo sets <code>[limits] active ≥ 1</code>, the file opens with the lock rule, because an agent that forgets it will test against a parked env:</p>
+    <p>When the repo sets <code>limits.active ≥ 1</code>, the file opens with the lock rule, because an agent that forgets it will test against a parked env:</p>
 <pre><code>## Before you use this env: take the lock
 
-This repo runs at most one env at a time on this machine ([limits] active = 1).
+This repo runs at most one env at a time on this machine (limits.active: 1).
 Other envs are parked: their services are stopped, their data, ports and URLs kept.
 
 - Call `env_lock` before you use the env (run tests, call its URLs, query its
@@ -139,9 +139,9 @@ Other envs are parked: their services are stopped, their data, ports and URLs ke
 - Forks you make while holding the lock share your slot.</code></pre>
 
     <h2 id="env-file">The env file</h2>
-    <p><code>.spwn/env</code> (or <code>[env_file] path</code>, for example <code>.env.local</code> for frameworks that auto-load it) is the other half of the agent surface: the app, the agent's shell and the test runner all read the same values. It always contains <code>SPWN_ENV_ID</code>, <code>SPWN_ENV_SLUG</code>, <code>SPWN_PARENT_ID</code>, <code>SPWN_WORKTREE</code>, both names of every port and one <code>SPWN_URL_&lt;ROUTE&gt;</code> per preview URL, plus your <code>environment</code> entries. Secrets are left out unless named in <code>[env_file] secrets</code>, because agents read files. Containers never see the file: a container's environment is only what its service declares, as in Compose. It is written at <code>ready</code>, named in <code>AGENT.md</code> and <code>spwn status</code>, and removed on <code>down</code>.</p>
+    <p><code>.spwn/env</code> (or <code>env_file.path</code>, for example <code>.env.local</code> for frameworks that auto-load it) is the other half of the agent surface: the app, the agent's shell and the test runner all read the same values. It always contains <code>SPWN_ENV_ID</code>, <code>SPWN_ENV_SLUG</code>, <code>SPWN_PARENT_ID</code>, <code>SPWN_WORKTREE</code>, both names of every port and one <code>SPWN_URL_&lt;ROUTE&gt;</code> per preview URL, plus your <code>environment</code> entries. Secrets are left out unless named in <code>env_file.secrets</code>, because agents read files. Containers never see the file: a container's environment is only what its service declares, as in Compose. It is written at <code>ready</code>, named in <code>AGENT.md</code> and <code>spwn status</code>, and removed on <code>down</code>.</p>
 
-    <h2 id="agent-table">The <code>[agent]</code> table</h2>
+    <h2 id="agent-table">The <code>agent</code> mapping</h2>
     <table>
       <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
       <tbody>
@@ -149,7 +149,7 @@ Other envs are parked: their services are stopped, their data, ports and URLs ke
         <tr><td><code>max_forks</code></td><td><code>4</code></td><td>Live descendants one env may have, to stop runaway fan-out.</td></tr>
         <tr><td><code>exec_services</code></td><td>all non-external services</td><td>Where <code>env_exec</code> may run.</td></tr>
         <tr><td><code>logs_tail</code></td><td><code>200</code></td><td>Default lines for <code>env_logs</code>.</td></tr>
-        <tr><td><code>context_file</code></td><td><code>".spwn/AGENT.md"</code></td><td>Where the context file is written. Never contains secrets.</td></tr>
+        <tr><td><code>context_file</code></td><td><code>.spwn/AGENT.md</code></td><td>Where the context file is written. Never contains secrets.</td></tr>
         <tr><td><code>include_in</code></td><td><code>[]</code></td><td>Files that get an <code>@.spwn/AGENT.md</code> import line.</td></tr>
         <tr><td><code>notes</code></td><td><code>""</code></td><td>Repo-specific guidance appended to the context file.</td></tr>
       </tbody>

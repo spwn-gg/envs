@@ -606,7 +606,7 @@ func (e *Engine) editLock(ctx context.Context, project string, fn func(lk *regis
 
 // Lock acquires the env lock for an env (FR-4): a free slot is granted at once and a parked env resumed; otherwise
 // the env is queued and, with Wait, the call blocks until it is granted and running. Locking a held lock renews it.
-// With [limits].active = 0 it does nothing and reports "none".
+// With limits.active = 0 it does nothing and reports "none".
 func (e *Engine) Lock(ctx context.Context, opts LockOptions) (*LockResult, error) {
 	env, err := e.lookup(ctx, opts.Target.ID, opts.Target.Worktree)
 	if err != nil {
@@ -620,7 +620,7 @@ func (e *Engine) Lock(ctx context.Context, opts LockOptions) (*LockResult, error
 	}
 	res := &LockResult{State: LockNone, Env: env.Slug, Ports: env.Ports, URLs: urls(spec, env, e)}
 	if !lockOn(spec) {
-		logf(opts.Log, "lock     off ([limits] active = 0); %s needs no lock", env.Slug)
+		logf(opts.Log, "lock     off (limits.active: 0); %s needs no lock", env.Slug)
 		return res, nil
 	}
 	active, w, lk, err := e.acquire(ctx, env, spec, opts.Session, opts.Caller, opts.Wait, true)

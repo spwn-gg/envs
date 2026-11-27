@@ -56,7 +56,7 @@ func (c *envCtx) daemonClient(ctx context.Context) (*client.Client, error) {
 		Version: api.BinaryVersion(), Exe: exe, Env: os.Environ()})
 }
 
-// specPath finds the worktree's spwn.toml after loadSpec validated it.
+// specPath finds the worktree's spwn.yaml after loadSpec validated it.
 func (c *envCtx) specPath(ctx context.Context) string {
 	p, _ := config.Find(ctx, c.caller.Cwd)
 	return p

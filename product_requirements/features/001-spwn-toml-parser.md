@@ -1,40 +1,40 @@
-# 001: spwn.toml parser and `spwn check`
+# 001: `spwn.yaml` parser and `spwn check`
 
 **Status:** Done
 **Priority:** P0
 **Owner:** Mark
 **Last updated:** 2026-11-08 (implemented)
 **Requirements:** R1
-**Related:** [spec](../spec/spwn-toml-v1.md), [design §9 `config`, `template`](../../design/001-architecture.md), [002](002-foreground-env-lifecycle.md)
+**Related:** [spec](../spec/spwn-yaml-v1.md), [design §9 `config`, `template`](../../design/001-architecture.md), [002](002-foreground-env-lifecycle.md)
 
 ## Summary
 
-Read a repo's `spwn.toml` into a typed, fully validated spec, and give users `spwn check`, which reports every
+Read a repo's `spwn.yaml` into a typed, fully validated spec, and give users `spwn check`, which reports every
 problem with the file, line and column that caused it. Every other feature consumes the typed spec this produces.
 
 ## Problem / motivation
 
-`spwn.toml` is the product's contract (spec "Overview"). A tech lead adopting spwn (overview workflow 1) needs to
+`spwn.yaml` is the product's contract (spec "Overview"). A tech lead adopting spwn (overview workflow 1) needs to
 find mistakes before an agent hits them mid-task, and the spec promises that unknown template names "fail
 validation at `spwn check`, never at runtime". Without a strict parser, every later feature re-validates its own
 corner of the file and errors surface late, far from the line that caused them.
 
 ## User stories
 
-- As a **tech lead**, I want `spwn check` to tell me exactly which line of `spwn.toml` is wrong and why, so that I
+- As a **tech lead**, I want `spwn check` to tell me exactly which line of `spwn.yaml` is wrong and why, so that I
   can commit a working file in one pass.
 - As an **agent**, I want `spwn check --json` to return structured diagnostics, so that I can fix the file myself.
 - As a **spwn developer**, I want one typed `config.Spec` with defaults applied, so that no other package parses
-  TOML or re-checks references.
+  YAML or re-checks references.
 
 ## Requirements
 
 ### Functional
 
-- **FR-1: Discovery.** `spwn check` with no argument finds `spwn.toml` at the git root of the current worktree
+- **FR-1: Discovery.** `spwn check` with no argument finds `spwn.yaml` at the git root of the current worktree
   (`git rev-parse --show-toplevel`). `spwn check <path>` checks that file. Outside a git repository, it looks in
   the current directory only.
-- **FR-2: Full v1 schema.** Every table and key in the spec decodes into typed Go structs: top-level keys,
+- **FR-2: Full v1 schema.** Every mapping and key in the spec decodes into typed Go structs: top-level keys,
   `[ports]`, `[proxy]`, `[[hooks.*]]` for all eight hook points, `[services]` (all four drivers), `[compose]`,
   `[data]`, `[snapshots]`, `[fork]`, `[secrets]`, `[env_file]`, `[agent]`, `[limits]`, `[profiles]`,
   `[integrations]` and `[remote]`. `check` accepts every valid v1 file even where the runtime feature ships later.
@@ -64,30 +64,30 @@ corner of the file and errors surface late, far from the line that caused them.
   Context-only names are allowed only where the spec defines them: `{{ route }}` and `{{ domain }}` in
   `proxy.host`, `{{ ref }}` in `secrets.run`, `{{ name }}` in `compose.project`.
 - **FR-11: Positions.** Every diagnostic carries the file, line and column of the offending key (or of the value,
-  for template errors). TOML syntax errors carry the parser's position.
+  for template errors). YAML syntax errors carry the parser's position.
 - **FR-12: Disabling with `false`.** `services.<name> = false` in the base file is accepted with a warning that it
-  only makes sense in a profile or `spwn.local.toml`, and the service is dropped from the typed spec.
-- **FR-13: Layers deferred.** `[profiles.<name>]` tables and `spwn.local.toml` are parsed and checked for known
+  only makes sense in a profile or `spwn.local.yaml`, and the service is dropped from the typed spec.
+- **FR-13: Layers deferred.** `[profiles.<name>]` tables and `spwn.local.yaml` are parsed and checked for known
   top-level keys only; merging them is R22 (P1). `extends` is an error ("not supported in this version"), since
   silently ignoring a base file would produce a wrong spec. `[remote]` is parsed and ignored, as the spec says.
 - **FR-14: Output.** Human output, one diagnostic per line, sorted by file then position:
-  `spwn.toml:41:1: error: services.worker.depends_on: unknown service "wrker" (did you mean "worker"?)`.
+  `spwn.yaml:41:1: error: services.worker.depends_on: unknown service "wrker" (did you mean "worker"?)`.
   `--json` prints `{"ok": bool, "diagnostics": [{severity, key, message, file, line, column}]}`.
 - **FR-15: Exit codes.** 0 when there are no errors (warnings allowed), 1 when there is at least one error, 2 for
-  usage errors or when no `spwn.toml` is found.
+  usage errors or when no `spwn.yaml` is found.
 
 ### Non-functional
 
 - **NFR-1:** `config.Load` does no I/O beyond reading the config files and running `git rev-parse` for discovery.
 - **NFR-2:** `spwn check` on the spec's full example completes in under 100 ms.
 - **NFR-3:** All diagnostics are collected in one pass; the parser never stops at the first error.
-- **NFR-4:** Dependencies: `github.com/pelletier/go-toml/v2` only (its `unstable` parser for positions).
+- **NFR-4:** Dependencies: `go.yaml.in/yaml/v4` only (positions from its node tree). Until PRD 017 (2026-11-27) this was `github.com/pelletier/go-toml/v2` with its `unstable` parser.
 
 ## Interface
 
 ```bash
-spwn check                    # find spwn.toml at the git root and validate it
-spwn check path/to/spwn.toml  # validate a specific file
+spwn check                    # find spwn.yaml at the git root and validate it
+spwn check path/to/spwn.yaml  # validate a specific file
 spwn check --json             # structured diagnostics
 ```
 
@@ -104,7 +104,7 @@ Verified by the named tests (`go test -race ./...`) and a manual run of the buil
 - [x] The spec's minimal example and full example pass `spwn check` with zero errors. (`TestExamplesPass`,
       `TestCheckExitCodes`; manual run)
 - [x] Each FR-4 to FR-10 rule has at least one table-driven fixture that fails with the expected key, message and
-      position. (`TestDiagnostics`, about 60 cases. The fixtures are inline TOML in the table, written to a temp
+      position. (`TestDiagnostics`, about 60 cases. The fixtures are inline YAML in the table, written to a temp
       dir, rather than files under `internal/config/testdata/`; see decisions.)
 - [x] A file with five independent errors reports all five in one run. (`TestAllErrorsInOnePass`)
 - [x] A misspelled key and a misspelled service name each get a "did you mean" suggestion. (`TestDiagnostics`:
@@ -112,7 +112,7 @@ Verified by the named tests (`go test -race ./...`) and a manual run of the buil
 - [x] A template `{{ secrets.STRIPE_KEY }}` in a service whose `secrets` list lacks it is an error at its line.
       (`TestDiagnostics`: "secret not in list")
 - [x] `--json` output matches a golden file for a fixture with errors and warnings. (`TestCheckJSONGolden`)
-- [x] Exit codes are 0, 1 and 2 for a valid file, an invalid file, and a directory with no `spwn.toml`.
+- [x] Exit codes are 0, 1 and 2 for a valid file, an invalid file, and a directory with no `spwn.yaml`.
       (`TestCheckExitCodes`, `TestCheckFindsFileFromWorkingDirectory`)
 - [x] Every default listed in the spec is asserted in a test against the typed `Spec` of the minimal example.
       (`TestMinimalDefaults`, `TestFullExampleResolved`)
@@ -122,7 +122,7 @@ NFR-2 measured manually: ten `spwn check` runs of the full example took 0.22 s i
 
 ## Out of scope
 
-- Merging profiles and `spwn.local.toml` (R22, P1); `extends`.
+- Merging profiles and `spwn.local.yaml` (R22, P1); `extends`.
 - Rendering templates with runtime values (feature 002 renders; this feature only validates names).
 - Reading Compose files to check that `compose = "<service>"` exists in them (feature for R4).
 - Checking that images exist, ports are free, or the filesystem supports a fork strategy (that is `doctor`).
@@ -131,19 +131,23 @@ NFR-2 measured manually: ten `spwn check` runs of the full example took 0.22 s i
 
 - Empty file: error "version is required".
 - `version = 2`: a single error naming the supported version; nothing else is checked.
-- Inline tables vs dotted keys for the same table (`ready = { http = "/" }` vs `[services.api.ready]`) decode the
+- Flow and block style for the same mapping (`healthcheck: { http: / }` vs a block `healthcheck:` mapping) decode the
   same way and report positions of whichever form was used.
-- A template inside a TOML multi-line string reports the line of the expression, not of the string's start.
+- A template inside a YAML block scalar reports the line of the expression, not of the scalar's start.
 - `{{` with no closing `}}` is an error; a literal `{{` is written `{{ "{{" }}`. (See open question 2.)
 - Non-UTF-8 file: error at the first invalid byte.
-- `spwn.toml` that is a symlink: followed; positions report the path as given.
+- `spwn.yaml` that is a symlink: followed; positions report the path as given.
 
 ## Open questions / decisions
+
+- **2026-11-27:** the file format changed from TOML to YAML with [PRD 017](017-yaml-file-format.md): the file is
+  `spwn.yaml`, read with `go.yaml.in/yaml/v4`; the schema and every rule above are unchanged. TOML wording in the
+  dated decisions below is history.
 
 - **2026-11-12:** the schema moved to the Compose shape with [PRD 014](014-compose-shaped-schema.md); the key names in
   the requirements above are the earlier ones (`[ports.*]` → `services.*.ports`, `[data.*]` → `[volumes.*]`,
   `ready` → `healthcheck`, `env` → `environment`, the boolean `secrets` → a `secrets` list, `[profiles.*]` and `extends` →
-  `include` and `spwn.local.toml`). `internal/config` implements the new shape; FR-13's layering landed with 014.
+  `include` and `spwn.local.yaml`). `internal/config` implements the new shape; FR-13's layering landed with 014.
 
 - **Decision (2026-11-08):** unknown keys are errors, not warnings. `version` is pinned, so a key spwn does not
   know is a typo or a newer spec, and either deserves a stop. Revisit if v1.x adds keys.
@@ -154,7 +158,7 @@ NFR-2 measured manually: ten `spwn check` runs of the full example took 0.22 s i
   table keeps each input next to its expected key, line and column.
 - **Decision (2026-11-08):** `FormatDiagnostic` omits the `key:` part when a diagnostic has no key (TOML syntax
   errors), instead of printing `error: : message`.
-- **Decision (2026-11-08):** `spwn check` also checks an existing `spwn.local.toml` for known top-level keys and
+- **Decision (2026-11-08):** `spwn check` also checks an existing `spwn.local.yaml` for known top-level keys and
   warns that it is not applied yet (R22). `Load` with a profile returns an error diagnostic naming R22.
 - **Decision (2026-11-08):** `name` must be lowercase letters, digits and dashes, since it ends up in URLs and
   Compose project names; when unset, the directory name is normalised to that form.

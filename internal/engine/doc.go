@@ -13,7 +13,7 @@
 //     assumes one writer at a time for a given env.
 //   - Every spawned process and hook runs with the caller's environment
 //     carried on the request, never the host process's.
-//   - Limits ([limits].max_envs, [agent].max_forks) are checked before
+//   - Limits (limits.max_envs, agent.max_forks) are checked before
 //     anything is allocated.
 //   - Secrets are resolved through SecretSource at spawn time and handed to
 //     processes as environment only; they are never written to disk, stored

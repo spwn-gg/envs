@@ -216,7 +216,7 @@ func TestServeInitializeAndToolList(t *testing.T) {
 			}
 			_, _ = c.in.Write([]byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}` + "\n"))
 			names := toolNames(c.call("tools/list", map[string]any{}))
-			// [agent].tools order, minus env_exec (not built, PRD 015 FR-7) and the lock tools while active = 0.
+			// agent.tools order, minus env_exec (not built, PRD 015 FR-7) and the lock tools while active = 0.
 			want := []string{"env_status", "env_logs", "env_reset", "env_snapshot", "env_fork"}
 			if active == 1 {
 				want = append(want, "env_lock", "env_unlock")
@@ -322,7 +322,7 @@ func TestServeLockLostAndUnlockAndUnscoped(t *testing.T) {
 	c.in.Close()
 	<-c.served
 
-	u := mcp.New(mcp.Options{Unscoped: "no spwn.toml in /tmp", Spec: specWith(1), Daemon: f})
+	u := mcp.New(mcp.Options{Unscoped: "no spwn.yaml in /tmp", Spec: specWith(1), Daemon: f})
 	uc := serve(t, u)
 	if text, isErr := uc.tool("env_status", nil); !isErr || !strings.Contains(text, "SPWN_ENV_ID") {
 		t.Errorf("unscoped: %s %v", text, isErr)

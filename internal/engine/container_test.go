@@ -203,12 +203,12 @@ func TestPostStartAndPreStop(t *testing.T) {
 	spec.Fork = config.Fork{Worktree: "shared", Branch: "spwn/{{ env.slug }}"}
 	pg := spec.Services["postgres"]
 	pg.PostStart = []config.ServiceHook{{Service: "postgres", Kind: config.PostStart, Name: "schema",
-		Command: `psql -p {{ ports.pg }} -c 'create table t' # schema`, Inputs: []string{"spwn.toml"},
+		Command: `psql -p {{ ports.pg }} -c 'create table t' # schema`, Inputs: []string{"spwn.yaml"},
 		Timeout: time.Minute, OnFail: config.OnFailAbort, Environment: map[string]string{"PGUSER": "app"}}}
 	pg.PreStop = []config.ServiceHook{{Service: "postgres", Kind: config.PreStop, Name: "flush",
 		Command: "psql -c CHECKPOINT # flush", Timeout: time.Minute, OnFail: config.OnFailAbort}}
 	spec.Services["redis"].DependsOn = []string{"postgres"}
-	if err := os.WriteFile(filepath.Join(root, "spwn.toml"), []byte("version = 1\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "spwn.yaml"), []byte("version: 1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
@@ -478,8 +478,8 @@ func hasVar(env, name string) bool {
 }
 
 // TestContainerEnvironmentScoped and TestHostEnvironmentIncludesEnvFile are PRD 014 FR-16: a container gets its
-// environment, its own ports, the automatic variables and its listed secrets and nothing from [env_file]; a host
-// process and a host hook get [env_file] and every port.
+// environment, its own ports, the automatic variables and its listed secrets and nothing from `env_file`; a host
+// process and a host hook get `env_file` and every port.
 func TestContainerEnvironmentScoped(t *testing.T) {
 	e, f := containerEngine(t)
 	root := t.TempDir()
@@ -549,11 +549,11 @@ func TestHostEnvironmentIncludesEnvFile(t *testing.T) {
 }
 
 // TestSecretsPerTarget is PRD 014 FR-17: a target gets exactly the secrets its list names; a declared secret nobody
-// lists resolves but reaches no process; [env_file] secrets reach host processes through the env file.
+// lists resolves but reaches no process; `env_file` secrets reach host processes through the env file.
 func TestSecretsPerTarget(t *testing.T) {
 	e, f := containerEngine(t)
 	root := t.TempDir()
-	gitRepo(t, root) // [env_file] secrets need a path git ignores (PRD 016 FR-4)
+	gitRepo(t, root) // `env_file` secrets need a path git ignores (PRD 016 FR-4)
 	spec := fullishSpec(root)
 	for _, n := range []string{"A", "B", "C", "D"} {
 		addSecret(spec, n, "SRC_"+n)
@@ -596,7 +596,7 @@ func TestSecretsPerTarget(t *testing.T) {
 	if !hasLine(string(create), "SRC_D=vd") {
 		t.Errorf("the caller's own variables still reach host hooks")
 	}
-	// The env file carries the secret [env_file] lists and nothing else's (PRD 016 FR-4).
+	// The env file carries the secret `env_file` lists and nothing else's (PRD 016 FR-4).
 	envFile, _ := os.ReadFile(filepath.Join(root, ".spwn", "env"))
 	if !hasLine(string(envFile), "C=vc") || hasVar(string(envFile), "A") || hasVar(string(envFile), "B") || hasVar(string(envFile), "D") {
 		t.Errorf("env file secrets:\n%s", envFile)

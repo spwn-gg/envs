@@ -9,7 +9,7 @@ import (
 
 // This file is PRD 010's half of the parser: a Compose file in include is loaded exactly as docker compose loads it
 // (package compose), and its services appear in the Spec by their Compose names with Driver compose. A
-// [services.<name>] table of that name adds spwn's common keys to the service; [volumes.<name>] adds fork settings
+// services.<name> mapping of that name adds spwn's common keys to the service; volumes.<name> adds fork settings
 // to a Compose named volume, whose owner and mount come from the Compose file. Published ports are remapped into the
 // env's block and named after the service (`db`, then `db-5433` for a second one) unless the service's ports array
 // names them.
@@ -29,7 +29,7 @@ func (d *decoder) describeCompose() string {
 	return d.compose.FileList()
 }
 
-// composePos is the key path diagnostics about a Compose service are placed at: its [services.<name>] table when
+// composePos is the key path diagnostics about a Compose service are placed at: its services.<name> mapping when
 // the file has one, else the include entry that brought the Compose file in.
 func (d *decoder) composePos(path string) string {
 	if _, ok := d.pos.keys[path]; ok {
@@ -40,7 +40,7 @@ func (d *decoder) composePos(path string) string {
 
 // decodeCompose adds the project's services to s, fills every compose service from the Compose file (depends_on,
 // profiles, health check), names the published ports no ports array named, checks the ports a ports array did name,
-// and gives [volumes.<name>] tables of Compose named volumes their owner and mount. It returns the ports it named.
+// and gives volumes.<name> mappings of Compose named volumes their owner and mount. It returns the ports it named.
 func (d *decoder) decodeCompose(s *Spec) []portDecl {
 	p := d.compose
 	if p == nil {

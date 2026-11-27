@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// The env file (PRD 016): the env's identity, ports and [env_file].environment as KEY=value, so the shell, test
+// The env file (PRD 016): the env's identity, ports and env_file.environment as KEY=value, so the shell, test
 // runners, frameworks that load .env files and the agent see what spwn gives host processes.
 
 // EnvVar is one entry of the env file. Order is kept in the dotenv form.
@@ -87,7 +87,7 @@ func WriteEnvFile(path string, content []byte, mode os.FileMode) error {
 	cur, err := os.ReadFile(path)
 	switch {
 	case err == nil && !IsEnvFile(cur):
-		return fmt.Errorf("%s exists and was not written by spwn: choose another [env_file] path or remove the file", path)
+		return fmt.Errorf("%s exists and was not written by spwn: choose another env_file path or remove the file", path)
 	case err == nil && bytes.Equal(cur, content):
 		return os.Chmod(path, mode)
 	case err != nil && !os.IsNotExist(err):

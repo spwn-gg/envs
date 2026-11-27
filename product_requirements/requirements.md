@@ -10,7 +10,7 @@ P0 ships in the 4-week validation release; P1 completes v1.0; P2 is the team ser
 
 | ID | Requirement | Priority | Change from v0.1 |
 | --- | --- | --- | --- |
-| R1 | Parse `spwn.toml` v1; `spwn check` reports errors with file and line | P0 | — |
+| R1 | Parse `spwn.yaml` v1; `spwn check` reports errors with file and line | P0 | — |
 | R2 | Port block per env; named ports exported as env vars; registry | P0 | — |
 | R3 | Process driver with `depends_on` ordering and readiness checks | P0 | Container driver split out to P1 in v0.1 (and back, R16). `stage` was replaced by `depends_on` plus the provision default in the Compose-shaped schema (2026-11-12, PRD 014) |
 | R4 | Compose override driver via compose-go: per-env project, port remap, volume swap | P0 | — |
@@ -22,7 +22,7 @@ P0 ships in the 4-week validation release; P1 completes v1.0; P2 is the team ser
 | R10 | `.spwn/AGENT.md` and `.spwn/env` written at `ready`; AGENT.md says when to fork or reset | P0 | — |
 | R11 | Claude Code install: `WorktreeCreate`/`WorktreeRemove` hooks and `.mcp.json` entry | P0 | — |
 | R12 | Herdr plugin: an env per pane, env health in the sidebar | P0 | Moved up from P1 |
-| R13 | `spwn init` drafts a `spwn.toml` from an existing Compose file | P0 | — |
+| R13 | `spwn init` drafts a `spwn.yaml` from an existing Compose file | P0 | — |
 | R14 | Minimal preview: port map plus one `*.localhost` URL per env | P0 | Trimmed |
 | R15 | Public benchmark harness: world fork against Layerbase, PGX/PG18, workz and Coasts | P0 | New |
 | R16 | Container driver | P0 | Moved down to P1 in v0.1, then back to P0 on 2026-11-08 (user; design decision 10): stateful services default to images. PRD 006 |
@@ -31,13 +31,13 @@ P0 ships in the 4-week validation release; P1 completes v1.0; P2 is the team ser
 | R19 | Worktree fork modes `clone`, `branch`, `shared`; `pre_fork`/`post_fork` hooks | P1 | — |
 | R20 | App runtime secrets: one provider plus env vars; never returned over MCP | P1 | Trimmed from four providers |
 | R21 | `idle` and `ttl` reaper; `max_envs` and `max_forks` limits | P1 (limits: P0) | The limits moved to P0 on 2026-11-10 (user, after the resource review): without them an agent that keeps forking adds full stacks until the machine runs out. The reaper stays P1 |
-| R22 | Cursor integration and `env_exec` | P1 | Profiles and `spwn.local.toml` shipped in P0 with PRD 014; `env_snapshot` moved to R9 with PRD 015 |
+| R22 | Cursor integration and `env_exec` | P1 | Profiles and `spwn.local.yaml` shipped in P0 with PRD 014; `env_snapshot` moved to R9 with PRD 015 |
 | R23 | Team server: remote placement, warm pools, shared snapshot registry, audit log | P2 | SSO and quotas split out |
 | R24 | SSO, quotas and authenticated preview URLs, only when a pilot requires them | P2 | Coder already covers SSO |
 | R25 | More secrets providers (Doppler, Infisical, Vault) | P2 | Moved down |
 | R26 | Remote data drivers: Neon or Xata branches for teams with cloud per-PR environments | P2 | New |
 | R27 | Import `devcontainer.json`; documented Tilt recipe | P2 | — |
-| R28 | Env lock: `[limits] active` caps running envs per repo; `env_lock`/`env_unlock` park and resume envs with data, ports and URL kept | P1 | New on 2026-11-11 (user): two worktrees cost two stacks of memory; only stopping services with data kept gives it back. PRD 013 |
+| R28 | Env lock: `limits.active` caps running envs per repo; `env_lock`/`env_unlock` park and resume envs with data, ports and URL kept | P1 | New on 2026-11-11 (user): two worktrees cost two stacks of memory; only stopping services with data kept gives it back. PRD 013 |
 
 ## Non-functional requirements
 
@@ -57,7 +57,7 @@ The targets below are goals to benchmark against during the validation release, 
 
 ## Architecture
 
-spwn is one binary with two front doors: the CLI that hosts call and the MCP server the agent calls. Both drive the same engine, which reads `spwn.toml`. The drivers do the work, and the team server attaches later through `[remote]` without changing the file.
+spwn is one binary with two front doors: the CLI that hosts call and the MCP server the agent calls. Both drive the same engine, which reads `spwn.yaml`. The drivers do the work, and the team server attaches later through `remote` without changing the file.
 
 > _Diagram not included in this export: spwn architecture · hosts, binary, runtime. Add it here when available._
 

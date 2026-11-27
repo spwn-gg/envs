@@ -36,23 +36,26 @@ func TestKill9ThenDoctorFix(t *testing.T) {
 	}{
 		{name: "up after allocation", spec: func(x *e2e, m string) {
 			x.dataSpec()
-			x.appendSpec("\n[[hooks.create]]\nrun = %q\n", waitLoop(m))
+			x.appendSpec("\nhooks:\n  create:\n    - run: %q\n", waitLoop(m))
 		}, verb: []string{"up"}},
 		{name: "golden build", spec: func(x *e2e, m string) {
-			x.writeSpec(fmt.Sprintf(`version = 1
-name = "crashbuild"
+			x.writeSpec(fmt.Sprintf(`version: 1
+name: crashbuild
 
-[services.db]
-run = %q
-environment = { E2E_HELPER = "sleep" }
-volumes = ["store"]
+services:
+  db:
+    run: %q
+    environment: { E2E_HELPER: sleep }
+    volumes: [store]
 
-[volumes.store]
-source = "snapshot:seeded"
+volumes:
+  store:
+    source: snapshot:seeded
 
-[snapshots.seeded]
-steps = [%q]
-inputs = ["spwn.toml"]
+snapshots:
+  seeded:
+    steps: [%q]
+    inputs: [spwn.yaml]
 `, os.Args[0], waitLoop(m)))
 		}, verb: []string{"up"}},
 		{name: "fork pause", spec: func(x *e2e, _ string) { x.dataSpec() }, setup: [][]string{{"up"}},
@@ -155,16 +158,16 @@ inputs = ["spwn.toml"]
 	}
 }
 
-func (x *e2e) writeSpec(toml string) {
+func (x *e2e) writeSpec(spec string) {
 	x.t.Helper()
-	if err := os.WriteFile(filepath.Join(x.repo, "spwn.toml"), []byte(toml), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(x.repo, "spwn.yaml"), []byte(spec), 0o644); err != nil {
 		x.t.Fatal(err)
 	}
 }
 
 func (x *e2e) appendSpec(format string, args ...any) {
 	x.t.Helper()
-	b, err := os.ReadFile(filepath.Join(x.repo, "spwn.toml"))
+	b, err := os.ReadFile(filepath.Join(x.repo, "spwn.yaml"))
 	if err != nil {
 		x.t.Fatal(err)
 	}

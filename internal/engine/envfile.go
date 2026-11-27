@@ -18,7 +18,7 @@ import (
 
 // The env file (PRD 016): written at ready next to AGENT.md, removed on down.
 
-// envFilePath is where the env's env file goes (FR-2): [env_file].path under the worktree, or a shared-worktree
+// envFilePath is where the env's env file goes (FR-2): env_file.path under the worktree, or a shared-worktree
 // child's own state directory, since two envs cannot own one file.
 func envFilePath(spec *config.Spec, env *registry.Env) string {
 	if env.ForkMode == "shared" {
@@ -50,7 +50,7 @@ func envFileDisplayPath(env *registry.Env) string {
 }
 
 // envFileVars is the file's content (FR-3): the variables a host process receives from spwn, in order (ids, ports,
-// preview URLs), then [env_file].environment and the secrets it lists. A later entry replaces an earlier one with the same key, in
+// preview URLs), then env_file.environment and the secrets it lists. A later entry replaces an earlier one with the same key, in
 // place, so `environment` can override an automatic variable.
 func (s *Session) envFileVars(env *registry.Env) ([]agentctx.EnvVar, error) {
 	var out []agentctx.EnvVar
@@ -139,7 +139,7 @@ func gitIgnores(ctx context.Context, worktree, path string) error {
 	case err == nil:
 		return nil
 	case errors.As(err, &exit) && exit.ExitCode() == 1:
-		return fmt.Errorf("[env_file] lists secrets but git does not ignore %s: add it to .gitignore, or drop [env_file] secrets", rel)
+		return fmt.Errorf("env_file lists secrets but git does not ignore %s: add it to .gitignore, or drop env_file secrets", rel)
 	default:
 		return fmt.Errorf("checking that git ignores %s (an env file with secrets must not be committed): %v %s",
 			rel, err, strings.TrimSpace(stderr.String()))

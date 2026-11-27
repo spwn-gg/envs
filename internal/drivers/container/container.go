@@ -149,7 +149,7 @@ func (d *Driver) EnsureNetwork(ctx context.Context, cliEnv []string, name string
 		used = append(used, cand)
 	}
 	return fmt.Errorf("creating network %s: no free /24 left in the network pool %s; `spwn doctor` finds leftover "+
-		"spwn networks, or set network_pool in spwn's config.toml to a larger range", name, d.pool)
+		"spwn networks, or set network_pool in spwn's config.yaml to a larger range", name, d.pool)
 }
 
 // usedSubnets lists the IPv4 subnets of every network Docker has. Errors yield what is known; Docker's overlap

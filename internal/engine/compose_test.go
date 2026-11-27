@@ -55,16 +55,18 @@ func composeEngine(t *testing.T) (*Engine, *drivertest.Fake) {
 
 // composeWorld writes the Compose fixture and .env into root and returns the spec config.Load would build for
 //
-//	include = ["docker-compose.yml"]
-//	[services.postgres]
-//	ports = ["pg:5432/tcp"]
-//	environment = { APP_SECRET = "{{ secrets.STRIPE_KEY }}", POSTGRES_DB = "orders" }
-//	secrets = ["STRIPE_KEY"]
-//	healthcheck = { cmd = "pg_isready -h 127.0.0.1 -p {{ ports.pg }}" }
-//	[services.api]
-//	healthcheck = { log = "ready" }
-//	[volumes.pgdata]
-//	url = "postgres://postgres:bench@{{ services.postgres.host }}:{{ ports.pg }}/orders"
+//	include: [docker-compose.yml]
+//	services:
+//	  postgres:
+//	    ports: ["pg:5432/tcp"]
+//	    environment: { APP_SECRET: "{{ secrets.STRIPE_KEY }}", POSTGRES_DB: orders }
+//	    secrets: [STRIPE_KEY]
+//	    healthcheck: { cmd: "pg_isready -h 127.0.0.1 -p {{ ports.pg }}" }
+//	  api:
+//	    healthcheck: { log: ready }
+//	volumes:
+//	  pgdata:
+//	    url: "postgres://postgres:bench@{{ services.postgres.host }}:{{ ports.pg }}/orders"
 //
 // with the api's published port auto-named "api" and the postgres's second one "postgres-5433", and the worker
 // started with no health check.
