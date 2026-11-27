@@ -778,9 +778,17 @@ func (s *Session) waitReady(ctx context.Context, svc *config.Service, ds drivers
 		return err
 	}
 	cctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	// The exit watcher and the probes are this step's goroutines: cancel them and wait for them before
+	// returning, so nothing of a service's start outlives the step (or races with what comes after it).
+	var wg sync.WaitGroup
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
 	exited := make(chan int, 1)
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		code, err := s.e.driverFor(ds).Wait(cctx, ds)
 		if err == nil {
 			exited <- code
@@ -788,7 +796,11 @@ func (s *Session) waitReady(ctx context.Context, svc *config.Service, ds drivers
 	}()
 	errs := make(chan error, len(checks))
 	for _, c := range checks {
-		go func() { errs <- probe.Wait(cctx, c) }()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- probe.Wait(cctx, c)
+		}()
 	}
 	for range checks {
 		select {
