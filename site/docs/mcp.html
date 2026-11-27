@@ -78,7 +78,7 @@
         <tr><td><code>env_fork</code></td><td><code>name</code>, <code>worktree</code> (<code>clone</code> or <code>shared</code>)</td><td>Child env id, worktree path, ports and URLs</td><td>always; at most <code>[agent] max_forks</code> live descendants</td></tr>
         <tr><td><code>env_lock</code></td><td><code>wait</code> (default true), <code>timeout</code> (default 10m)</td><td><code>state</code> (<code>active</code> or <code>waiting</code>), the holder, queue position, ports and URLs</td><td>when <code>[limits] active ≥ 1</code></td></tr>
         <tr><td><code>env_unlock</code></td><td>none</td><td><code>state: "parked"</code> and the env that got the slot</td><td>when <code>[limits] active ≥ 1</code></td></tr>
-        <tr><td><code>env_destroy</code></td><td><code>env</code> (self or a child)</td><td>Confirmation</td><td>only with <code>spwn mcp --enable-destroy</code></td></tr>
+        <tr><td><code>env_destroy</code></td><td><code>env</code> (self or a child)</td><td>Confirmation</td><td>not built yet: off by default in the spec, and <code>spwn mcp --enable-destroy</code> does not list it until it exists</td></tr>
       </tbody>
     </table>
     <p><code>[agent] tools</code> narrows the list further. A fork returns a complete new world, not a database branch: the child has its own id, worktree, port block and URL, and the agent can address it with the same tools.</p>

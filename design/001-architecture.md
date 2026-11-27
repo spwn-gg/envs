@@ -325,8 +325,9 @@ ordering with a probe hook (`claude --worktree probe`) before freezing `install`
 
 The Herdr plugin and the benchmark harness are separate public repositories. What this module owns is the JSON
 contract they consume: `spwn list --json`, `spwn status --json`, `spwn up --json` and the job stream. The
-`testdata/bench-world/` fixture (Go API, worker, Postgres, Redis, uploads dir) is shared by the benchmark and the
-integration tests so both measure the same world.
+`testdata/bench-world/` fixture (Postgres, Redis, an nginx container standing in for the API and owning the uploads
+volume, and a pgbench load generator, every service an image) is shared by the benchmark and the integration tests
+so both measure the same world.
 
 ## 9. Packages
 
@@ -368,7 +369,7 @@ All application code is under `internal/`; `pkg/` stays empty until something mu
 | `github.com/pelletier/go-toml/v2` | TOML decoding; its `unstable` parser exposes key positions for file:line diagnostics (R1). |
 | `github.com/compose-spec/compose-go/v2` | Reads Compose files exactly as Docker does (R4, mandated). |
 | `go.yaml.in/yaml/v4` | compose-go's own YAML parser, so no new module; `scaffold` reads service order and uninterpolated `environment` values with it, which compose-go's model does not keep (R13), and the test runtime reads the override's labels. |
-| `github.com/modelcontextprotocol/go-sdk` | The official MCP Go SDK; stdio transport (R9). |
+| `github.com/modelcontextprotocol/go-sdk` | Allowed for the MCP stdio transport (R9) but not in `go.mod`: decision 21 keeps the transport on the standard library until the SDK earns its modules. |
 | `golang.org/x/sys/unix` | `clonefile`, `FICLONE`, `flock`, `Setpgid`, process start time. |
 
 Everything else is the standard library. ULIDs are hand-rolled (26 characters, Crockford base32). Containers use
@@ -522,7 +523,7 @@ Seven milestones. Milestones 1 and 2 are done on macOS; the order after them cha
 | 3 | **Container driver** (done). `image` services, data entries as bind mounts, fork pause through `docker pause`, readiness, checkpoints and `in` hooks inside containers; the bench world and the Postgres test move to images; the containerized test runner. Feature PRD [006](../product_requirements/features/006-container-driver.md) | `drivers/container`, `drivers` (`Runtime`), `engine`, `data/pg`, `testdata/ci` | R16 |
 | 4 | **Daemon** (done). Socket API, jobs, supervisor with adoption, proxy; `up` detaches, `--foreground` keeps today's behaviour; `doctor`. (The idle/TTL reaper is R21, P1.) Feature PRDs [007](../product_requirements/features/007-daemon.md), [008](../product_requirements/features/008-preview-proxy.md), [009](../product_requirements/features/009-doctor.md) | `api`, `job`, `daemon`, `proxy`, `client`, `doctor` | R14, NFR reliability |
 | 5 | **Compose and adoption** (in progress: built and verified against Docker on the earlier schema on 2026-11-11, ported to the Compose-shaped schema on 2026-11-27; the Docker runs are to be repeated). Compose override driver, `spwn init`. Feature PRDs [010](../product_requirements/features/010-compose-driver.md), [011](../product_requirements/features/011-spwn-init.md) | `compose`, `drivers/compose`, `scaffold` | R4, R13 |
-| 6 | **Agent surface** (in progress: the R9 tools `env_status`, `env_logs`, `env_reset`, `env_snapshot`, `env_fork` and AGENT.md are served, PRD 013 and [015](../product_requirements/features/015-mcp-env-tools.md); `.spwn/env` (R10) and `env_exec` are open). MCP server, context files, `env_fork` over jobs | `mcp`, `agentctx`, `logtail` | R9, R10 |
+| 6 | **Agent surface** (done for R9 and R10: the tools `env_status`, `env_logs`, `env_reset`, `env_snapshot`, `env_fork` and AGENT.md are served, PRD 013 and [015](../product_requirements/features/015-mcp-env-tools.md); `.spwn/env` is written at `ready`, [016](../product_requirements/features/016-env-file.md). `env_exec` and `env_destroy` await their own PRD; the §8.1 probe of hook and MCP cwd is still open). MCP server, context files, `env_fork` over jobs | `mcp`, `agentctx`, `logtail` | R9, R10 |
 | 7 | **Distribution and proof.** Claude Code install, Herdr contract, telemetry, ZFS/btrfs on a Linux box, benchmark publish | `install`, `telemetry` | R11, R12, R15 |
 
 ## 12. Testing

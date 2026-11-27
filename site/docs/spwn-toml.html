@@ -118,7 +118,7 @@
       <tbody>
         <tr><td>process</td><td><code>run</code> (required), <code>working_dir</code>, <code>stop_signal</code> (default <code>SIGTERM</code>), <code>stop_grace_period</code> (default <code>"10s"</code>). Its <code>ports</code> have no <code>target</code>; its named volumes have no container path.</td></tr>
         <tr><td>container</td><td><code>image</code> (required), <code>command</code>, <code>cpus</code>, <code>memory</code>. Its <code>ports</code> carry a <code>target</code> (the container port) and its <code>volumes</code> a container path.</td></tr>
-        <tr><td>compose</td><td>None in <code>spwn.toml</code>: the service is defined in the included Compose file, and <code>[services.&lt;name&gt;]</code> may add any common key. Arrives with PRD 010.</td></tr>
+        <tr><td>compose</td><td>None in <code>spwn.toml</code>: the service is defined in the included Compose file, and <code>[services.&lt;name&gt;]</code> may add any common key (PRD 010).</td></tr>
         <tr><td>external</td><td><code>url</code> (required). Shared, not isolated: spwn only templates its URL. No ports, volumes or hooks.</td></tr>
       </tbody>
     </table>
@@ -180,7 +180,7 @@
     <h3 id="compose">Including Compose files</h3>
 <pre><code><span class="k">include</span> = [<span class="s">"docker-compose.yml"</span>]</code></pre>
     <p>A Compose file in <code>include</code> is loaded with the same library <code>docker compose</code> uses, under the project name <code>{{ name }}-{{ env.slug }}</code>, which namespaces containers, networks and volumes per env. Its services appear by their Compose names and start with the env; <code>[services.&lt;name&gt;]</code> in <code>spwn.toml</code> may add any common key to one of them (a <code>healthcheck</code> spwn can read, <code>profiles</code>, <code>post_start</code>), and <code>[volumes.&lt;name&gt;]</code> adds fork settings to a Compose named volume. Published host ports are remapped into the env's block and named after the service. spwn writes <code>.spwn/compose.override.yml</code> and never edits the original file.</p>
-    <div class="note caution"><p>Compose includes are the Compose driver, PRD 010 (R4), which is in the P0 scope but not built yet. Today a <code>.yml</code> entry in <code>include</code> fails <code>spwn check</code> with a message saying so.</p></div>
+    <p>A <code>run</code>, <code>image</code> or <code>url</code> key on such a table is an error, as is a table whose name is no Compose service; <code>spwn check</code> reports both with the <code>spwn.toml</code> line. The Compose file's <code>depends_on</code>, <code>profiles</code> and <code>healthcheck</code> carry over, and the env's profile selection is passed to <code>docker compose</code> as <code>--profile</code> (PRD 010).</p>
 
     <h2 id="volumes">[volumes.&lt;name&gt;]</h2>
     <p>Every stateful thing is a named volume: declared once here and mounted by the one service that owns it, exactly as in Compose. A named volume used in a service's <code>volumes</code> with no <code>[volumes.&lt;name&gt;]</code> table gets every default, so <code>volumes = ["cache:/data"]</code> alone is valid. A volume without an explicit <code>path</code> lives in the env's data root under the user-config <code>data_root</code>; <code>.spwn/data/&lt;name&gt;</code> is a symlink to it. All volumes of an env must be on one filesystem.</p>
