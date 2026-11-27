@@ -132,7 +132,7 @@ func (d *decoder) validate(s *Spec, disabled map[string]bool) {
 	for _, name := range volumeNames {
 		v := s.Volumes[name]
 		path := "volumes." + name
-		if v.Service == "" {
+		if v.Service == "" && !d.unownedReported[name] {
 			d.errorf(path, "is not mounted by any service; add %q to the volumes of the service that owns it", name+":<mount>")
 		}
 		if snap := v.SourceSnapshot(); snap != "" {

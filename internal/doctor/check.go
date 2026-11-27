@@ -41,6 +41,7 @@ const (
 	phaseBuild
 	phaseContainer
 	phaseNetwork
+	phaseVolume
 	phaseDataRoot
 	phaseForkPoint
 	phaseStaging
@@ -97,6 +98,7 @@ type checker struct {
 	containersOK bool
 	containers   []container.Info
 	networks     []container.Network
+	volumes      []container.Volume
 }
 
 func (c *checker) add(it item) { c.items = append(c.items, it) }
@@ -181,15 +183,25 @@ func (c *checker) loadContainers(ctx context.Context) {
 	}
 	infos, err := d.List(ctx, c.opts.CLIEnv)
 	var nets []container.Network
+	var vols []container.Volume
 	if err == nil {
 		nets, err = d.Networks(ctx, c.opts.CLIEnv)
+	}
+	if err == nil {
+		vols, err = d.Volumes(ctx, c.opts.CLIEnv)
 	}
 	if err != nil {
 		c.add(item{phase: phaseNone, Finding: Finding{Kind: KindHost, Severity: SeverityInfo,
 			Message: "container runtime unreachable; container checks skipped"}})
 		return
 	}
-	c.containersOK, c.containers, c.networks = true, infos, nets
+	c.containersOK, c.containers, c.networks, c.volumes = true, infos, nets, vols
+	if c.opts.Compose != nil {
+		if cerr := c.opts.Compose.Available(ctx, c.opts.CLIEnv); cerr != nil {
+			c.add(item{phase: phaseNone, Finding: Finding{Kind: KindHost, Severity: SeverityInfo,
+				Message: "docker compose unavailable; compose services cannot start: " + cerr.Error()}})
+		}
+	}
 	used := len(infos) > 0
 	for _, e := range c.envs {
 		for _, s := range e.Services {
@@ -606,6 +618,22 @@ func (c *checker) checkUnrecordedContainers() {
 					return nil
 				}
 				return c.opts.Containers.RemoveNetwork(ctx, c.opts.CLIEnv, n.Name)
+			}})
+	}
+	for _, v := range c.volumes {
+		if v.EnvID == "" || c.protected[v.EnvID] {
+			continue
+		}
+		v := v
+		c.add(item{phase: phaseVolume, Finding: Finding{Kind: KindVolume, Severity: SeverityWarning,
+			Env: v.EnvID, Path: v.Name, Destructive: true,
+			Message: fmt.Sprintf("volume %s is labelled for env %s, which has no record", v.Name, v.EnvID),
+			Fix:     "remove the volume"},
+			fix: func(ctx context.Context) error {
+				if !c.missing(ctx, v.EnvID) {
+					return nil
+				}
+				return c.opts.Containers.RemoveVolume(ctx, c.opts.CLIEnv, v.Name)
 			}})
 	}
 }

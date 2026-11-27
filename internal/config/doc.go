@@ -18,8 +18,11 @@
 // set. Tables merge key by key, arrays of tables (hooks, ports, post_start,
 // pre_stop) append, other values are replaced, and services.<name> = false
 // disables a service. Every key keeps the file and line of the layer that set
-// it, so diagnostics name that layer. Compose files in include arrive with
-// PRD 010.
+// it, so diagnostics name that layer. A Compose file in include is read
+// through package compose exactly as docker compose reads it (PRD 010); its
+// services join the Spec by their Compose names, a [services.<name>] table adds
+// spwn's common keys to one, and [volumes.<name>] adds fork settings to a Compose
+// named volume.
 //
 // Invariants:
 //   - Unknown keys are errors, not warnings.
@@ -30,5 +33,5 @@
 //     never values.
 //
 // It must never write any file, render templates with runtime values (see
-// package template), or read a user's Compose file.
+// package template), or edit a user's Compose file.
 package config

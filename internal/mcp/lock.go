@@ -3,8 +3,6 @@ package mcp
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"os"
 	"slices"
 
 	"github.com/spwn-gg/envs/internal/api"
@@ -87,23 +85,11 @@ func envUnlock(ctx context.Context, c LockClient, envID string) (UnlockOutput, e
 	return out, err
 }
 
-// runTool runs a daemon job with the agent's environment and decodes its result. A failed job's message (the lock
-// lost error names the new holder, FR-6) becomes the tool error.
+// runTool runs a daemon job with the agent's environment and decodes its result (see runJob).
 func runTool(ctx context.Context, c LockClient, verb string, args, out any) error {
-	b, err := json.Marshal(args)
+	res, err := runJob(ctx, c, verb, args)
 	if err != nil {
 		return err
 	}
-	cwd, _ := os.Getwd()
-	final, err := c.Run(ctx, api.Request{Verb: verb, Cwd: cwd, Environ: os.Environ(), Args: b}, nil)
-	if err != nil {
-		return err
-	}
-	if final.Kind == api.JobFailed {
-		if final.Error != nil {
-			return fmt.Errorf("%s: %s", final.Error.Code, final.Error.Message)
-		}
-		return fmt.Errorf("%s failed", verb)
-	}
-	return json.Unmarshal(final.Result, out)
+	return json.Unmarshal(res, out)
 }

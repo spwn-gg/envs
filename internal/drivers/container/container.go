@@ -8,6 +8,7 @@ import (
 	"hash/fnv"
 	"io"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -437,23 +438,38 @@ func (d *Driver) Logs(ctx context.Context, svc drivers.Service, tail int, follow
 	return err
 }
 
-// RemoveEnv removes every container and the network labelled for envID, whatever the registry recorded, so a
-// container left by a crashed spwn is found (PRD 006 FR-16).
+// RemoveEnv removes every container, network and volume labelled for envID, plus the named env network, whatever
+// the registry recorded, so a resource left by a crashed spwn is found (PRD 006 FR-16, PRD 010 FR-7).
 func (d *Driver) RemoveEnv(ctx context.Context, cliEnv []string, envID, network string) error {
-	out, err := d.run(ctx, cliEnv, nil, "ps", "--all", "--quiet", "--filter", "label="+LabelEnv+"="+envID)
+	label := "label=" + LabelEnv + "=" + envID
+	out, err := d.run(ctx, cliEnv, nil, "ps", "--all", "--quiet", "--filter", label)
 	if err != nil {
 		return err
 	}
 	ids := strings.Fields(string(out))
 	var errs []error
 	if len(ids) > 0 {
-		if _, err := d.run(ctx, cliEnv, nil, append([]string{"rm", "--force"}, ids...)...); err != nil {
+		if _, err := d.run(ctx, cliEnv, nil, append([]string{"rm", "--force", "--volumes"}, ids...)...); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	if network != "" {
-		if _, err := d.run(ctx, cliEnv, nil, "network", "rm", network); err != nil && !isNoSuch(err) {
+	nets := []string{}
+	if out, err := d.run(ctx, cliEnv, nil, "network", "ls", "--quiet", "--filter", label); err == nil {
+		nets = strings.Fields(string(out))
+	}
+	if network != "" && !slices.Contains(nets, network) {
+		nets = append(nets, network)
+	}
+	for _, n := range nets {
+		if _, err := d.run(ctx, cliEnv, nil, "network", "rm", n); err != nil && !isNoSuch(err) {
 			errs = append(errs, err)
+		}
+	}
+	if out, err := d.run(ctx, cliEnv, nil, "volume", "ls", "--quiet", "--filter", label); err == nil {
+		for _, v := range strings.Fields(string(out)) {
+			if _, err := d.run(ctx, cliEnv, nil, "volume", "rm", "--force", v); err != nil && !isNoSuch(err) {
+				errs = append(errs, err)
+			}
 		}
 	}
 	return errors.Join(errs...)
@@ -570,6 +586,38 @@ func (d *Driver) Networks(ctx context.Context, cliEnv []string) ([]Network, erro
 		nets = append(nets, Network{Name: f[0], EnvID: f[1]})
 	}
 	return nets, nil
+}
+
+// Volume describes a volume spwn labelled, found by label (PRD 010 FR-7).
+type Volume struct {
+	Name  string
+	EnvID string
+}
+
+// Volumes returns every volume carrying spwn's env label: a Compose project's volumes, labelled through the override.
+func (d *Driver) Volumes(ctx context.Context, cliEnv []string) ([]Volume, error) {
+	out, err := d.run(ctx, cliEnv, nil, "volume", "ls", "--filter", "label="+LabelEnv,
+		"--format", `{{.Name}}\t{{.Label "`+LabelEnv+`"}}`)
+	if err != nil {
+		return nil, err
+	}
+	var vols []Volume
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		f := strings.Split(line, "\t")
+		if len(f) < 2 {
+			continue
+		}
+		vols = append(vols, Volume{Name: f[0], EnvID: f[1]})
+	}
+	return vols, nil
+}
+
+// RemoveVolume removes one volume; a missing one is not an error.
+func (d *Driver) RemoveVolume(ctx context.Context, cliEnv []string, name string) error {
+	if _, err := d.run(ctx, cliEnv, nil, "volume", "rm", "--force", name); err != nil && !isNoSuch(err) {
+		return err
+	}
+	return nil
 }
 
 // RemoveContainer force-removes one container by id or name; a missing one is not an error.

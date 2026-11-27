@@ -18,7 +18,8 @@ import (
 	"github.com/spwn-gg/envs/internal/registry"
 )
 
-// svcDriver is what the engine needs from a service driver; process.Driver and container.Driver implement it.
+// svcDriver is what the engine needs from a service driver; process.Driver, container.Driver and compose.Driver
+// implement it.
 type svcDriver interface {
 	Start(ctx context.Context, svc drivers.Service) (drivers.Status, error)
 	Stop(ctx context.Context, svc drivers.Service) error
@@ -26,7 +27,10 @@ type svcDriver interface {
 }
 
 func (e *Engine) driverFor(ds drivers.Service) svcDriver {
-	if ds.Container != nil {
+	switch {
+	case ds.Compose != nil:
+		return e.compose
+	case ds.Container != nil:
 		return e.containers
 	}
 	return e.deps.Process
@@ -36,9 +40,10 @@ func isContainer(svc *config.Service) bool {
 	return svc != nil && svc.Driver == config.DriverContainer
 }
 
+// hasContainers reports whether any service runs in a container spwn drives: image or compose services.
 func hasContainers(spec *config.Spec) bool {
 	for _, svc := range spec.Services {
-		if isContainer(svc) {
+		if runsInContainer(svc) {
 			return true
 		}
 	}
@@ -197,8 +202,13 @@ func recordedContainer(env *registry.Env, name string, rec registry.ServiceRecor
 	ds := drivers.Service{Name: name, EnvID: env.ID, Env: cliEnv, StopTimeout: 10 * time.Second,
 		Container: &drivers.ContainerSpec{ID: rec.ContainerID, Name: containerName(env, name)}}
 	if spec != nil {
-		if svc, ok := spec.Services[name]; ok && svc.StopGracePeriod > 0 {
-			ds.StopTimeout = svc.StopGracePeriod
+		if svc, ok := spec.Services[name]; ok {
+			if svc.StopGracePeriod > 0 {
+				ds.StopTimeout = svc.StopGracePeriod
+			}
+			if isCompose(svc) {
+				ds.Container.Name = composeContainerName(spec, env, name)
+			}
 		}
 	}
 	return ds

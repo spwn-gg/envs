@@ -69,7 +69,7 @@
       <li>Port blocks, the <code>*.localhost</code> preview proxy, and host-process and container services with <code>depends_on</code> ordering, health checks, host hooks and in-container <code>post_start</code> and <code>pre_stop</code> entries.</li>
       <li>Named volumes for directories, golden snapshots keyed by input hash, <code>spwn reset</code>, and the world fork with <code>clone</code> and <code>shared</code> worktree modes.</li>
       <li>The per-user daemon, detached verbs and jobs; <code>spwn doctor</code>; the env lock with <code>spwn lock</code>, <code>spwn unlock</code>, <code>env_lock</code> and <code>env_unlock</code>.</li>
-      <li>The MCP server and <code>AGENT.md</code>; <code>spwn install</code> for Claude Code.</li>
+      <li>The MCP server with <code>env_status</code>, <code>env_logs</code>, <code>env_reset</code>, <code>env_snapshot</code> and <code>env_fork</code> (plus the lock tools); <code>AGENT.md</code>, whose Tools line names exactly what the server lists; <code>spwn install</code> for Claude Code.</li>
     </ul>
 
     <h2 id="planned">In the spec, not built yet</h2>
@@ -78,6 +78,7 @@
       <tbody>
         <tr><td>Compose driver: Compose files in <code>include</code></td><td>P0, PRD 010 drafted. A <code>.yml</code> in <code>include</code> fails <code>spwn check</code> with a message today.</td></tr>
         <tr><td><code>spwn init</code> from a Compose file</td><td>P0, PRD 011 drafted.</td></tr>
+        <tr><td><code>env_exec</code></td><td>In the spec's tool table, not built: no verb runs a command inside a service yet, and what that means for a host-process service is undecided. It is not listed by <code>tools/list</code> or named in <code>AGENT.md</code> (PRD 015).</td></tr>
         <tr><td>The <code>.spwn/env</code> file</td><td>P0 (R10). <code>[env_file] environment</code> already reaches host processes and hooks as variables; the file itself is not written yet.</td></tr>
         <tr><td>Herdr plugin</td><td>P0, separate repository.</td></tr>
         <tr><td>Public fork benchmark</td><td>P0; the reference world is in the repo under <code>testdata/bench-world</code>.</td></tr>

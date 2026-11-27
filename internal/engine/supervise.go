@@ -178,6 +178,9 @@ func (s *Session) adopt(ctx context.Context) error {
 		return err
 	}
 	s.wc = wc
+	if err := s.prepareCompose(ctx); err != nil {
+		return err
+	}
 	order := sortServicesReverseDeps(s.spec)
 	for i, j := 0, len(order)-1; i < j; i, j = i+1, j-1 {
 		order[i], order[j] = order[j], order[i]
@@ -186,7 +189,7 @@ func (s *Session) adopt(ctx context.Context) error {
 	for _, name := range order {
 		svc := s.spec.Services[name]
 		rec, recorded := s.env.Services[name]
-		if svc == nil || !recorded || (svc.Driver != config.DriverProcess && svc.Driver != config.DriverContainer) {
+		if svc == nil || !recorded || svc.Driver == config.DriverExternal {
 			continue
 		}
 		ds, err := s.buildService(svc)

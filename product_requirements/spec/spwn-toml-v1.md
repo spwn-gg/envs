@@ -5,7 +5,7 @@ Nov 7, 2026 · @Mark · reshaped on Docker Compose's structure Nov 12, 2026
 
 > Source: the Claude Doc "spwn.toml — Environment Spec v1 (draft)" (https://claude.ai/artifact/UueXpy6M6i7befFTSj3n67), exported 2026-11-08. On 2026-11-12 the schema was reshaped on Docker Compose's structure; [`proposal-compose-shape.md`](proposal-compose-shape.md) holds the mapping from the earlier shape and the decisions behind it, and the Claude Doc predates the reshape. This file is the checked-in copy that R1 (`spwn.toml` parser and `spwn check`) implements against; the decisions recorded at the end amend the draft.
 >
-> **Implementation note.** [PRD 014](../features/014-compose-shaped-schema.md) migrated the parser, engine, fixtures and the earlier PRDs to this schema (2026-11-12). A file in the earlier shape (`[ports.*]`, `[data.*]`, `ready`, `stage`, `in`) fails `spwn check` with a diagnostic naming each old key's replacement. Compose files in `include` arrive with PRD 010.
+> **Implementation note.** [PRD 014](../features/014-compose-shaped-schema.md) migrated the parser, engine, fixtures and the earlier PRDs to this schema (2026-11-12). A file in the earlier shape (`[ports.*]`, `[data.*]`, `ready`, `stage`, `in`) fails `spwn check` with a diagnostic naming each old key's replacement. Compose files in `include` are read by [PRD 010](../features/010-compose-driver.md) (2026-11-27).
 
 ## Overview
 
@@ -233,7 +233,7 @@ inputs = ["spwn.toml"]
 include = ["docker-compose.yml"]
 ```
 
-A Compose file in `include` is loaded with compose-go exactly as `docker compose` loads it, under the project name `{{ name }}-{{ env.slug }}`, which namespaces containers, networks and volumes per env. Its services appear by their Compose names and start with the env; `[services.<name>]` in `spwn.toml` may add any common key to one of them (a `healthcheck` spwn can read, `profiles`, `post_start`), and `[volumes.<name>]` adds fork settings to a Compose named volume. Published host ports are remapped into the env's block and named after the service (`db`, then `db-5433` for a second one). Compose health checks are honoured as `healthcheck.cmd`.
+A Compose file in `include` is loaded with compose-go exactly as `docker compose` loads it, under the project name `{{ name }}-{{ env.slug }}`, which namespaces containers, networks and volumes per env. Its services appear by their Compose names and start with the env; `[services.<name>]` in `spwn.toml` may add any common key to one of them (a `healthcheck` spwn can read, `profiles`, `post_start`), and `[volumes.<name>]` adds fork settings to a Compose named volume, whose owner and mount come from the one Compose service that mounts it. Published host ports are remapped into the env's block and named after the service (`db`, then `db-5433` for a second one), protocol `http`; the service's `ports` array renames and retypes them (`ports = ["pg:5432/tcp"]`, each entry naming a container port the service publishes or exposes), and its `volumes` array may add a named spwn volume over a path the Compose file leaves anonymous or binds. Compose health checks are honoured as `healthcheck.cmd`, and the Compose file's `depends_on` and `profiles` carry over. A `run`, `image` or `url` key on such a table is an error, as is a table whose name is no Compose service.
 
 spwn writes `.spwn/compose.override.yml`: host ports are remapped to the env's block, and named volumes backed by a `[volumes.*]` entry are swapped for that entry's forked path. The original Compose file is never edited. The driver is PRD 010.
 

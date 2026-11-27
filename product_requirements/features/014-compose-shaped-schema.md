@@ -248,7 +248,7 @@ Each row is one error at the old key's position. `<svc>`, `<n>`, `<d>` are fille
 | `services.<svc>.secrets = true`, `hooks.*.secrets = true` | is now a list of secret names: `secrets = ["NAME"]` |
 | `services.<svc>.compose = "<s>"` | Compose services come from `include = ["docker-compose.yml"]` (PRD 010) |
 | `hooks.<point>[i].in = "<svc>"` | was removed; a command inside a container is `[[services.<svc>.post_start]]` (or `pre_stop` for teardown) |
-| `[compose]` | is now `include = ["docker-compose.yml"]` (Compose includes arrive with PRD 010) |
+| `[compose]` | is now `include = ["docker-compose.yml"]` |
 | `extends` | is now `include` |
 | `[profiles.<n>]` | profile overlays were removed; put `profiles = ["<n>"]` on each service of the profile, or use spwn.local.toml |
 | `[secrets] provider` / `refs` / `generate` / `file` / `run` / `required` | is now one table per secret: `[secrets.NAME]` with `environment`, `file`, `ref` or `generate` |
@@ -488,3 +488,6 @@ secret provider comes from the `ref` scheme; `include` replaces `[compose]`; the
    001 to 009 and the design doc (FR-22). Each commit message references `014`.
 8. **Note:** this PRD was drafted against the spec on branch `claude/spwn-toml-structure-9f734f`; both landed on the
    build branch on 2026-11-12, so the links above resolve.
+9. **2026-11-27:** PRD 010 landed on this schema. A `.yml`/`.yaml` entry in `include` now loads the Compose file
+   (FR-8's "Compose includes arrive with PRD 010" error is gone; a missing file is "no such file"), and the FR-13
+   message for `[compose]` dropped its "arrive with" suffix.

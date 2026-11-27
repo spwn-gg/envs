@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"os"
 	"path/filepath"
@@ -118,5 +120,72 @@ func TestCheckJSONValid(t *testing.T) {
 	}
 	if !strings.Contains(stdout, `"diagnostics": []`) {
 		t.Errorf("diagnostics must encode as [], got %s", stdout)
+	}
+}
+
+type fakeComposeChecker struct{ err error }
+
+func (f fakeComposeChecker) Available(context.Context, []string) error { return f.err }
+
+// spwn check reads an included Compose file with the spec, reports a mismatch at the spwn.toml key's file:line, a
+// broken Compose file at the include entry with the loader's message, and warns when docker compose is missing
+// (PRD 010 FR-1, FR-2, NFR-3).
+func TestCheckCompose(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("docker-compose.yml", "services:\n  postgres:\n    image: postgres:17\n    ports: [\"5432:5432\"]\n    volumes:\n      - pgdata:/var/lib/postgresql/data\nvolumes:\n  pgdata:\n")
+	write("spwn.toml", `version = 1
+name = "orders"
+include = ["docker-compose.yml"]
+
+[services.postgres]
+ports = ["pg:5432/tcp", "pg2:9999/tcp"]
+
+[services.cache]
+healthcheck = { tcp = "pg" }
+
+[volumes.pgdata]
+[volumes.nothere]
+`)
+	old := composeChecker
+	composeChecker = fakeComposeChecker{err: errors.New("docker compose is not available")}
+	t.Cleanup(func() { composeChecker = old })
+	t.Chdir(dir)
+
+	code, _, stderr := run(t, "check")
+	if code != ExitError {
+		t.Fatalf("exit = %d, want %d\n%s", code, ExitError, stderr)
+	}
+	for _, want := range []string{
+		`spwn.toml:6:1: error: services.postgres.ports: Compose service "postgres" neither publishes nor exposes port 9999; it has 5432`,
+		`spwn.toml:8:11: error: services.cache: needs exactly one of run, image or url, or the name of a service in docker-compose.yml (which are "postgres")`,
+		`spwn.toml:12:10: error: volumes.nothere: is not mounted by any service`,
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr lacks %q:\n%s", want, stderr)
+		}
+	}
+
+	write("docker-compose.yml", "services:\n  postgres:\n    image: [oops\n")
+	code, _, stderr = run(t, "check")
+	if code != ExitError || !strings.Contains(stderr, "spwn.toml:3:12: error: include[0]: loading docker-compose.yml:") {
+		t.Errorf("broken Compose file: exit %d\n%s", code, stderr)
+	}
+
+	write("docker-compose.yml", "services:\n  postgres:\n    image: postgres:17\n    ports: [\"5432:5432\"]\n    volumes:\n      - pgdata:/var/lib/postgresql/data\n  redis:\n    image: redis:7\n    ports: [\"6379:6379\"]\nvolumes:\n  pgdata:\n")
+	write("spwn.toml", "version = 1\nname = \"orders\"\ninclude = [\"docker-compose.yml\"]\n\n[services.postgres]\nports = [\"pg:5432/tcp\"]\n\n[volumes.pgdata]\n")
+	code, _, stderr = run(t, "check")
+	if code != ExitOK || !strings.Contains(stderr, "spwn.toml:3:12: warning: include[0]: spwn up will fail: docker compose is not available") {
+		t.Errorf("valid spec without docker compose: exit %d\n%s", code, stderr)
+	}
+	composeChecker = fakeComposeChecker{}
+	code, stdout, stderr := run(t, "check", "--json")
+	if code != ExitOK || !strings.Contains(stdout, `"ok": true`) || strings.Contains(stdout, "warning") {
+		t.Errorf("valid compose spec: exit %d\n%s%s", code, stdout, stderr)
 	}
 }

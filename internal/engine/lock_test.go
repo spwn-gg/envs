@@ -894,16 +894,18 @@ func TestLockAgentContextOpensWithRule(t *testing.T) {
 	w := newLockWorld(t)
 	root1, spec1 := w.worktree(1)
 	root0, spec0 := w.worktree(0)
-	spec1.Agent.Tools = []string{"env_status", "env_lock", "env_unlock", "env_destroy"}
+	// env_exec is in the list but not built: the Tools line names only what the MCP server serves (PRD 015 FR-6).
+	spec1.Agent.Tools = []string{"env_status", "env_exec", "env_fork", "env_lock", "env_unlock", "env_destroy"}
 	spec0.Agent.Tools = spec1.Agent.Tools
 	w.up(spec1, &LockRequest{NoWait: true})
 	w.up(spec0, &LockRequest{NoWait: true})
 	locked, _ := os.ReadFile(filepath.Join(root1, ".spwn", "AGENT.md"))
-	if !strings.HasPrefix(string(locked), "## Before you use this env: take the lock") || !strings.Contains(string(locked), "`env_lock`, `env_status`, `env_unlock`") {
+	if !strings.HasPrefix(string(locked), "## Before you use this env: take the lock") || !strings.Contains(string(locked), "`env_fork`, `env_lock`, `env_status`, `env_unlock`") {
 		t.Errorf("AGENT.md with active = 1:\n%s", locked)
 	}
 	open, _ := os.ReadFile(filepath.Join(root0, ".spwn", "AGENT.md"))
-	if strings.Contains(string(open), "take the lock") || strings.Contains(string(open), "`env_lock`") || strings.Contains(string(open), "env_destroy") {
+	if strings.Contains(string(open), "take the lock") || strings.Contains(string(open), "`env_lock`") || strings.Contains(string(open), "env_destroy") ||
+		strings.Contains(string(open), "env_exec") || !strings.Contains(string(open), "`env_fork`, `env_status`") {
 		t.Errorf("AGENT.md with active = 0:\n%s", open)
 	}
 	if !strings.HasPrefix(string(open), "# spwn env ") {

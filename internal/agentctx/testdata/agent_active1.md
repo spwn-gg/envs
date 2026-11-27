@@ -31,7 +31,7 @@ Code reaches services on 127.0.0.1; preview URLs are for browsers.
 
 ## Tools
 
-The `spwn` MCP server acts on this env and its forks only: `env_lock`, `env_status`, `env_unlock`.
+The `spwn` MCP server acts on this env and its forks only: `env_fork`, `env_lock`, `env_logs`, `env_reset`, `env_snapshot`, `env_status`, `env_unlock`.
 
 ## When to fork or reset
 

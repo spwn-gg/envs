@@ -1,0 +1,17 @@
+services:
+  db:
+    extends:
+      file: common.yaml
+      service: base-db
+    environment:
+      POSTGRES_PASSWORD: secret
+  web:
+    image: nginx
+    ports:
+      - "8000-8002:8000-8002"
+    volumes:
+      - webdata:/data
+
+volumes:
+  dbdata:
+  webdata:
