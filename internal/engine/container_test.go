@@ -553,6 +553,7 @@ func TestHostEnvironmentIncludesEnvFile(t *testing.T) {
 func TestSecretsPerTarget(t *testing.T) {
 	e, f := containerEngine(t)
 	root := t.TempDir()
+	gitRepo(t, root) // [env_file] secrets need a path git ignores (PRD 016 FR-4)
 	spec := fullishSpec(root)
 	for _, n := range []string{"A", "B", "C", "D"} {
 		addSecret(spec, n, "SRC_"+n)
@@ -594,6 +595,11 @@ func TestSecretsPerTarget(t *testing.T) {
 	}
 	if !hasLine(string(create), "SRC_D=vd") {
 		t.Errorf("the caller's own variables still reach host hooks")
+	}
+	// The env file carries the secret [env_file] lists and nothing else's (PRD 016 FR-4).
+	envFile, _ := os.ReadFile(filepath.Join(root, ".spwn", "env"))
+	if !hasLine(string(envFile), "C=vc") || hasVar(string(envFile), "A") || hasVar(string(envFile), "B") || hasVar(string(envFile), "D") {
+		t.Errorf("env file secrets:\n%s", envFile)
 	}
 }
 

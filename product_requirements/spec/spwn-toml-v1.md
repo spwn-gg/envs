@@ -353,7 +353,9 @@ spwn writes one env file per env so the app, the agent's shell and test runners 
 | `environment` | table | `{}` | Name → template, e.g. `DATABASE_URL = "{{ volumes.pgdata.url }}"`. |
 | `secrets` | array | `[]` | Secrets written into the file. Empty by default because agents read files. |
 
-The file always includes `SPWN_ENV_ID`, `SPWN_ENV_SLUG` and one `SPWN_PORT_<NAME>` per named port.
+The file always includes `SPWN_ENV_ID`, `SPWN_ENV_SLUG`, `SPWN_PARENT_ID`, `SPWN_WORKTREE` and, per named port, both `SPWN_PORT_<NAME>` and the port's `env` name; `environment` entries come after and may override them.
+
+spwn writes the file at `ready` and rewrites it on every re-`up`, resume and fork (a child gets its own, with its ports); `down` removes it. `path` is relative to the worktree and must stay inside it; a shared-worktree fork writes `.spwn/forks/<slug>/env` instead and leaves the primary env's file alone. The file opens with a marker (`# spwn env <id>` in dotenv, the key `_spwn` in JSON) and spwn never overwrites a file without one, so an `.env.local` of your own makes `up` fail rather than disappear. With `secrets` listed, the file is 0600 and `up` fails unless git ignores `path`. The dotenv form quotes values that contain whitespace, `#`, quotes, backslashes, `$` or backticks, so `. .spwn/env` in a shell and dotenv readers agree (PRD 016).
 
 ## Agent interface
 

@@ -502,6 +502,14 @@ Recorded here and in the spec's "Decisions" section.
     `mcp.Served(spec)` for AGENT.md instead of keeping its own filter, which is what let the file advertise tools
     the server did not answer. `internal/mcp`'s server tests became an external test package so the engine can
     import `mcp` without a test-only cycle.
+27. **The env file is derived state with a marker** (2026-11-27, PRD 016). `.spwn/env` holds exactly the variables
+    a host process receives from spwn plus `[env_file].environment` and the secrets `[env_file].secrets` lists, so
+    `source .spwn/env` reproduces a service's view; the caller's environment and `SPWN_CONTEXT` stay out. The file
+    opens with a marker and spwn refuses to replace a file without one rather than merge into a user's `.env.local`,
+    the same rule as for Compose files and `.gitignore`. With secrets listed, `up` runs `git check-ignore` on the
+    path and fails when git would track it. The written path is recorded on the env so `down` and `status` find it
+    without the spec, and the file is rewritten at every `ready` and removed at `down`, so `doctor` has nothing to
+    reconcile.
 
 ## 11. Build order (P0)
 

@@ -40,7 +40,7 @@ func sampleInput(active int) Input {
 		URLs:       map[string]string{"web": "http://web.k7mq.localhost:8642"},
 		VolumeURLs: map[string]string{"pgdata": "postgres://postgres@127.0.0.1:41001/orders"},
 		Tools:      []string{"env_status", "env_logs", "env_reset", "env_snapshot", "env_fork", "env_lock", "env_unlock"},
-		Notes:      "Run `make test-int` against this env.", LockActive: active}
+		Notes:      "Run `make test-int` against this env.", LockActive: active, EnvFile: ".spwn/env", EnvFileFormat: "dotenv"}
 }
 
 func TestRenderGolden(t *testing.T) {

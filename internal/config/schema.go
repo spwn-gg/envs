@@ -945,6 +945,15 @@ func (d *decoder) decodeEnvFile(t *tbl, s *Spec) {
 		Environment: t.strMap("environment"),
 	}
 	s.EnvFile.Secrets = d.secretList(t)
+	// The file is written into the worktree (PRD 016 FR-2): no absolute paths, nothing that climbs out of it.
+	switch p := s.EnvFile.Path; {
+	case p == "":
+		d.errorf(t.key("path"), "must not be empty")
+	case filepath.IsAbs(p):
+		d.errorf(t.key("path"), "must be relative to the worktree, got an absolute path")
+	case filepath.Clean(p) == "." || filepath.Clean(p) == ".." || strings.HasPrefix(filepath.Clean(p), "../"):
+		d.errorf(t.key("path"), "must stay inside the worktree")
+	}
 	d.checkEnvNames("env_file.environment", s.EnvFile.Environment)
 	t.legacy("vars", "is now environment")
 	t.legacy("include_secrets", `is now a list: secrets = ["NAME"]`)

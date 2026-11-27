@@ -120,9 +120,13 @@ type Env struct {
 	// was forked or reset while parked (PRD 013 FR-10).
 	PendingHooks []string `json:"pending_hooks,omitempty"`
 	// Profiles is the profile selection the env was brought up with (PRD 014 FR-20); re-up, fork and resume reuse it.
-	Profiles  []string  `json:"profiles,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Profiles []string `json:"profiles,omitempty"`
+	// EnvFile is the absolute path of the env file written at ready and EnvFileFormat its format (PRD 016);
+	// empty until the first ready.
+	EnvFile       string    `json:"env_file,omitempty"`
+	EnvFileFormat string    `json:"env_file_format,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 // Store reads and writes env records and the worktree index. Implementations

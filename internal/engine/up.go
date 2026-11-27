@@ -379,6 +379,9 @@ func (s *Session) bringUp(ctx context.Context, caller Caller, lc lifecycle) erro
 	if err := s.runHooks(ctx, config.HookReady); err != nil {
 		return err
 	}
+	if err := s.writeEnvFile(ctx); err != nil {
+		return &StepError{Step: "env file", Err: err}
+	}
 	if err := s.writeAgentContext(ctx); err != nil {
 		return &StepError{Step: "agent context", Err: err}
 	}
@@ -404,6 +407,7 @@ func (s *Session) persist(ctx context.Context, clearOwner bool) error {
 		rec.Services, rec.Data, rec.Bases = mine.Services, mine.Data, mine.Bases
 		rec.Ports, rec.PortBase, rec.PortCount = mine.Ports, mine.PortBase, mine.PortCount
 		rec.DataRoot, rec.StateDir = mine.DataRoot, mine.StateDir
+		rec.EnvFile, rec.EnvFileFormat = mine.EnvFile, mine.EnvFileFormat
 		switch {
 		case clearOwner:
 			if rec.Owner != nil && rec.Owner.PID == self {
