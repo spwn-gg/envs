@@ -260,7 +260,11 @@ func (e *Engine) serviceHooks(wc *worldContext, svc *config.Service, kind config
 
 // runServiceHooks runs a service's post_start (after its health check) or pre_stop (before it stops) entries.
 func (s *Session) runServiceHooks(ctx context.Context, svc *config.Service, kind config.ServiceHookKind) error {
+	// Services start concurrently and each start writes its own record into the shared env, so reading this
+	// service's record takes the session lock like every other access to s.env does.
+	s.mu.Lock()
 	list, err := s.e.serviceHooks(s.wc, svc, kind, s.caller)
+	s.mu.Unlock()
 	if err != nil {
 		return err
 	}

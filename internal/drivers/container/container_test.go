@@ -65,12 +65,12 @@ func TestStartRunsWithoutValuesInArgv(t *testing.T) {
 	if got := f.Commands(); !reflect.DeepEqual(got, want) {
 		t.Errorf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	for _, c := range f.Calls {
+	for _, c := range f.CallLog() {
 		if strings.Contains(strings.Join(c.Args, " "), "s3cret") {
 			t.Errorf("a value reached argv: %v", c.Args)
 		}
 	}
-	if run := f.Calls[len(f.Calls)-1]; run.Stdin != "POSTGRES_PASSWORD=s3cret\nPGPORT=5432\n" {
+	if run := f.CallLog()[len(f.CallLog())-1]; run.Stdin != "POSTGRES_PASSWORD=s3cret\nPGPORT=5432\n" {
 		t.Errorf("env file = %q", run.Stdin)
 	}
 }

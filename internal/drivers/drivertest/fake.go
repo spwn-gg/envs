@@ -83,6 +83,14 @@ func (f *Fake) Commands() []string {
 	return out
 }
 
+// CallLog returns a copy of the recorded calls. Tests read it instead of Calls, which the runtime appends to from
+// whatever goroutine drives it.
+func (f *Fake) CallLog() []Call {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]Call(nil), f.Calls...)
+}
+
 // Running reports the names of running containers.
 func (f *Fake) Running() []string {
 	f.mu.Lock()

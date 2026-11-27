@@ -152,14 +152,14 @@ func TestComposeUp(t *testing.T) {
 	if strings.Contains(cmds, "pull ") || strings.Contains(cmds, "network create") || strings.Contains(cmds, "run --detach") {
 		t.Errorf("compose services must not be started as plain containers:\n%s", cmds)
 	}
-	for _, c := range f.Calls {
+	for _, c := range f.CallLog() {
 		if strings.Contains(strings.Join(c.Args, " "), "sk_test_secret") {
 			t.Errorf("a secret reached argv: %v", c.Args)
 		}
 	}
 	// The secret reaches the compose CLI's environment, and the override lists only the variable's name.
 	var upEnv []string
-	for _, c := range f.Calls {
+	for _, c := range f.CallLog() {
 		if len(c.Args) > 1 && c.Args[0] == "compose" && strings.HasSuffix(strings.Join(c.Args, " "), "up --detach --no-deps postgres") {
 			upEnv = c.Env
 		}
@@ -461,14 +461,14 @@ func TestComposePostStartAndCheckpoint(t *testing.T) {
 		t.Errorf("post_start did not run inside the compose container:\n%s", cmds)
 	}
 	_ = os.WriteFile(filepath.Join(env.Data["pgdata"].Path, "PG_VERSION"), []byte("17\n"), 0o644)
-	before := len(f.Calls)
+	before := len(f.CallLog())
 	child, _, err := e.Fork(ctx, ForkOptions{Caller: caller(root, "MY_STRIPE=x"), Spec: spec, Parent: Target{ID: env.ID}})
 	if err != nil {
 		t.Fatalf("fork: %v", err)
 	}
 	defer func() { _ = child.Stop(ctx) }()
 	var seq []string
-	for _, c := range f.Calls[before:] {
+	for _, c := range f.CallLog()[before:] {
 		a := strings.Join(c.Args, " ")
 		switch {
 		case strings.Contains(a, "CHECKPOINT"):

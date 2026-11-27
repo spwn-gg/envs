@@ -103,13 +103,13 @@ func TestContainerUp(t *testing.T) {
 			t.Errorf("no call containing %q in:\n%s", want, cmds)
 		}
 	}
-	for _, c := range f.Calls {
+	for _, c := range f.CallLog() {
 		if strings.Contains(strings.Join(c.Args, " "), "sk_test_secret") || strings.Contains(strings.Join(c.Args, " "), "POSTGRES_PASSWORD=") {
 			t.Errorf("a value reached argv: %v", c.Args)
 		}
 	}
 	var pgEnv, redisEnv string
-	for _, c := range f.Calls {
+	for _, c := range f.CallLog() {
 		if len(c.Args) > 0 && c.Args[0] == "run" {
 			if strings.Contains(strings.Join(c.Args, " "), "postgres:17") {
 				pgEnv = c.Stdin
@@ -187,7 +187,7 @@ func TestContainerNoRuntimeRefusedBeforeAllocation(t *testing.T) {
 	if all, _ := e.deps.Store.List(context.Background()); len(all) != 0 {
 		t.Errorf("%d envs registered", len(all))
 	}
-	if len(f.Calls) != 1 {
+	if len(f.CallLog()) != 1 {
 		t.Errorf("calls after the version check: %v", f.Commands())
 	}
 }
@@ -221,7 +221,7 @@ func TestPostStartAndPreStop(t *testing.T) {
 
 	var schema drivertest.Call
 	schemaAt, readyAt, redisAt := -1, -1, -1
-	for i, c := range f.Calls {
+	for i, c := range f.CallLog() {
 		a := strings.Join(c.Args, " ")
 		switch {
 		case strings.Contains(a, "# schema"):
@@ -249,7 +249,7 @@ func TestPostStartAndPreStop(t *testing.T) {
 	}
 	countSchema := func() int {
 		n := 0
-		for _, c := range f.Calls {
+		for _, c := range f.CallLog() {
 			if strings.Contains(strings.Join(c.Args, " "), "# schema") {
 				n++
 			}
@@ -281,12 +281,12 @@ func TestPostStartAndPreStop(t *testing.T) {
 	// down: pre_stop runs inside the still-running container before it is stopped.
 	env = s.Env()
 	pgID = env.Services["postgres"].ContainerID
-	before := len(f.Calls)
+	before := len(f.CallLog())
 	if err := e.Down(ctx, DownOptions{Caller: caller(root, "MY_STRIPE=x"), Worktree: root, Spec: spec}); err != nil {
 		t.Fatalf("down: %v", err)
 	}
 	flushAt, stopAt := -1, -1
-	for i, c := range f.Calls[before:] {
+	for i, c := range f.CallLog()[before:] {
 		a := strings.Join(c.Args, " ")
 		switch {
 		case strings.Contains(a, "# flush"):
@@ -379,7 +379,7 @@ func TestContainerForkPausesAndCheckpointsInside(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(penv.Data["pgdata"].Path, "PG_VERSION"), []byte("17\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(penv.Data["pgdata"].Path, "postmaster.pid"), []byte("1\n"), 0o644)
 	pgID := penv.Services["postgres"].ContainerID
-	before := len(f.Calls)
+	before := len(f.CallLog())
 
 	child, res, err := e.Fork(ctx, ForkOptions{Caller: caller(root, "MY_STRIPE=x"), Spec: spec, Parent: Target{ID: penv.ID}})
 	if err != nil {
@@ -387,7 +387,7 @@ func TestContainerForkPausesAndCheckpointsInside(t *testing.T) {
 	}
 	defer func() { _ = child.Stop(ctx) }()
 	var seq []string
-	for _, c := range f.Calls[before:] {
+	for _, c := range f.CallLog()[before:] {
 		a := strings.Join(c.Args, " ")
 		switch {
 		case strings.Contains(a, "CHECKPOINT"):
@@ -449,7 +449,7 @@ func newContainers(f *drivertest.Fake) *container.Driver { return container.New(
 
 // containerEnvOf returns the env file the fake runtime received for the container whose run args contain image.
 func containerEnvOf(f *drivertest.Fake, image string) string {
-	for _, c := range f.Calls {
+	for _, c := range f.CallLog() {
 		if len(c.Args) > 0 && c.Args[0] == "run" && strings.Contains(strings.Join(c.Args, " "), image) {
 			return c.Stdin
 		}
