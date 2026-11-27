@@ -439,8 +439,8 @@ func TestResetEmptyEntryRerunsProvision(t *testing.T) {
 	addService(spec, "db", "sleep", nil)
 	addVolume(spec, "db", "db", "empty")
 	h := addHook(spec, config.HookProvision, "migrate", `echo migrated >> {{ volumes.db.path }}/migrations.log`)
-	h.Inputs, h.DependsOn = []string{"spwn.toml"}, []string{"db"}
-	_ = os.WriteFile(filepath.Join(root, "spwn.toml"), []byte("version = 1\n"), 0o644)
+	h.Inputs, h.DependsOn = []string{"spwn.yaml"}, []string{"db"}
+	_ = os.WriteFile(filepath.Join(root, "spwn.yaml"), []byte("version: 1\n"), 0o644)
 	ctx := context.Background()
 	s := mustUp(t, e, spec)
 	p := s.Env().Data["db"].Path

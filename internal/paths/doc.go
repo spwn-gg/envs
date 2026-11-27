@@ -1,6 +1,6 @@
 // Package paths resolves where spwn keeps its state on a machine.
 //
-// Responsibility: turn the XDG base directories and the user's config.toml
+// Responsibility: turn the XDG base directories and the user's config.yaml
 // overrides into one Dirs value: config dir, state dir, runtime dir, data_root,
 // worktree_root and the daemon socket path.
 //
@@ -12,5 +12,5 @@
 //   - data_root defaults to $XDG_STATE_HOME/spwn/data and is one filesystem;
 //     copy-on-write never crosses it.
 //
-// It must never create directories, read spwn.toml, or touch the registry.
+// It must never create directories, read spwn.yaml, or touch the registry.
 package paths

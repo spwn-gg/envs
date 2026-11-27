@@ -98,7 +98,7 @@ func (a *Allocator) Allocate(ctx context.Context, envID string, prefer Block, ta
 			return b, nil
 		}
 	}
-	return Block{}, fmt.Errorf("allocating ports: no free block of %d in %d-%d (widen port_range in config.toml): %w",
+	return Block{}, fmt.Errorf("allocating ports: no free block of %d in %d-%d (widen port_range in config.yaml): %w",
 		a.size, a.rng.Low, a.rng.High, ErrExhausted)
 }
 

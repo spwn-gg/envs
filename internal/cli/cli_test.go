@@ -223,7 +223,7 @@ func TestUnlockWithoutDaemonIsANoOp(t *testing.T) {
 
 func TestLockStatusAndForegroundWarning(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "spwn.toml"), []byte("version = 1\nname = \"lk\"\n[limits]\nactive = 1\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "spwn.yaml"), []byte("version: 1\nname: lk\nlimits:\n  active: 1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	wd, _ := os.Getwd()
@@ -255,7 +255,7 @@ func TestLockStatusAndForegroundWarning(t *testing.T) {
 		t.Errorf("lock --timeout soon: %d %q", code, stderr)
 	}
 	spec := &config.Spec{Limits: config.Limits{Active: 2}}
-	if w := lockWarning(spec); !strings.Contains(w, "ignores the env lock") || !strings.Contains(w, "active = 2") {
+	if w := lockWarning(spec); !strings.Contains(w, "ignores the env lock") || !strings.Contains(w, "limits.active: 2") {
 		t.Errorf("warning = %q", w)
 	}
 	if w := lockWarning(&config.Spec{}); w != "" {
@@ -265,7 +265,7 @@ func TestLockStatusAndForegroundWarning(t *testing.T) {
 
 func TestInstallTwiceAndMCPOverStdio(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "spwn.toml"), []byte("version = 1\nname = \"inst\"\n[limits]\nactive = 1\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "spwn.yaml"), []byte("version: 1\nname: inst\nlimits:\n  active: 1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	wd, _ := os.Getwd()
@@ -296,5 +296,24 @@ func TestInstallTwiceAndMCPOverStdio(t *testing.T) {
 	if !strings.Contains(s, `"env_lock"`) || !strings.Contains(s, `"env_unlock"`) || !strings.Contains(s, `"isError":true`) ||
 		!strings.Contains(s, "SPWN_ENV_ID") {
 		t.Errorf("mcp output:\n%s", s)
+	}
+}
+
+// TestLegacyFileHint: a worktree with only a spwn.toml gets the PRD 017 conversion hint from every verb that looks
+// for the file, not only from check (found by the e2e validation).
+func TestLegacyFileHint(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "spwn.toml"), []byte("version = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	const hint = "it has a spwn.toml, but spwn reads spwn.yaml"
+	code, stdout, stderr := run(t, "status")
+	if code != ExitOK || !strings.Contains(stdout, "no env for this worktree") || !strings.Contains(stderr, hint) {
+		t.Errorf("status = %d %q %q", code, stdout, stderr)
+	}
+	code, _, stderr = run(t, "up")
+	if code != ExitUsage || !strings.Contains(stderr, hint) {
+		t.Errorf("up = %d %q", code, stderr)
 	}
 }

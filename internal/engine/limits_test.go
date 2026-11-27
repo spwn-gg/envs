@@ -38,7 +38,7 @@ func TestMaxEnvs(t *testing.T) {
 	if err == nil {
 		t.Cleanup(func() { cleanupEnv(t, e, extra, ws[2].spec) })
 	}
-	if !errors.Is(err, ErrLimit) || !strings.Contains(err.Error(), "[limits].max_envs is 2") {
+	if !errors.Is(err, ErrLimit) || !strings.Contains(err.Error(), "limits.max_envs is 2") {
 		t.Fatalf("third up: %v, want the max_envs limit", err)
 	}
 	if all, _ := e.deps.Store.List(ctx); len(all) != 2 {
@@ -76,7 +76,7 @@ func TestMaxForks(t *testing.T) {
 	}
 	_ = child
 	_, _, err = e.Fork(ctx, ForkOptions{Caller: caller(root), Spec: spec, Parent: Target{ID: penv.ID}})
-	if !errors.Is(err, ErrLimit) || !strings.Contains(err.Error(), "[agent].max_forks is 1") {
+	if !errors.Is(err, ErrLimit) || !strings.Contains(err.Error(), "agent.max_forks is 1") {
 		t.Fatalf("second fork: %v, want the max_forks limit", err)
 	}
 	if all, _ := e.deps.Store.List(ctx); len(all) != 2 {

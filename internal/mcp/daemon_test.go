@@ -66,20 +66,22 @@ func startWorld(t *testing.T) *world {
 func (w *world) up(t *testing.T) (string, *config.Spec) {
 	t.Helper()
 	root := t.TempDir()
-	path := filepath.Join(root, "spwn.toml")
-	if err := os.WriteFile(path, []byte(`version = 1
-name = "mcplock"
+	path := filepath.Join(root, "spwn.yaml")
+	if err := os.WriteFile(path, []byte(`version: 1
+name: mcplock
 
-[services.worker]
-run = "echo up; exec sleep 1000"
-ports = ["web"]
-volumes = ["store"]
-healthcheck = { log = "up" }
+services:
+  worker:
+    run: echo up; exec sleep 1000
+    ports: [web]
+    volumes: [store]
+    healthcheck: { log: up }
 
-[volumes.store]
+volumes:
+  store:
 
-[limits]
-active = 1
+limits:
+  active: 1
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}

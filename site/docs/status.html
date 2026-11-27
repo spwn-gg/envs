@@ -22,7 +22,7 @@
     </a>
     <nav>
       <a href="./" aria-current="page">Docs</a>
-      <a class="hide-sm" href="spwn-toml.html">spwn.toml</a>
+      <a class="hide-sm" href="spwn-yaml.html">spwn.yaml</a>
       <a class="hide-sm" href="mcp.html">Agent tools</a>
       <a href="https://github.com/spwn-gg/envs">GitHub</a>
       <button class="theme-toggle" type="button" aria-label="Switch theme"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5a6.5 6.5 0 1 0 0 13V1.5z" fill="currentColor"/><circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.4" fill="none"/></svg></button>
@@ -42,7 +42,7 @@
         </ul>
         <h4>Reference</h4>
         <ul>
-          <li><a href="spwn-toml.html">spwn.toml</a></li>
+          <li><a href="spwn-yaml.html">spwn.yaml</a></li>
           <li><a href="cli.html">Command line</a></li>
           <li><a href="mcp.html">Agent tools and AGENT.md</a></li>
         </ul>
@@ -64,8 +64,8 @@
 
     <h2 id="now">What runs today</h2>
     <ul>
-      <li><code>spwn.toml</code> parsing with file-and-line diagnostics and <code>spwn check</code>.</li>
-      <li>The Compose-shaped <code>spwn.toml</code>: everything a service uses declared on the service, <code>include</code> of shared <code>.toml</code> bases, <code>spwn.local.toml</code> overrides, per-service <code>profiles</code> with <code>spwn up --profile</code>, and one <code>[secrets.&lt;NAME&gt;]</code> table per secret.</li>
+      <li><code>spwn.yaml</code> parsing with file-and-line diagnostics and <code>spwn check</code>.</li>
+      <li>The Compose-shaped <code>spwn.yaml</code>: everything a service uses declared on the service, <code>include</code> of shared <code>spwn*.yaml</code> bases, <code>spwn.local.yaml</code> overrides, per-service <code>profiles</code> with <code>spwn up --profile</code>, and one <code>secrets.&lt;NAME&gt;</code> mapping per secret.</li>
       <li>Port blocks, the <code>*.localhost</code> preview proxy, and host-process and container services with <code>depends_on</code> ordering, health checks, host hooks and in-container <code>post_start</code> and <code>pre_stop</code> entries.</li>
       <li>Named volumes for directories, golden snapshots keyed by input hash, <code>spwn reset</code>, and the world fork with <code>clone</code> and <code>shared</code> worktree modes.</li>
       <li>The per-user daemon, detached verbs and jobs; <code>spwn doctor</code>; the env lock with <code>spwn lock</code>, <code>spwn unlock</code>, <code>env_lock</code> and <code>env_unlock</code>.</li>
@@ -73,8 +73,8 @@
     </ul>
 
     <ul>
-      <li>Compose files in <code>include</code>: their services run under a per-env project name through <code>.spwn/compose.override.yml</code>, with ports remapped and named volumes forked like everything else (PRD 010); and <code>spwn init</code>, which drafts a <code>spwn.toml</code> from an existing Compose file (PRD 011). Both are verified against a fake runtime; the real-Docker runs after the schema change are still to be repeated.</li>
-      <li>The <code>.spwn/env</code> file (dotenv or JSON) written at <code>ready</code> with the env's ids, ports and <code>[env_file] environment</code>, named in <code>AGENT.md</code> and <code>spwn status</code>, removed on <code>down</code>; secrets only by opt-in and only at a gitignored path.</li>
+      <li>Compose files in <code>include</code>: their services run under a per-env project name through <code>.spwn/compose.override.yml</code>, with ports remapped and named volumes forked like everything else (PRD 010); and <code>spwn init</code>, which drafts a <code>spwn.yaml</code> from an existing Compose file (PRD 011). Both are verified against a fake runtime; the real-Docker runs after the schema change are still to be repeated.</li>
+      <li>The <code>.spwn/env</code> file (dotenv or JSON) written at <code>ready</code> with the env's ids, ports and <code>env_file.environment</code>, named in <code>AGENT.md</code> and <code>spwn status</code>, removed on <code>down</code>; secrets only by opt-in and only at a gitignored path.</li>
     </ul>
 
     <h2 id="planned">In the spec, not built yet</h2>
@@ -87,13 +87,13 @@
         <tr><td>Herdr plugin</td><td>P0, separate repository.</td></tr>
         <tr><td>Public fork benchmark</td><td>P0; the reference world is in the repo under <code>testdata/bench-world</code>.</td></tr>
         <tr><td>Worktree fork mode <code>branch</code>; <code>pre_fork</code> and <code>post_fork</code> are in</td><td>P1 (R19).</td></tr>
-        <tr><td><code>file</code> and <code>ref</code> secrets (<code>op://</code>, <code>doppler://</code>, <code>infisical://</code>, <code>vault://</code>, <code>cmd:</code>)</td><td>P1 (R20). The tables parse; <code>environment</code> and <code>generate</code> secrets run, the others are refused by <code>up</code>.</td></tr>
+        <tr><td><code>file</code> and <code>ref</code> secrets (<code>op://</code>, <code>doppler://</code>, <code>infisical://</code>, <code>vault://</code>, <code>cmd:</code>)</td><td>P1 (R20). The keys parse; <code>environment</code> and <code>generate</code> secrets run, the others are refused by <code>up</code>.</td></tr>
         <tr><td><code>idle</code> and <code>ttl</code> reaper</td><td>P1 (R21). <code>max_envs</code> and <code>max_forks</code> limits are in.</td></tr>
-        <tr><td>Cursor integration</td><td>P1 (R22). Profiles and <code>spwn.local.toml</code> layering, the rest of R22, landed with PRD 014.</td></tr>
+        <tr><td>Cursor integration</td><td>P1 (R22). Profiles and <code>spwn.local.yaml</code> layering, the rest of R22, landed with PRD 014.</td></tr>
         <tr><td><code>sqlite</code> volumes; Redis and SQLite helpers; optional database drivers</td><td>P1 (R18).</td></tr>
         <tr><td>Coder module, devcontainer feature, air-gapped install guide</td><td>P1 (R17).</td></tr>
         <tr><td><code>spwn proxy install</code> for port 80</td><td>P1.</td></tr>
-        <tr><td>Team server: remote placement, warm pools, shared snapshot registry, audit log</td><td>P2, attaches through the reserved <code>[remote]</code> table.</td></tr>
+        <tr><td>Team server: remote placement, warm pools, shared snapshot registry, audit log</td><td>P2, attaches through the reserved <code>remote</code> mapping.</td></tr>
       </tbody>
     </table>
 
@@ -121,7 +121,7 @@
     </ul>
 
     <h2 id="contribute">Following along</h2>
-    <p>The product requirements, the <code>spwn.toml</code> contract and the technical design are checked into the repository and are the source of truth for these pages. Issues and pull requests are welcome at <a href="https://github.com/spwn-gg/envs">github.com/spwn-gg/envs</a>.</p>
+    <p>The product requirements, the <code>spwn.yaml</code> contract and the technical design are checked into the repository and are the source of truth for these pages. Issues and pull requests are welcome at <a href="https://github.com/spwn-gg/envs">github.com/spwn-gg/envs</a>.</p>
     <nav class="pager" aria-label="Previous and next page"><a class="prev" href="integrations.html"><span>Previous</span>Claude Code, Herdr, Cursor, Compose</a></nav>
   </article>
 </div>

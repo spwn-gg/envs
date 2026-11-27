@@ -1,9 +1,0 @@
-version = 1
-
-[[hooks.create]]
-run = "npm ci"
-
-[services.web]
-run = "npm run dev"
-ports = [{ name = "web", env = "PORT" }]
-healthcheck = { http = "/" }

@@ -45,16 +45,16 @@ depends on the agent being able to fork from inside its session.
 ### Functional
 
 - **FR-1 `env_fork`.** Input `name` (optional label) and `worktree` (`clone` or `shared`; empty uses
-  `[fork].worktree`). Runs the daemon's `fork` job on the server's env and blocks until it finishes (design §1.1).
+  `fork.worktree`). Runs the daemon's `fork` job on the server's env and blocks until it finishes (design §1.1).
   Returns the engine's fork result: child `id`, `slug`, `worktree`, `branch`, `ports`, `urls`, `pause_ms`, and the
-  `lock` object when the lock is on. `[agent].max_forks` applies as for `spwn fork` (PRD 005); the error is the
+  `lock` object when the lock is on. `agent.max_forks` applies as for `spwn fork` (PRD 005); the error is the
   tool's error. With `wait = false` the call returns at once with the job id (`spwn job attach <id>` follows it).
 - **FR-2 `env_reset`.** Input `to` (optional snapshot id). Runs the daemon's `reset` job on the server's env and
   returns the env's status afterwards (the same JSON as `env_status`). A parked env's reset acts on data only
   (PRD 013 FR-10) and still returns its status.
 - **FR-3 `env_snapshot`.** Input `name` (optional). Runs the daemon's `snapshot` job on the server's env and
   returns the snapshot's metadata (`id`, `name`, `created`, `entries`, `size`, `env`).
-- **FR-4 `env_logs`.** Input `service` (optional; all services when empty), `lines` (default `[agent].logs_tail`,
+- **FR-4 `env_logs`.** Input `service` (optional; all services when empty), `lines` (default `agent.logs_tail`,
   200 when unset) and `grep` (a regular expression). Reads the env's logs as `spwn logs` does, without a daemon,
   and returns the text. Never follows.
 - **FR-5 Scope and lease.** Every tool acts on the server's env only (design §7); a fork's child is created under
@@ -62,10 +62,10 @@ depends on the agent being able to fork from inside its session.
   the env lock's lease as `env_status` does; a call on an env whose lock was lost fails with the FR-6 error of
   PRD 013 naming the new holder.
 - **FR-6 One list.** The server's `tools/list` is the only source of the tool set: the Tools line of `AGENT.md`
-  (`internal/agentctx`) is rendered from the set the server serves for that spec, not from `[agent].tools`. A tool
-  in `[agent].tools` that this build does not serve is neither listed nor named in `AGENT.md`.
-- **FR-7 `env_exec` is not served** (see Out of scope). It stays in `[agent].tools`'s default so an existing
-  `spwn.toml` keeps validating, is not listed by `tools/list`, and is not named in `AGENT.md`. The docs mark it as
+  (`internal/agentctx`) is rendered from the set the server serves for that spec, not from `agent.tools`. A tool
+  in `agent.tools` that this build does not serve is neither listed nor named in `AGENT.md`.
+- **FR-7 `env_exec` is not served** (see Out of scope). It stays in `agent.tools`'s default so an existing
+  `spwn.yaml` keeps validating, is not listed by `tools/list`, and is not named in `AGENT.md`. The docs mark it as
   not built yet.
 
 ### Non-functional
@@ -83,7 +83,7 @@ depends on the agent being able to fork from inside its session.
 
 ```text
 tools/list  →  env_status, env_logs, env_reset, env_snapshot, env_fork
-               [+ env_lock, env_unlock when [limits] active ≥ 1; + env_destroy with --enable-destroy]
+               [+ env_lock, env_unlock when limits.active ≥ 1; + env_destroy with --enable-destroy]
 ```
 
 | Tool | Input | Output |
@@ -110,11 +110,11 @@ The `spwn` MCP server acts on this env and its forks only: `env_fork`, `env_logs
 - [x] `env_reset` sends a `reset` job with `to` and returns the status the job produced. (unit)
 - [x] `env_snapshot` sends a `snapshot` job with `name` and returns the snapshot id. (unit)
 - [x] `env_logs` returns the last `lines` lines of the named service's log file, filtered by `grep`; `lines` defaults
-      to `[agent].logs_tail`. (unit against a fake reader for the defaults; the daemon test below reads a real log
+      to `agent.logs_tail`. (unit against a fake reader for the defaults; the daemon test below reads a real log
       file and rejects a bad `grep`)
 - [x] Every tool on an unscoped server returns the error that names `SPWN_ENV_ID`. (unit)
 - [x] The `AGENT.md` Tools line equals the server's `tools/list` for the same spec: the engine renders it from the
-      served set, and a tool only in `[agent].tools` (such as `env_exec`) is absent from both. (unit, golden files
+      served set, and a tool only in `agent.tools` (such as `env_exec`) is absent from both. (unit, golden files
       in `internal/agentctx/testdata`)
 - [x] `site/docs/mcp.html`'s Exposed column and sample `AGENT.md`, and `site/docs/status.html`, match the served
       set and mark `env_exec` as not built. (manual check)
@@ -126,7 +126,7 @@ The `spwn` MCP server acts on this env and its forks only: `env_fork`, `env_logs
 
 - **`env_exec`.** There is no engine verb that runs a command "inside a service": container services have
   `Runtime.Exec`, but what it means for a host-process service (its cwd and environment? a shell?) is undecided,
-  and `[agent].exec_services` is parsed but unenforced. It gets its own PRD once that is decided; until then it is
+  and `agent.exec_services` is parsed but unenforced. It gets its own PRD once that is decided; until then it is
   neither served nor advertised (FR-7).
 - `env_destroy` beyond what PRD 013 left (listed only with `--enable-destroy`; still unimplemented).
 - Resolving the env from the MCP client's `roots/list` (design §7); `SPWN_ENV_ID` and the worktree stay the two
@@ -144,7 +144,7 @@ The `spwn` MCP server acts on this env and its forks only: `env_fork`, `env_logs
   it as `isError`. `reset` and `snapshot` act on data and succeed (PRD 013).
 - **Transport closes during a fork**: the job is cancelled like a Ctrl-C on `spwn fork` (PRD 007 FR-8); the engine's
   teardown invariants hold.
-- **`spwn.toml` no longer loads** (edited mid-session): the daemon's `loadSpecWith` falls back to the recorded spec
+- **`spwn.yaml` no longer loads** (edited mid-session): the daemon's `loadSpecWith` falls back to the recorded spec
   as for the CLI; the tool error otherwise names the file and line.
 - **`env_logs` on a stopped env** reads what is still on disk, as `spwn logs` does; a service with no log yet
   returns empty text, not an error. A bad `grep` regexp is a tool error.
@@ -159,7 +159,7 @@ The `spwn` MCP server acts on this env and its forks only: `env_fork`, `env_logs
 - **Decision (2026-11-27, user):** fix A, "serve the tools", chosen over removing them from `AGENT.md` and the
   docs; PRD approved as drafted, with `env_exec` out of scope and `wait = false` kept on `env_fork` (design §1.1).
 - **Decision (2026-11-27, drafted):** `env_exec` is deferred to its own PRD rather than half-built: R9 does not list
-  it, and its semantics for host-process services are undefined. The default `[agent].tools` keeps the name so no
+  it, and its semantics for host-process services are undefined. The default `agent.tools` keeps the name so no
   existing config breaks.
 - **Decision (2026-11-27, drafted):** the engine asks `internal/mcp` which tools are served (one function over the
   spec) instead of keeping its own copy of the filter in `agentTools`, so AGENT.md cannot drift from `tools/list`

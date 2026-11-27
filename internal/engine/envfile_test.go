@@ -15,7 +15,7 @@ import (
 	"github.com/spwn-gg/envs/internal/registry"
 )
 
-// envFileWorld is a host-process world with two ports and an [env_file] that renders a template and overrides an
+// envFileWorld is a host-process world with two ports and an `env_file` that renders a template and overrides an
 // automatic variable.
 func envFileWorld(root string) *config.Spec {
 	spec := testSpec(root)
@@ -29,7 +29,7 @@ func envFileWorld(root string) *config.Spec {
 }
 
 // TestEnvFileAtReady is PRD 016 FR-1, FR-3, FR-7, FR-9 and FR-10: up writes .spwn/env with the variables a host
-// process gets, in order, with [env_file].environment overriding in place; status and AGENT.md name it; a shell
+// process gets, in order, with env_file.environment overriding in place; status and AGENT.md name it; a shell
 // can source it; down removes it.
 func TestEnvFileAtReady(t *testing.T) {
 	root := t.TempDir()

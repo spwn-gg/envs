@@ -50,7 +50,7 @@ func (d *decoder) validate(s *Spec, disabled map[string]bool) {
 		for i, n := range names {
 			switch {
 			case s.Secrets[n] == nil:
-				d.errorAt(key, elem(key, i), "unknown secret %q; declare it as [secrets.%s]%s", n, n, suggest(n, secretNames))
+				d.errorAt(key, elem(key, i), "unknown secret %q; declare it under secrets.%s%s", n, n, suggest(n, secretNames))
 			case seen[n]:
 				d.errorAt(key, elem(key, i), "%q is listed twice", n)
 			}
@@ -163,7 +163,7 @@ func (d *decoder) validate(s *Spec, disabled map[string]bool) {
 			}
 			refSecrets(joinPath(hp, "secrets"), h.Secrets)
 			if point == HookProvision && len(h.DependsOn) == 0 && len(s.Services) > 0 {
-				d.warnf(hp, "provision hook %q has no depends_on, so no service is up when it runs and every service waits for it; add depends_on = [\"<service>\"] if it needs one", h.Name)
+				d.warnf(hp, "provision hook %q has no depends_on, so no service is up when it runs and every service waits for it; add depends_on: [<service>] if it needs one", h.Name)
 			}
 		}
 	}
@@ -245,7 +245,7 @@ type templateScope struct {
 // contextOnly are names that exist only inside one key.
 var contextOnly = map[string]string{"route": "proxy.host", "domain": "proxy.host"}
 
-const secretsElsewhere = "secrets are only available in services, hooks, post_start and pre_stop entries that list them in secrets, and in [env_file] environment for the secrets [env_file] lists"
+const secretsElsewhere = "secrets are only available in services, hooks, post_start and pre_stop entries that list them in secrets, and in env_file.environment for the secrets env_file lists"
 
 // checkTemplates validates every {{ name }} in every string of the document against the spec (PRD 001 FR-10,
 // PRD 014 FR-10).
@@ -302,13 +302,13 @@ func (d *decoder) checkTemplates(s *Spec, raw map[string]any) {
 				secret := strings.TrimPrefix(name, "secrets.")
 				switch {
 				case s.Secrets[secret] == nil:
-					d.add(SeverityError, path, pos, "unknown secret %q; declare it as [secrets.%s]%s", secret, secret, suggest(secret, secretNames))
+					d.add(SeverityError, path, pos, "unknown secret %q; declare it under secrets.%s%s", secret, secret, suggest(secret, secretNames))
 				case scope.target == "":
 					d.add(SeverityError, path, pos, "{{ %s }}: %s", name, secretsElsewhere)
 				case !scope.secrets[secret]:
-					d.add(SeverityError, path, pos, "{{ %s }}: %q is not in the secrets list of %s; add secrets = [%q]", name, secret, scope.target, secret)
+					d.add(SeverityError, path, pos, "{{ %s }}: %q is not in the secrets list of %s; add secrets: [%s]", name, secret, scope.target, secret)
 				}
-			case name == path: // e.g. volumes.pg.url = "{{ volumes.pg.url }}"
+			case name == path: // e.g. volumes.pg.url: "{{ volumes.pg.url }}"
 				d.add(SeverityError, path, pos, "{{ %s }} refers to itself", name)
 			case known[name]:
 			case strings.HasPrefix(name, "data."):
@@ -318,7 +318,7 @@ func (d *decoder) checkTemplates(s *Spec, raw map[string]any) {
 				if strings.HasPrefix(name, "volumes.") && strings.HasSuffix(name, ".url") {
 					entry := strings.TrimSuffix(strings.TrimPrefix(name, "volumes."), ".url")
 					if s.Volumes[entry] != nil {
-						d.add(SeverityError, path, pos, "volumes.%s has no url; set url in [volumes.%s]", entry, entry)
+						d.add(SeverityError, path, pos, "volumes.%s has no url; set url under volumes.%s", entry, entry)
 						continue
 					}
 				}
@@ -405,7 +405,7 @@ func (d *decoder) checkTemplates(s *Spec, raw map[string]any) {
 			for _, k := range sortedKeys(m) {
 				scope := none
 				if k == "environment" {
-					scope = withSecrets("[env_file]", s.EnvFile.Secrets)
+					scope = withSecrets("env_file", s.EnvFile.Secrets)
 				}
 				walk(joinPath("env_file", k), m[k], scope)
 			}

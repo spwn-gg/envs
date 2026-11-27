@@ -30,7 +30,7 @@ type composeProject struct {
 
 // discoverComposeFiles finds the Compose file in dir the way `docker compose` does: the first of compose.yaml,
 // compose.yml, docker-compose.yml, docker-compose.yaml, plus the first matching override file. It looks only in
-// dir, since spwn.toml is written there. It returns nil when there is none.
+// dir, since spwn.yaml is written there. It returns nil when there is none.
 func discoverComposeFiles(dir string) ([]string, error) {
 	var files []string
 	for _, names := range [][]string{cli.DefaultFileNames, cli.DefaultOverrideFileNames} {

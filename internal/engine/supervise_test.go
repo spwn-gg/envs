@@ -224,11 +224,12 @@ func TestRoutes(t *testing.T) {
 	root := t.TempDir()
 	spec := supervisedSpec(t, root)
 	addPort(spec, "web", "admin", config.ProtocolHTTP)
-	if err := os.WriteFile(filepath.Join(root, "spwn.toml"), []byte(`version = 1
-name = "sup"
-[services.web]
-run = "true"
-ports = ["web", "admin", "pg/tcp"]
+	if err := os.WriteFile(filepath.Join(root, "spwn.yaml"), []byte(`version: 1
+name: sup
+services:
+  web:
+    run: "true"
+    ports: [web, admin, pg/tcp]
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +316,7 @@ func TestAdoptLegacyRecord(t *testing.T) {
 	stateDir := t.TempDir()
 	e := newTestEngine(t, stateDir)
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "spwn.toml"), []byte("version = 1\nname = \"legacy\"\n[services.db]\nrun = \"sleep 1000\"\nvolumes = [\"pgdata\"]\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "spwn.yaml"), []byte("version: 1\nname: legacy\nservices:\n  db:\n    run: sleep 1000\n    volumes: [pgdata]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	id := registry.NewID(time.Now())

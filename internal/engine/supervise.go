@@ -314,7 +314,7 @@ func (s *Session) release(names []string) {
 	}
 }
 
-// specCache avoids reloading an unchanged spwn.toml on every route refresh.
+// specCache avoids reloading an unchanged spwn.yaml on every route refresh.
 type specCache struct {
 	mu sync.Mutex
 	m  map[string]cachedSpec

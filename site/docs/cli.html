@@ -22,7 +22,7 @@
     </a>
     <nav>
       <a href="./" aria-current="page">Docs</a>
-      <a class="hide-sm" href="spwn-toml.html">spwn.toml</a>
+      <a class="hide-sm" href="spwn-yaml.html">spwn.yaml</a>
       <a class="hide-sm" href="mcp.html">Agent tools</a>
       <a href="https://github.com/spwn-gg/envs">GitHub</a>
       <button class="theme-toggle" type="button" aria-label="Switch theme"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5a6.5 6.5 0 1 0 0 13V1.5z" fill="currentColor"/><circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.4" fill="none"/></svg></button>
@@ -42,7 +42,7 @@
         </ul>
         <h4>Reference</h4>
         <ul>
-          <li><a href="spwn-toml.html">spwn.toml</a></li>
+          <li><a href="spwn-yaml.html">spwn.yaml</a></li>
           <li><a href="cli.html" aria-current="page">Command line</a></li>
           <li><a href="mcp.html">Agent tools and AGENT.md</a></li>
         </ul>
@@ -60,7 +60,7 @@
 
   <article class="doc">
     <h1>Command line</h1>
-    <p class="lede">Every verb reads the <code>spwn.toml</code> at the git root of the current worktree and acts on that worktree's env. Hosts call these; so can you.</p>
+    <p class="lede">Every verb reads the <code>spwn.yaml</code> at the git root of the current worktree and acts on that worktree's env. Hosts call these; so can you.</p>
 
     <h2 id="global">Global behaviour</h2>
     <ul>
@@ -86,7 +86,7 @@
     </table>
 
     <h2 id="lock-verbs">Env lock</h2>
-    <p>These exist when the repo sets <code>[limits] active ≥ 1</code>. See <a href="concepts.html#lock">the env lock</a>.</p>
+    <p>These exist when the repo sets <code>limits.active ≥ 1</code>. See <a href="concepts.html#lock">the env lock</a>.</p>
     <table>
       <thead><tr><th>Verb</th><th>What it does</th><th>Flags</th></tr></thead>
       <tbody>
@@ -99,8 +99,8 @@
     <table>
       <thead><tr><th>Verb</th><th>What it does</th><th>Flags</th></tr></thead>
       <tbody>
-        <tr><td><code>spwn check</code></td><td>Validate <code>spwn.toml</code> (with its <code>include</code> bases and <code>spwn.local.toml</code> merged in) and report every error and warning with file and line, naming the layer that set the value. Unknown keys, unresolved template names and dangling references all fail here, never at runtime. A file in the earlier <code>[ports.*]</code>/<code>[data.*]</code> shape gets one error per old key naming its replacement.</td><td><code>--json</code></td></tr>
-        <tr><td><code>spwn init</code></td><td>Draft a <code>spwn.toml</code> from an existing Compose file: one <code>[services.&lt;name&gt;]</code> table per Compose service, a <code>[volumes.*]</code> entry for each known image's data volume, and notes on what it could not infer. Refuses to overwrite an existing <code>spwn.toml</code>; the draft passes <code>spwn check</code> before it is written.</td><td><code>--compose file</code> (repeatable; default: Compose's own discovery), <code>--stdout</code>, <code>--json</code></td></tr>
+        <tr><td><code>spwn check</code></td><td>Validate <code>spwn.yaml</code> (with its <code>include</code> bases and <code>spwn.local.yaml</code> merged in) and report every error and warning with file and line, naming the layer that set the value. Unknown keys, unresolved template names and dangling references all fail here, never at runtime. A file in the earlier top-level <code>ports</code>/<code>data</code> shape gets one error per old key naming its replacement.</td><td><code>--json</code></td></tr>
+        <tr><td><code>spwn init</code></td><td>Draft a <code>spwn.yaml</code> from an existing Compose file: one <code>services.&lt;name&gt;</code> entry per Compose service, a <code>volumes.&lt;name&gt;</code> entry for each known image's data volume, and notes on what it could not infer. Refuses to overwrite an existing <code>spwn.yaml</code>; the draft passes <code>spwn check</code> before it is written.</td><td><code>--compose file</code> (repeatable; default: Compose's own discovery), <code>--stdout</code>, <code>--json</code></td></tr>
         <tr><td><code>spwn doctor</code></td><td>Check and repair spwn's state on this machine: runtime, filesystem and fork strategy, <code>*.localhost</code> resolution, port range, and leaked processes, containers, ports or volume directories after a crash.</td><td><code>--fix</code>, <code>--yes</code>, <code>--json</code></td></tr>
         <tr><td><code>spwn install</code></td><td>Wire spwn into an agent host. Idempotent; edits only its own entries in the project's config. <code>--dry-run</code> prints the diff.</td><td><code>--host claude-code</code>, <code>--dry-run</code>, <code>--json</code></td></tr>
         <tr><td><code>spwn mcp</code></td><td>Serve the env-scoped MCP server on stdio. Hosts start it from <code>.mcp.json</code>. <code>--enable-destroy</code> is reserved for <code>env_destroy</code>, which is not built yet, so the flag lists nothing today.</td><td><code>--enable-destroy</code></td></tr>
@@ -123,17 +123,17 @@
         <tr><td><code>SPWN_PORT_&lt;NAME&gt;</code></td><td>The host port for each named port, plus the port's own <code>env</code> name (<code>&lt;NAME&gt;_PORT</code> by default).</td></tr>
         <tr><td><code>SPWN_URL_&lt;ROUTE&gt;</code></td><td>The preview URL of each http port with a route, when the proxy is on. Containers get it too, for links a browser will follow.</td></tr>
         <tr><td><code>SPWN_CONTEXT</code></td><td>Path to a JSON file with the full resolved context (hooks only).</td></tr>
-        <tr><td>Everything in <code>[env_file]</code></td><td>Your own <code>environment</code> entries, rendered, and the secrets its <code>secrets</code> list names. Host hooks and <code>run</code> services only.</td></tr>
+        <tr><td>Everything in <code>env_file</code></td><td>Your own <code>environment</code> entries, rendered, and the secrets its <code>secrets</code> list names. Host hooks and <code>run</code> services only.</td></tr>
       </tbody>
     </table>
 
     <h2 id="user-config">User configuration</h2>
-    <p>Machine-wide settings live in <code>~/.config/spwn/config.toml</code>, never in the repo:</p>
-<pre><code><span class="k">port_range</span> = <span class="s">"41000-49999"</span>   <span class="c"># the pool every env's block comes from</span>
-<span class="k">data_root</span> = <span class="s">"~/.local/state/spwn/data"</span>   <span class="c"># one filesystem for every env's volumes and snapshots</span>
-<span class="k">worktree_root</span> = <span class="s">"~/.local/state/spwn/worktrees"</span>   <span class="c"># where spwn worktree create puts worktrees</span></code></pre>
-    <p>Per-repo, per-machine overrides go in a gitignored <code>spwn.local.toml</code> next to <code>spwn.toml</code>; it merges last, like <code>compose.override.yml</code>, and <code>services.&lt;name&gt; = false</code> there disables a service.</p>
-    <nav class="pager" aria-label="Previous and next page"><a class="prev" href="spwn-toml.html"><span>Previous</span>spwn.toml reference</a><a class="next" href="mcp.html"><span>Next</span>Agent tools and AGENT.md</a></nav>
+    <p>Machine-wide settings live in <code>~/.config/spwn/config.yaml</code>, never in the repo:</p>
+<pre><code><span class="k">port_range</span>: <span class="s">41000-49999</span>   <span class="c"># the pool every env's block comes from</span>
+<span class="k">data_root</span>: <span class="s">~/.local/state/spwn/data</span>   <span class="c"># one filesystem for every env's volumes and snapshots</span>
+<span class="k">worktree_root</span>: <span class="s">~/.local/state/spwn/worktrees</span>   <span class="c"># where spwn worktree create puts worktrees</span></code></pre>
+    <p>Per-repo, per-machine overrides go in a gitignored <code>spwn.local.yaml</code> next to <code>spwn.yaml</code>; it merges last, like <code>compose.override.yml</code>, and <code>services.&lt;name&gt;: false</code> there disables a service.</p>
+    <nav class="pager" aria-label="Previous and next page"><a class="prev" href="spwn-yaml.html"><span>Previous</span>spwn.yaml reference</a><a class="next" href="mcp.html"><span>Next</span>Agent tools and AGENT.md</a></nav>
   </article>
 </div>
 

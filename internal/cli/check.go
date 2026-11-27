@@ -38,7 +38,7 @@ type checkDiagnostic struct {
 }
 
 // runCheck implements spwn check [--json] [path]. Exit codes: 0 no errors (warnings allowed), 1 errors or an I/O
-// failure, 2 usage errors or no spwn.toml.
+// failure, 2 usage errors or no spwn.yaml.
 func runCheck(ctx context.Context, args []string, asJSON bool, stdout, stderr io.Writer) int {
 	var positional []string
 	for _, a := range args {
@@ -121,8 +121,8 @@ func runCheck(ctx context.Context, args []string, asJSON bool, stdout, stderr io
 	return ExitOK
 }
 
-// resolveCheckPath picks the file to check. A path argument may name the file or a directory holding spwn.toml;
-// with no argument, spwn.toml is found from the working directory. The returned path is relative to the working
+// resolveCheckPath picks the file to check. A path argument may name the file or a directory holding spwn.yaml;
+// with no argument, spwn.yaml is found from the working directory. The returned path is relative to the working
 // directory when possible, so diagnostics stay short.
 func resolveCheckPath(ctx context.Context, positional []string) (path string, code int, msg string) {
 	if len(positional) == 1 {

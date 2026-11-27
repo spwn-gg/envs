@@ -1,9 +1,11 @@
 # Proposal: a Compose-shaped `spwn.toml`
 
-**Status:** Folded into [`spwn-toml-v1.md`](spwn-toml-v1.md) on 2026-11-12; kept as the record of the mapping and the decisions
+> Written when the file was TOML; since PRD 017 (2026-11-27) the file is `spwn.yaml` and the same keys are YAML. The mapping below is unchanged.
+
+**Status:** Folded into [`spwn-yaml-v1.md`](spwn-yaml-v1.md) on 2026-11-12; kept as the record of the mapping and the decisions
 Nov 12, 2026
 
-> Accepted and folded into [`spwn-toml-v1.md`](spwn-toml-v1.md), which is now the contract. Nothing here is implemented yet. The v1 spec is still a
+> Accepted and folded into [`spwn-yaml-v1.md`](spwn-yaml-v1.md), which is now the contract. Nothing here is implemented yet. The v1 spec is still a
 > draft, so this is a revision of v1, not a `version = 2`.
 
 ## Why
@@ -418,7 +420,7 @@ Each was put to the user with its alternative; the chosen option is first.
 
 ## Migration cost
 
-- **Spec:** rewrite the tables above into `spwn-toml-v1.md`; the lifecycle, fork strategies, snapshots, proxy,
+- **Spec:** rewrite the tables above into `spwn-yaml-v1.md`; the lifecycle, fork strategies, snapshots, proxy,
   agent and limits sections are untouched.
 - **Parser (`internal/config`, PRD 001):** new decoder for `services.*.ports`, `services.*.volumes`,
   `services.*.post_start`, `[volumes]`, `[secrets.<k>]`, `include`, `profiles`; the internal `Spec` struct can keep

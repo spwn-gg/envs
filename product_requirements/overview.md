@@ -26,7 +26,7 @@ Most evidence is vendor content marketing. It proves the pain is widely discusse
 **v1 goals**
 
 1. An agent can fork its whole running world (every stateful service, the working tree, ports and URL) as one operation, mid-task, and reset it to a known state.
-2. Any repo with a committed `spwn.toml` can run N isolated copies of its stack on one machine, starting from a seeded golden snapshot rather than a fresh seed.
+2. Any repo with a committed `spwn.yaml` can run N isolated copies of its stack on one machine, starting from a seeded golden snapshot rather than a fresh seed.
 3. Agents drive their own env over MCP and read a context file that tells them when to fork or reset.
 4. spwn plugs into existing hosts (Claude Code hooks, Herdr, Cursor) and existing team platforms (Coder, Okteto) instead of replacing them.
 5. Teams already using Compose or Tilt adopt spwn without rewriting their setup.
@@ -49,7 +49,7 @@ Individual developers adopt spwn for free; engineering managers and platform tea
 | Persona | Situation | What they need from spwn | Pays? |
 | --- | --- | --- | --- |
 | Power user | Runs 3–10 agent sessions a day on a laptop or home server | Parallel envs that just work; fast forks; agent can reset its own DB | No; every local tool is free, so there's no individual paid tier |
-| Tech lead | Wants the team's agents to test against real services | A committed `spwn.toml` everyone shares; Compose and Tilt reuse | Influences |
+| Tech lead | Wants the team's agents to test against real services | A committed `spwn.yaml` everyone shares; Compose and Tilt reuse | Influences |
 | Platform team / EM | Already maintains per-PR preview envs; agent usage growing fast | Shared golden snapshots, warm pools, quotas, audit, one server for the team | Yes |
 | Regulated org | Code and data cannot go to E2B, Daytona or Neon | Self-hosted, air-gapped install; secrets brokering; SSO | Hypothesis: highest willingness to pay, as an add-on to Coder or Okteto. Unvalidated |
 
@@ -68,11 +68,11 @@ Six workflows define v1. Each states what the user needs and how we'll know it w
 
 ## Success metrics
 
-The validation release passes if, 4 weeks after launch, real repos commit a `spwn.toml`, at least one team commits money, agents fork or reset on their own, and the world-fork benchmark beats DB-only tools. Stars alone are a fail.
+The validation release passes if, 4 weeks after launch, real repos commit a `spwn.yaml`, at least one team commits money, agents fork or reset on their own, and the world-fork benchmark beats DB-only tools. Stars alone are a fail.
 
 | Metric | Pass | Fail signal |
 | --- | --- | --- |
-| External repos with a committed `spwn.toml` | ≥ 10 | Stars without configs |
+| External repos with a committed `spwn.yaml` | ≥ 10 | Stars without configs |
 | Team demand | ≥ 3 teams with a named budget owner and ≥ 1 signed LOI | Interest without a budget owner |
 | Agents calling `env_fork` or `env_reset` unprompted (opt-in telemetry) | Seen in some sessions | Users rely on port allocation only |
 | Design partner zero | One real repo running agents on spwn envs inside its boundary | Can't get inside the regulated boundary |

@@ -1,11 +1,11 @@
-// Package scaffold implements `spwn init` (R13, PRD 011): it drafts a spwn.toml from the repository's Compose
+// Package scaffold implements `spwn init` (R13, PRD 011): it drafts a spwn.yaml from the repository's Compose
 // file, or a minimal one when there is none. Draft is pure apart from reading the Compose files: it runs no docker
 // command, makes no network call and writes nothing; the CLI writes the result.
 //
 // The draft is Compose-shaped (PRD 014): the Compose file comes in through include, every Compose service appears by
-// its own name and gets a [services.<name>] table that names its published ports, adds a readiness check for known
+// its own name and gets a services.<name> entry that names its published ports, adds a readiness check for known
 // infrastructure images and says what could not be inferred; a Compose named volume on a database's data directory
-// gets a [volumes.<name>] table with fork settings.
+// gets a volumes.<name> entry with fork settings.
 package scaffold
 
 import (
@@ -25,7 +25,7 @@ import (
 
 // Options configures Draft.
 type Options struct {
-	// ProjectDir is the worktree root, where spwn.toml will live and where Compose files are looked for.
+	// ProjectDir is the worktree root, where spwn.yaml will live and where Compose files are looked for.
 	ProjectDir string
 	// ComposeFiles are the Compose files to read (--compose, repeatable); empty uses docker compose's default
 	// discovery in ProjectDir. Relative paths resolve against ProjectDir.
@@ -36,10 +36,10 @@ type Options struct {
 	Env []string
 }
 
-// Result is a drafted spwn.toml with what the draft says about itself, for the next-steps summary and --json.
+// Result is a drafted spwn.yaml with what the draft says about itself, for the next-steps summary and --json.
 type Result struct {
-	// TOML is the draft; it has passed the same loader as `spwn check`.
-	TOML []byte
+	// YAML is the draft; it has passed the same loader as `spwn check`.
+	YAML []byte
 	// Name is the project name the draft sets.
 	Name string
 	// Files are the Compose files used, relative to the project directory; empty for the minimal draft.
@@ -69,7 +69,7 @@ type PortSummary struct {
 	Service   string `json:"service"`
 }
 
-// Draft returns a proposed spwn.toml for opts.ProjectDir. It fails when a Compose file cannot be loaded, and with
+// Draft returns a proposed spwn.yaml for opts.ProjectDir. It fails when a Compose file cannot be loaded, and with
 // a "this is a bug" error when the draft would not pass `spwn check`.
 func Draft(ctx context.Context, opts Options) (*Result, error) {
 	if err := ctx.Err(); err != nil {
@@ -114,8 +114,8 @@ func Draft(ctx context.Context, opts Options) (*Result, error) {
 		d = analyse(cp, dir, opts.GOOS)
 	}
 
-	toml := render(d)
-	if _, diags, err := config.LoadBytes(ctx, filepath.Join(dir, config.FileName), toml, config.LoadOptions{Environ: env}); err != nil {
+	yml := render(d)
+	if _, diags, err := config.LoadBytes(ctx, filepath.Join(dir, config.FileName), yml, config.LoadOptions{Environ: env}); err != nil {
 		return nil, fmt.Errorf("checking the draft: %w", err)
 	} else if config.HasErrors(diags) {
 		msgs := make([]string, 0, len(diags))
@@ -124,10 +124,10 @@ func Draft(ctx context.Context, opts Options) (*Result, error) {
 				msgs = append(msgs, config.FormatDiagnostic(dg))
 			}
 		}
-		return nil, fmt.Errorf("spwn init drafted a spwn.toml that does not pass spwn check; this is a bug in spwn, please report it with your Compose file:\n  %s",
+		return nil, fmt.Errorf("spwn init drafted a spwn.yaml that does not pass spwn check; this is a bug in spwn, please report it with your Compose file:\n  %s",
 			strings.Join(msgs, "\n  "))
 	}
-	return d.result(toml), nil
+	return d.result(yml), nil
 }
 
 // draft is the drafted document before rendering.
@@ -158,11 +158,11 @@ type serviceDecl struct {
 	// itself (a Compose bind mount), with mountC the comment on that line.
 	volume, mount, mountC string
 	fork                  string
-	healthcheck           string // rendered inline table body, e.g. `cmd = "pg_isready -h 127.0.0.1"`
+	healthcheck           string // rendered flow-mapping body, e.g. `cmd: pg_isready -h 127.0.0.1`
 	healthC               string // comment on the healthcheck line
 	healthS               string // readiness for the summary
 	trailer               []string
-	headerC               string // comment on the table header
+	headerC               string // comment on the service's key line
 }
 
 type volumeDecl struct {
@@ -174,8 +174,8 @@ type volumeDecl struct {
 	urlC    string
 }
 
-func (d *draft) result(toml []byte) *Result {
-	r := &Result{TOML: toml, Name: d.name, Files: d.files, Notes: d.notes}
+func (d *draft) result(yml []byte) *Result {
+	r := &Result{YAML: yml, Name: d.name, Files: d.files, Notes: d.notes}
 	for _, s := range d.services {
 		ss := ServiceSummary{Name: s.name, Known: s.known, Volume: s.volume, Fork: s.fork, Healthcheck: s.healthS}
 		for _, p := range s.ports {
@@ -192,7 +192,7 @@ func minimalDraft(dir string) *draft {
 	d := &draft{dir: dir, name: spwnName(filepath.Base(dir)), minimal: true}
 	d.services = []serviceDecl{{name: "app",
 		ports:   []portDecl{{name: "app", protocol: "http", comment: "http, so the env gets a preview URL; the service reads the host port from $APP_PORT"}},
-		trailer: []string{`# TODO spwn init: replace run with the command that starts your app on $APP_PORT, and add a readiness check such as healthcheck = { http = "/healthz" }`}}}
+		trailer: []string{`# TODO spwn init: replace run with the command that starts your app on $APP_PORT, and add a readiness check such as healthcheck: { http: /healthz }`}}}
 	d.notes = []string{"no Compose file found in " + dir + "; the draft has one placeholder service, replace its run command"}
 	return d
 }
@@ -279,7 +279,7 @@ func analyse(cp *composeProject, dir, goos string) *draft {
 		// Readiness and data (FR-6, FR-7).
 		if known != nil {
 			sd.headerC = "known image " + svc.Image
-			sd.healthcheck = "cmd = " + tomlString(known.ready)
+			sd.healthcheck = "cmd: " + yamlString(known.ready)
 			sd.healthC = "runs inside the container"
 			sd.healthS = "cmd"
 			vd, ok := volumeFor(d, cp, name, &sd, svc, known, usedVolumes)
@@ -296,7 +296,7 @@ func analyse(cp *composeProject, dir, goos string) *draft {
 				sd.headerC = "built from source, so it is app code"
 			}
 			if hp := firstHTTPPort(sd.ports); hp != "" {
-				sd.healthcheck = `http = "/"`
+				sd.healthcheck = `http: "/"`
 				sd.healthC = "guessed; set the path your health check answers on"
 				sd.healthS = "http"
 				d.notes = append(d.notes, fmt.Sprintf("%s: readiness guessed as http \"/\" on port %s; check it", name, hp))
@@ -304,7 +304,7 @@ func analyse(cp *composeProject, dir, goos string) *draft {
 				sd.headerC += "; its Compose healthcheck is used as is"
 				sd.healthS = "compose"
 			} else {
-				sd.trailer = append(sd.trailer, `# TODO spwn init: no published http port and no known image; add healthcheck = { log = "listening" } or healthcheck = { cmd = "..." }`)
+				sd.trailer = append(sd.trailer, `# TODO spwn init: no published http port and no known image; add healthcheck: { log: listening } or healthcheck: { cmd: "..." }`)
 				why := "no published port"
 				if len(sd.ports) > 0 {
 					why = "no http port"
@@ -321,7 +321,7 @@ func analyse(cp *composeProject, dir, goos string) *draft {
 		d.services = append(d.services, sd)
 	}
 	if len(d.dbVolumes) > 0 {
-		d.notes = append(d.notes, "add [snapshots.seeded] and a provision hook for migrations (commented examples included)")
+		d.notes = append(d.notes, "add snapshots.seeded and a provision hook for migrations (commented examples included)")
 	}
 	if goos == "darwin" && len(d.volumes) > 0 {
 		d.notes = append(d.notes, "on macOS, Docker Desktop's file sharing slows a containerized database somewhat; forks still clone its data on APFS")
@@ -359,7 +359,7 @@ func firstHTTPPort(ports []portDecl) string {
 	return ""
 }
 
-// volumeFor drafts the [volumes.*] entry of a known infra service from the Compose volume on its data directory: a
+// volumeFor drafts the volumes.<name> entry of a known infra service from the Compose volume on its data directory: a
 // named volume keeps its Compose name and owner; a bind mount becomes a spwn volume the service's table mounts
 // instead.
 func volumeFor(d *draft, cp *composeProject, name string, sd *serviceDecl, svc types.ServiceConfig, known *knownImage, used map[string]bool) (volumeDecl, bool) {
@@ -372,7 +372,7 @@ func volumeFor(d *draft, cp *composeProject, name string, sd *serviceDecl, svc t
 		}
 	}
 	if vol == nil {
-		d.notes = append(d.notes, fmt.Sprintf("%s: no Compose volume on %s, so there is no data to fork; add a volume there and a [volumes.*] entry to fork its state", name, known.dataDir))
+		d.notes = append(d.notes, fmt.Sprintf("%s: no Compose volume on %s, so there is no data to fork; add a volume there and a volumes.<name> entry to fork its state", name, known.dataDir))
 		return volumeDecl{}, false
 	}
 	mount := strings.TrimSuffix(vol.Target, "/")
@@ -389,7 +389,7 @@ func volumeFor(d *draft, cp *composeProject, name string, sd *serviceDecl, svc t
 		d.notes = append(d.notes, fmt.Sprintf("%s: data was a bind mount of %s; spwn keeps each env's copy in its state directory and no longer uses that path", name, vol.Source))
 	} else {
 		if !identRE.MatchString(vol.Source) || cp.mountedByOthers(vol.Source, name) {
-			d.notes = append(d.notes, fmt.Sprintf("%s: Compose volume %q cannot be forked as it is (shared or not a valid name); no [volumes.*] entry", name, vol.Source))
+			d.notes = append(d.notes, fmt.Sprintf("%s: Compose volume %q cannot be forked as it is (shared or not a valid name); no volumes entry", name, vol.Source))
 			return volumeDecl{}, false
 		}
 		vd.name = vol.Source
@@ -434,7 +434,7 @@ func postgresURL(cp *composeProject, name, port string, d *draft) (url, comment 
 	if pass, ok := cp.literalEnv(name, "POSTGRES_PASSWORD"); ok && pass != "" {
 		auth += ":" + pass
 	} else if _, set := cp.project.Services[name].Environment["POSTGRES_PASSWORD"]; set || hasEnvFile(cp.project.Services[name]) {
-		comment = "TODO secrets: POSTGRES_PASSWORD is not stated literally in the Compose file and was not copied; add it here or through [secrets.*]"
+		comment = "TODO secrets: POSTGRES_PASSWORD is not stated literally in the Compose file and was not copied; add it here or through secrets.<NAME>"
 		d.notes = append(d.notes, name+": POSTGRES_PASSWORD comes from the environment or an env_file and was not copied into url")
 	}
 	return fmt.Sprintf("postgres://%s@127.0.0.1:{{ ports.%s }}/%s?sslmode=disable", auth, port, db), comment
@@ -479,7 +479,7 @@ func secretsTodo(name string, svc types.ServiceConfig, known *knownImage) string
 	if len(vars) > 1 || len(parts) > 1 {
 		verb, pronoun = "are", "them"
 	}
-	return fmt.Sprintf("%s %s not copied; declare %s as [secrets.<NAME>] and list %s in this service's secrets", strings.Join(parts, " and "), verb, pronoun, pronoun)
+	return fmt.Sprintf("%s %s not copied; declare %s under secrets.<NAME> and list %s in this service's secrets", strings.Join(parts, " and "), verb, pronoun, pronoun)
 }
 
 var (

@@ -60,7 +60,7 @@ func composeSpecFor(spec *config.Spec, env *registry.Env, project, override, ser
 }
 
 // loadCompose loads the spec's Compose project for the caller (FR-1), every profile enabled so a service the env's
-// selection includes can be described whatever Compose's gating says; spwn.toml has already been checked against it.
+// selection includes can be described whatever Compose's gating says; spwn.yaml has already been checked against it.
 func loadCompose(ctx context.Context, spec *config.Spec, caller Caller, project string) (*compose.Project, error) {
 	return compose.Load(ctx, compose.Options{Worktree: spec.Root, Files: spec.ComposeFiles, Env: caller.Environ, Project: project,
 		Profiles: []string{"*"}})

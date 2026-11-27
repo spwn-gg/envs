@@ -11,7 +11,7 @@ Code reaches services on 127.0.0.1; preview URLs are for browsers.
 | pg | 127.0.0.1:41001 |  |
 | web | 127.0.0.1:41000 | http://web.k7mq.localhost:8642 |
 
-The same ports and URLs, with the variables `[env_file]` adds, are in `.spwn/env` (dotenv): `source` it, or point your framework at it.
+The same ports and URLs, with the variables `env_file` adds, are in `.spwn/env` (dotenv): `source` it, or point your framework at it.
 
 ## Volumes
 

@@ -2,7 +2,7 @@
 //
 // Responsibility: anonymous counters for up, fork, reset and MCP tool calls,
 // delivered through a Sink. Noop is the default and the only Sink used until
-// the user opts in through config.toml.
+// the user opts in through config.yaml.
 //
 // Invariants:
 //   - Opt-in only: no network call is made unless telemetry is enabled in the

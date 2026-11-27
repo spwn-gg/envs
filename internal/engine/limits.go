@@ -10,7 +10,7 @@ import (
 	"github.com/spwn-gg/envs/internal/registry"
 )
 
-// ErrLimit marks an up or fork refused by [limits].max_envs or [agent].max_forks.
+// ErrLimit marks an up or fork refused by limits.max_envs or agent.max_forks.
 var ErrLimit = errors.New("limit reached")
 
 // limitError carries the "limit" error code over the daemon's wire protocol.
@@ -34,7 +34,7 @@ func liveState(s registry.State) bool {
 
 func isBuildEnv(env *registry.Env) bool { return strings.HasPrefix(env.Label, "build ") }
 
-// checkMaxEnvs refuses a new live env of spec's project past [limits].max_envs (spec "[limits]"). self is the env
+// checkMaxEnvs refuses a new live env of spec's project past limits.max_envs (spec "limits"). self is the env
 // being brought up, which never counts against itself. Golden build envs do not count: they are short-lived and
 // spwn's own. Callers hold the registry lock, so two ups cannot both take the last slot.
 func checkMaxEnvs(spec *config.Spec, all []*registry.Env, self string) error {
@@ -53,12 +53,12 @@ func checkMaxEnvs(spec *config.Spec, all []*registry.Env, self string) error {
 		return nil
 	}
 	sort.Strings(live)
-	return &limitError{fmt.Sprintf("%s already has %d live envs (%s) and [limits].max_envs is %d; "+
+	return &limitError{fmt.Sprintf("%s already has %d live envs (%s) and limits.max_envs is %d; "+
 		"`spwn down --env <slug>` one of them or raise the limit", spec.Name, len(live), strings.Join(live, ", "), max)}
 }
 
-// checkMaxForks refuses a fork of parent when parent or any of its ancestors already has [agent].max_forks live
-// descendants, so a fork of a fork cannot get around a limit set to stop runaway fan-out (spec "[agent]").
+// checkMaxForks refuses a fork of parent when parent or any of its ancestors already has agent.max_forks live
+// descendants, so a fork of a fork cannot get around a limit set to stop runaway fan-out (spec "agent").
 func checkMaxForks(spec *config.Spec, all []*registry.Env, parent *registry.Env) error {
 	max := spec.Agent.MaxForks
 	byID := map[string]*registry.Env{}
@@ -86,9 +86,9 @@ func checkMaxForks(spec *config.Spec, all []*registry.Env, parent *registry.Env)
 		if d := liveUnder(anc.ID); len(d) >= max {
 			sort.Strings(d)
 			if max == 0 {
-				return &limitError{"forks are disabled: [agent].max_forks is 0"}
+				return &limitError{"forks are disabled: agent.max_forks is 0"}
 			}
-			return &limitError{fmt.Sprintf("env %s already has %d live forks (%s) and [agent].max_forks is %d; "+
+			return &limitError{fmt.Sprintf("env %s already has %d live forks (%s) and agent.max_forks is %d; "+
 				"`spwn down --env <slug>` one of them or raise the limit", anc.Slug, len(d), strings.Join(d, ", "), max)}
 		}
 	}

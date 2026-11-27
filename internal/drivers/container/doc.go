@@ -1,4 +1,4 @@
-// Package container is the Driver for services declared with image = "...".
+// Package container is the Driver for services declared with image: ...
 //
 // Responsibility: docker run with the env's label, host port publishing on
 // 127.0.0.1, bind mounts for the env's data entries, and the caller-supplied

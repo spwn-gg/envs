@@ -68,7 +68,7 @@ type Deps struct {
 
 	// Runtime runs the container CLI; nil uses the docker CLI (PRD 006).
 	Runtime drivers.Runtime
-	// LoadSpec loads an env's spec for adoption; nil reads its worktree's spwn.toml.
+	// LoadSpec loads an env's spec for adoption; nil reads its worktree's spwn.yaml.
 	LoadSpec func(ctx context.Context, env *registry.Env) (*config.Spec, error)
 	// Daemon marks the engine the daemon hosts: the only writer of env lock records (PRD 013 FR-3). Elsewhere the
 	// engine reads them and leaves cleanup to the daemon's next tick.
@@ -106,7 +106,7 @@ type UpOptions struct {
 	Profiles []string
 	// Log receives progress lines.
 	Log io.Writer
-	// Lock makes up take a slot of the env lock when [limits].active >= 1 (PRD 013 FR-8). The daemon sets it; the
+	// Lock makes up take a slot of the env lock when limits.active >= 1 (PRD 013 FR-8). The daemon sets it; the
 	// foreground CLI leaves it nil and ignores the lock (FR-12).
 	Lock *LockRequest
 }

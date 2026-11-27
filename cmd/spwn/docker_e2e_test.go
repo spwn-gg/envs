@@ -21,18 +21,18 @@ func TestDockerKill9ThenDown(t *testing.T) {
 		t.Skip("no container runtime")
 	}
 	x := newE2E(t)
-	toml := `version = 1
-name = "dockerkill"
+	spec := `version: 1
+name: dockerkill
 
-[services.sleeper]
-image = "busybox"
-command = "sleep 3600"
-
-[services.other]
-image = "busybox"
-command = "sleep 3600"
+services:
+  sleeper:
+    image: busybox
+    command: sleep 3600
+  other:
+    image: busybox
+    command: sleep 3600
 `
-	if err := os.WriteFile(filepath.Join(x.repo, "spwn.toml"), []byte(toml), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(x.repo, "spwn.yaml"), []byte(spec), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)

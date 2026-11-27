@@ -7,13 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	toml "github.com/pelletier/go-toml/v2"
 )
 
-// This file is the layering of spwn.toml (PRD 014 FR-8, decision 1; design §9 config): included .toml bases merge
-// before the file that lists them, spwn.local.toml merges last. Tables merge key by key, arrays of tables (hooks,
-// ports, post_start, pre_stop) append, everything else is replaced by the later layer, and services.<name> = false
+// This file is the layering of spwn.yaml (PRD 014 FR-8, decision 1; design §9 config): included spwn bases merge
+// before the file that lists them, spwn.local.yaml merges last. Mappings merge key by key, the lists of hooks,
+// ports, post_start and pre_stop append, everything else is replaced by the later layer, and services.<name>: false
 // disables a service. Every key keeps the file and line of the layer that set it (positions).
 
 // document is the merged raw document with its positions.
@@ -25,11 +23,11 @@ type document struct {
 	include []string
 	compose []composeInclude
 	diags   []Diagnostic
-	// broken is set when a layer is not valid TOML; the merged document is then not decoded.
+	// broken is set when a layer is not valid YAML; the merged document is then not decoded.
 	broken bool
 }
 
-// appendPaths are the arrays of tables that layers append to instead of replacing.
+// appendsAt reports the lists that layers append to instead of replacing.
 func appendsAt(path string) bool {
 	parts := strings.Split(path, ".")
 	switch {
@@ -45,7 +43,12 @@ func appendsAt(path string) bool {
 // is the main file's content instead of what is on disk (LoadBytes).
 func loadDocument(file, path string, data []byte, local bool) (*document, error) {
 	doc := &document{raw: map[string]any{}, pos: newPositions()}
+	// The worktree root is absolute, so the "outside the worktree" test on includes holds for a relative path too
+	// (spwn check passes the path as the user typed it).
 	root := filepath.Dir(path)
+	if abs, err := filepath.Abs(path); err == nil {
+		root = filepath.Dir(abs)
+	}
 	if err := doc.addLayer(file, path, data, root, nil, true); err != nil {
 		return nil, err
 	}
@@ -66,7 +69,7 @@ func (doc *document) addFile(file, path, root string, stack []string, main bool)
 	return doc.addLayer(file, path, nil, root, stack, main)
 }
 
-// addLayer merges one layer: first the .toml files its include lists (depth first, in order), then the file itself;
+// addLayer merges one layer: first the spwn bases its include lists (depth first, in order), then the file itself;
 // Compose files in the list are recorded for Load. stack holds the files being included, for cycle detection. main
 // marks the file whose include list the Spec records. data is the layer's content, read from path when nil.
 func (doc *document) addLayer(file, path string, data []byte, root string, stack []string, main bool) error {
@@ -79,22 +82,28 @@ func (doc *document) addLayer(file, path string, data []byte, root string, stack
 			return fmt.Errorf("reading %s: %w", path, err)
 		}
 	}
-	raw := map[string]any{}
-	if err := toml.Unmarshal(data, &raw); err != nil {
-		doc.diags = append(doc.diags, syntaxDiagnostic(file, err))
+	parsed, syntaxErr := parseLayer(file, data)
+	if syntaxErr != nil {
+		doc.diags = append(doc.diags, *syntaxErr)
 		doc.broken = true
 		return nil
 	}
+	raw := parsed.raw
+	if len(parsed.diags) > 0 {
+		// A duplicate key or an unquoted template is reported, and the rest of the document is still checked.
+		doc.diags = append(doc.diags, parsed.diags...)
+	}
 	// This layer's positions are indexed before its includes merge, so include diagnostics can name their line;
 	// the layer's keys then re-index over the merged document when it is merged below.
-	own := indexPositions(file, data)
+	own := newPositions()
+	own.addLayer(file, data, parsed.root, nil)
 	stack = append(stack, abs)
 	var includes []string
 	if v, ok := raw["include"]; ok {
 		arr, isArr := v.([]any)
 		if !isArr {
 			doc.diags = append(doc.diags, Diagnostic{Severity: SeverityError, Key: "include", Position: own.position(own.keyOffset("include")),
-				Message: "must be an array of paths, got " + typeName(v)})
+				Message: "must be a list of paths, got " + typeName(v)})
 		}
 		for i, e := range arr {
 			key := elem("include", i)
@@ -109,11 +118,15 @@ func (doc *document) addLayer(file, path string, data []byte, root string, stack
 			isCompose := false
 			switch strings.ToLower(filepath.Ext(inc)) {
 			case ".yml", ".yaml":
-				isCompose = true
+				// A spwn base is told apart from a Compose file by name (PRD 017 FR-3): spwn.base.yaml, spwn-ci.yml.
+				isCompose = !strings.HasPrefix(strings.ToLower(filepath.Base(inc)), "spwn")
 			case ".toml":
+				doc.diags = append(doc.diags, Diagnostic{Severity: SeverityError, Key: key, Position: pos,
+					Message: fmt.Sprintf("%q: spwn files are YAML since PRD 017; a base is a spwn*.yaml file", inc)})
+				continue
 			default:
 				doc.diags = append(doc.diags, Diagnostic{Severity: SeverityError, Key: key, Position: pos,
-					Message: fmt.Sprintf("%q must be a .toml base or a Compose file (.yml, .yaml)", inc)})
+					Message: fmt.Sprintf("%q must be a spwn base (spwn*.yaml) or a Compose file (.yml, .yaml)", inc)})
 				continue
 			}
 			incPath := inc
@@ -166,7 +179,7 @@ func (doc *document) addLayer(file, path string, data []byte, root string, stack
 		delete(raw, "version")
 	}
 	merged := doc.raw
-	doc.pos.addLayer(file, data, func(p string) int {
+	doc.pos.addLayer(file, data, parsed.root, func(p string) int {
 		if !appendsAt(p) {
 			return 0
 		}
@@ -201,8 +214,8 @@ func lookup(raw map[string]any, path string) any {
 	return cur
 }
 
-// mergeInto merges src into dst: tables key by key, appendable arrays of tables by appending, anything else by
-// replacing (so services.<name> = false replaces the table and disables the service).
+// mergeInto merges src into dst: mappings key by key, appendable lists by appending, anything else by replacing (so
+// services.<name>: false replaces the mapping and disables the service).
 func mergeInto(dst, src map[string]any, path string) {
 	for k, v := range src {
 		p := joinPath(path, k)

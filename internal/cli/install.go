@@ -12,7 +12,7 @@ import (
 )
 
 // runInstall is `spwn install [--host claude-code] [--dry-run] [--json]` (R11; PRD 013 FR-8, FR-15): spwn's
-// Claude Code hooks and MCP server entry, edited idempotently in the project holding spwn.toml.
+// Claude Code hooks and MCP server entry, edited idempotently in the project holding spwn.yaml.
 func runInstall(ctx context.Context, args []string, asJSON bool, stdout, stderr io.Writer) int {
 	fs := newFlags("install")
 	host := fs.String("host", string(install.HostClaudeCode), "claude-code (herdr and cursor arrive later)")
@@ -27,7 +27,7 @@ func runInstall(ctx context.Context, args []string, asJSON bool, stdout, stderr 
 	}
 	path, err := config.Find(ctx, c.caller.Cwd)
 	if err != nil {
-		return c.errorOut(api.CodeNotFound, ExitUsage, "no spwn.toml found for "+c.caller.Cwd+"; run spwn install in the project", nil)
+		return c.errorOut(api.CodeNotFound, ExitUsage, "no spwn.yaml found for "+c.caller.Cwd+"; run spwn install in the project", nil)
 	}
 	changes, err := install.Install(ctx, install.Options{Host: install.Host(*host), ProjectDir: filepath.Dir(path), DryRun: *dry})
 	if err != nil {

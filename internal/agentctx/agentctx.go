@@ -31,11 +31,11 @@ type Input struct {
 	VolumeURLs map[string]string
 	// Tools are the MCP tools the agent can call.
 	Tools []string
-	// Notes is the repo's [agent] notes.
+	// Notes is the repo's agent.notes.
 	Notes string
 	// IncludeIn lists the host context files that get an import line.
 	IncludeIn []string
-	// LockActive is [limits].active; with 1 or more AGENT.md opens with the env lock rule (PRD 013 FR-14).
+	// LockActive is limits.active; with 1 or more AGENT.md opens with the env lock rule (PRD 013 FR-14).
 	LockActive int
 	// EnvFile is the env file's path as the agent should name it (relative to the worktree when inside it) and
 	// EnvFileFormat its format, "dotenv" or "json" (PRD 016 FR-9). Empty leaves the line out.
@@ -54,7 +54,7 @@ func LockRule(active int) string {
 	}
 	return fmt.Sprintf(`## Before you use this env: take the lock
 
-This repo runs at most %s at a time on this machine ([limits] active = %d). Other envs are parked: their
+This repo runs at most %s at a time on this machine (limits.active: %d). Other envs are parked: their
 services are stopped, their data, ports and URLs kept.
 
 - Call `+"`env_lock`"+` before you use the env (run tests, call its URLs, query its databases). It returns when
@@ -93,7 +93,7 @@ func Render(in Input) []byte {
 			if in.EnvFileFormat == "json" {
 				use = "read it from there"
 			}
-			fmt.Fprintf(&b, "\nThe same ports and URLs, with the variables `[env_file]` adds, are in `%s` (%s): %s.\n", in.EnvFile, in.EnvFileFormat, use)
+			fmt.Fprintf(&b, "\nThe same ports and URLs, with the variables `env_file` adds, are in `%s` (%s): %s.\n", in.EnvFile, in.EnvFileFormat, use)
 		}
 	}
 	if len(in.VolumeURLs) > 0 {

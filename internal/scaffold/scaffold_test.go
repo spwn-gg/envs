@@ -62,14 +62,14 @@ func TestDraftGolden(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !bytes.Equal(res.TOML, again.TOML) {
-				t.Fatalf("two runs differ:\n%s\n---\n%s", res.TOML, again.TOML)
+			if !bytes.Equal(res.YAML, again.YAML) {
+				t.Fatalf("two runs differ:\n%s\n---\n%s", res.YAML, again.YAML)
 			}
 			// The draft passes the same loader as spwn check (FR-9).
-			if _, diags, err := config.LoadBytes(context.Background(), filepath.Join(dir, "spwn.toml"), res.TOML, config.LoadOptions{Environ: []string{}}); err != nil || config.HasErrors(diags) {
-				t.Fatalf("draft does not pass check: %v %v\n%s", err, diags, res.TOML)
+			if _, diags, err := config.LoadBytes(context.Background(), filepath.Join(dir, "spwn.yaml"), res.YAML, config.LoadOptions{Environ: []string{}}); err != nil || config.HasErrors(diags) {
+				t.Fatalf("draft does not pass check: %v %v\n%s", err, diags, res.YAML)
 			}
-			got := string(res.TOML) + "\n--- notes ---\n" + strings.Join(res.Notes, "\n") + "\n"
+			got := string(res.YAML) + "\n--- notes ---\n" + strings.Join(res.Notes, "\n") + "\n"
 			got = strings.ReplaceAll(got, dir, "<dir>")
 			golden := filepath.Join("testdata", tc.name+".golden")
 			if *update {
@@ -114,23 +114,23 @@ func TestDraftDetails(t *testing.T) {
 	if got := strings.Join(ports, ","); got != "pg,redis,api-8080,api-9090" {
 		t.Errorf("ports = %q", got)
 	}
-	toml := string(res.TOML)
+	yaml := string(res.YAML)
 	for _, want := range []string{
-		`include = ["docker-compose.yml"]`,
-		`ports = ["pg:5432/tcp"]`,
-		`url = "postgres://app:devpass@127.0.0.1:{{ ports.pg }}/orders?sslmode=disable"`,
-		`[volumes.redisdata]`,
-		`fork = "empty"`,
-		`# [snapshots.seeded]`,
-		`# depends_on = ["postgres"]`,
+		`include: [docker-compose.yml]`,
+		`ports: ["pg:5432/tcp"]`,
+		`url: "postgres://app:devpass@127.0.0.1:{{ ports.pg }}/orders?sslmode=disable"`,
+		"\n  redisdata:",
+		`fork: empty`,
+		"\n# snapshots:\n#   seeded:\n",
+		`#       depends_on: [postgres]`,
 		`# TODO secrets: STRIPE_KEY is not copied`,
 	} {
-		if !strings.Contains(toml, want) {
-			t.Errorf("draft lacks %q:\n%s", want, toml)
+		if !strings.Contains(yaml, want) {
+			t.Errorf("draft lacks %q:\n%s", want, yaml)
 		}
 	}
-	if strings.Contains(toml, "sk_test_123") || strings.Contains(toml, "xyz") {
-		t.Errorf("draft copied a secret value:\n%s", toml)
+	if strings.Contains(yaml, "sk_test_123") || strings.Contains(yaml, "xyz") {
+		t.Errorf("draft copied a secret value:\n%s", yaml)
 	}
 	if !strings.Contains(strings.Join(res.Notes, "\n"), "macOS") {
 		t.Errorf("no macOS note (FR-11): %q", res.Notes)
@@ -147,8 +147,8 @@ func TestDraftExplicitFilesAndErrors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(res.TOML), `include = ["stack.yml"]`) {
-			t.Errorf("draft does not list stack.yml:\n%s", res.TOML)
+		if !strings.Contains(string(res.YAML), `include: [stack.yml]`) {
+			t.Errorf("draft does not list stack.yml:\n%s", res.YAML)
 		}
 	})
 	t.Run("missing file", func(t *testing.T) {
@@ -200,19 +200,44 @@ func itoa(i int) string {
 	return strings.TrimSpace(strings.Join([]string{string(rune('0' + i/1000%10)), string(rune('0' + i/100%10)), string(rune('0' + i/10%10)), string(rune('0' + i%10))}, ""))
 }
 
-func TestTomlString(t *testing.T) {
+// yamlString writes a scalar bare only when YAML reads it back as the same string; anything with a colon, a hash,
+// a quote, a leading brace or digit, or a word YAML 1.1 reads as a boolean or null is double-quoted.
+func TestYAMLString(t *testing.T) {
 	cases := map[string]string{
-		"plain":          `"plain"`,
-		`say "hi"`:       `'say "hi"'`,
-		"it's":           `"it's"`,
-		"both ' and \"":  `"both ' and \""`,
-		"tab\tnew\nline": `"tab\tnew\nline"`,
-		`back\slash`:     `'back\slash'`,
-		"{{ ports.pg }}": `"{{ ports.pg }}"`,
+		"plain":            `plain`,
+		"two words":        `two words`,
+		"db/migrations":    `db/migrations`,
+		"ghcr.io/acme/svc": `ghcr.io/acme/svc`,
+		"postgres:17":      `"postgres:17"`,
+		"pg:5432/tcp":      `"pg:5432/tcp"`,
+		"a: b":             `"a: b"`,
+		"a #b":             `"a #b"`,
+		`say "hi"`:         `"say \"hi\""`,
+		"it's":             `"it's"`,
+		"tab\tnew\nline":   `"tab\tnew\nline"`,
+		`back\slash`:       `"back\\slash"`,
+		"{{ ports.pg }}":   `"{{ ports.pg }}"`,
+		"postgres://u:p@h:{{ ports.pg }}/d?sslmode=disable": `"postgres://u:p@h:{{ ports.pg }}/d?sslmode=disable"`,
+		"yes":    `"yes"`,
+		"No":     `"No"`,
+		"on":     `"on"`,
+		"off":    `"off"`,
+		"true":   `"true"`,
+		"null":   `"null"`,
+		"8080":   `"8080"`,
+		"1.5":    `"1.5"`,
+		"-flag":  `"-flag"`,
+		"":       `""`,
+		" lead":  `" lead"`,
+		"trail ": `"trail "`,
 	}
 	for in, want := range cases {
-		if got := tomlString(in); got != want {
-			t.Errorf("tomlString(%q) = %s, want %s", in, got, want)
+		if got := yamlString(in); got != want {
+			t.Errorf("yamlString(%q) = %s, want %s", in, got, want)
 		}
+	}
+	// quoteYAML always quotes, even a plain word.
+	if got := quoteYAML("plain"); got != `"plain"` {
+		t.Errorf("quoteYAML(plain) = %s", got)
 	}
 }

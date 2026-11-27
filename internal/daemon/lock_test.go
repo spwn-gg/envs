@@ -22,18 +22,19 @@ import (
 // writeLockSpec writes a spec of project "dlock" with the env lock on.
 func writeLockSpec(t *testing.T, root string) string {
 	t.Helper()
-	p := filepath.Join(root, "spwn.toml")
-	err := os.WriteFile(p, []byte(`version = 1
-name = "dlock"
+	p := filepath.Join(root, "spwn.yaml")
+	err := os.WriteFile(p, []byte(`version: 1
+name: dlock
 
-[services.worker]
-run = "echo up; exec sleep 1000"
-ports = ["web"]
-healthcheck = { log = "up" }
+services:
+  worker:
+    run: echo up; exec sleep 1000
+    ports: [web]
+    healthcheck: { log: up }
 
-[limits]
-active = 1
-lock_idle = "1h"
+limits:
+  active: 1
+  lock_idle: 1h
 `), 0o644)
 	if err != nil {
 		t.Fatal(err)

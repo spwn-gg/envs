@@ -16,8 +16,8 @@ const (
 	ToolEnvUnlock = "env_unlock"
 )
 
-// Tools returns the tools the server exposes for a spec: [agent].tools, with env_destroy only when enabled, and
-// env_lock and env_unlock hidden while [limits].active is 0 (PRD 013).
+// Tools returns the tools the server exposes for a spec: agent.tools, with env_destroy only when enabled, and
+// env_lock and env_unlock hidden while limits.active is 0 (PRD 013).
 func Tools(spec *config.Spec, enableDestroy bool) []string {
 	var out []string
 	for _, t := range spec.Agent.Tools {

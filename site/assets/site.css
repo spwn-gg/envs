@@ -124,11 +124,10 @@ pre {
 }
 pre code { font-size: inherit; background: none; padding: 0; }
 
-/* TOML and shell highlighting, applied by hand in the markup. */
+/* YAML and shell highlighting, applied by hand in the markup. */
 .c  { color: var(--term-dim); }          /* comment */
 .k  { color: #9fd3ff; }                  /* key */
 .s  { color: #f2c98a; }                  /* string */
-.t  { color: #8ee3c8; }                  /* table header */
 .n  { color: #e6a1ff; }                  /* number, bool */
 .p  { color: var(--term-dim); }          /* prompt */
 .o  { color: #8ee3c8; }                  /* output highlight */
@@ -254,7 +253,7 @@ section.band .intro { font-size: 18px; color: var(--ink-2); max-width: 34em; mar
 .split .notes p { color: var(--ink-2); margin: 0; }
 .split pre { position: sticky; top: 84px; }
 
-/* compose vs spwn.toml, side by side */
+/* compose vs spwn.yaml, side by side */
 .compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .compare figure { margin: 0; min-width: 0; }
 .compare figcaption { font-family: var(--mono); font-size: 13px; color: var(--ink-3); margin-bottom: 8px; }

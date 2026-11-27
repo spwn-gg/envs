@@ -5,7 +5,7 @@
 **Owner:** Mark
 **Last updated:** 2026-11-08
 **Requirements:** R16 (container driver; pulled into P0 by the user on 2026-11-08)
-**Related:** [spec](../spec/spwn-toml-v1.md) "Services", "Driver-specific keys", "Hook keys"; [design §0, §5, §11
+**Related:** [spec](../spec/spwn-yaml-v1.md) "Services", "Driver-specific keys", "Hook keys"; [design §0, §5, §11
 milestone 3](../../design/001-architecture.md); builds on [002](002-foreground-env-lifecycle.md),
 [003](003-data-entries.md), [005](005-world-fork.md)
 
@@ -51,7 +51,7 @@ need real databases, and should get them from images.
   means nothing inside an image.
 - **FR-5: Secrets.** For the secrets a service lists, the values reach the container as `docker run -e NAME` with the
   value set only in the `docker` CLI's own environment, so they never appear in a process list, a file, or a log.
-- **FR-6: Limits.** `cpus` and `memory` map to `--cpus` and `--memory`; `[limits]` caps stay R21.
+- **FR-6: Limits.** `cpus` and `memory` map to `--cpus` and `--memory`; `limits` caps stay R21.
 - **FR-7: Images.** A missing image is pulled during `up` with progress on stderr. `up` never pulls an image it
   already has (no network call when everything is present).
 - **FR-8: Logs.** Container output is read through the runtime (`docker logs`) for `spwn logs`, the `log`
@@ -62,7 +62,7 @@ need real databases, and should get them from images.
 - **FR-9:** A template rendered for something that runs inside a container sees the env from inside the env's
   network: `{{ ports.<name> }}` is the container port when the named port is mapped by a container service, and
   `{{ services.<name>.host }}` is the service's alias for container services. Rendered for the host (process
-  services, host hooks, `[env_file]`), the same names give `127.0.0.1` and the host port, as today.
+  services, host hooks, `env_file`), the same names give `127.0.0.1` and the host port, as today.
   `{{ data.<name>.path }}` inside a container is the entry's `mount`.
 
 **Inside the container**
@@ -108,16 +108,19 @@ need real databases, and should get them from images.
 
 ## Interface
 
-```toml
-[services.postgres]
-image = "postgres:17"
-ports = ["pg:5432/tcp"]
-environment = { POSTGRES_PASSWORD = "dev", POSTGRES_DB = "orders" }
-volumes = ["pgdata:/var/lib/postgresql/data"]
-healthcheck = { cmd = "pg_isready -U postgres -p {{ ports.pg }}" }   # runs inside the container: port 5432
+```yaml
+services:
+  postgres:
+    image: postgres:17
+    ports: ["pg:5432/tcp"]
+    environment: { POSTGRES_PASSWORD: dev, POSTGRES_DB: orders }
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      cmd: pg_isready -U postgres -p {{ ports.pg }}    # runs inside the container: port 5432
 
-[volumes.pgdata]
-url = "postgres://postgres:dev@127.0.0.1:{{ ports.pg }}/orders?sslmode=disable"   # host side: the host port
+volumes:
+  pgdata:
+    url: "postgres://postgres:dev@127.0.0.1:{{ ports.pg }}/orders?sslmode=disable"   # host side: the host port
 ```
 
 ## Acceptance criteria
@@ -133,7 +136,7 @@ its engine was restarted.
 - [x] Secret values never appear in the argv the fake `Runtime` records, nor in any file under `.spwn/`.
       (`engine.TestContainerUp`, `container.TestStartRunsWithoutValuesInArgv`)
 - [x] Templates render per FR-9: the same `{{ ports.pg }}` gives 5432 inside the Postgres container's readiness
-      command and the host port in `[env_file]`. (`engine.TestContainerUp`: `pg_isready ... -p 5432` runs inside, and
+      command and the host port in `env_file`. (`engine.TestContainerUp`: `pg_isready ... -p 5432` runs inside, and
       `PGPORT` is 5432 in the container and the host port on the host)
 - [x] `spwn check` rejects a container service's data entry without `mount` and an `in` hook at `create`.
       (`config.TestDiagnostics`: "container data without mount", "hook in at create")
@@ -195,7 +198,7 @@ its engine was restarted.
   or an env file (FR-5).
 - **Decision (approved 2026-11-08):** containers are removed when an env stops; data persists in bind mounts (FR-13), so
   there is no container state to reconcile beyond labels.
-- **Open:** should spwn also accept a runtime other than `docker` by name (`[runtime] cli = "podman"` in user
+- **Open:** should spwn also accept a runtime other than `docker` by name (`runtime: { cli: podman }` in user
   config), or rely on Podman's `docker` shim? The shim is proposed for v1.
 - **Decision (2026-11-08, implementation):** container environments, including secrets, reach the CLI on stdin as
   an env file (`--env-file /dev/stdin`), not through the CLI's own environment as FR-5 first said. Passing them as
@@ -211,7 +214,7 @@ its engine was restarted.
   and `on_fail`.
 - **Open:** golden-snapshot `steps` run on the host, so a seeding step that needs `createdb` or `pgbench` would need
   host tools. The bench world seeds through `provision` hooks with `in = "postgres"` instead, whose skip-hashes
-  travel with the snapshot. Should `[snapshots.<name>]` gain an `in` for its steps?
+  travel with the snapshot. Should `snapshots.<name>` gain an `in` for its steps?
 - **Open (Linux):** with rootful Docker on Linux, files a container writes in a bind mount belong to the
   container's user (Postgres: uid 999, mode 0700). spwn's per-file clones (reflink, copy) need to read them; ZFS
   and btrfs snapshots do not. Likely answer: run data-owning containers as the invoking user (`--user`), which the

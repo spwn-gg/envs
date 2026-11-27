@@ -14,8 +14,8 @@ import (
 	"github.com/spwn-gg/envs/internal/config"
 )
 
-// Served returns the tools this build answers for a spec: Tools (the spec's [agent].tools with the lock tools
-// hidden while [limits].active is 0) minus what is not built yet, env_exec and env_destroy (PRD 015 FR-6, FR-7).
+// Served returns the tools this build answers for a spec: Tools (the spec's agent.tools with the lock tools
+// hidden while limits.active is 0) minus what is not built yet, env_exec and env_destroy (PRD 015 FR-6, FR-7).
 // The engine renders AGENT.md's Tools line from it, so the file and tools/list cannot disagree. A nil spec serves
 // env_status alone.
 func Served(spec *config.Spec, enableDestroy bool) []string {
@@ -52,7 +52,7 @@ type SnapshotInput struct {
 	Name string `json:"name,omitempty"`
 }
 
-// LogsInput is env_logs's input (FR-4). Lines 0 means [agent].logs_tail.
+// LogsInput is env_logs's input (FR-4). Lines 0 means agent.logs_tail.
 type LogsInput struct {
 	Service string `json:"service,omitempty"`
 	Lines   int    `json:"lines,omitempty"`

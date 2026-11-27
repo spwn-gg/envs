@@ -42,8 +42,8 @@ const (
 	CodeUsage          = "usage"
 	CodeNotFound       = "not_found"
 	CodeInternal       = "internal"
-	CodeLimit          = "limit" // [limits].max_envs or [agent].max_forks
-	// CodeExists: the file the verb would create is already there, as for `spwn init` over a spwn.toml (PRD 011 FR-2).
+	CodeLimit          = "limit" // limits.max_envs or agent.max_forks
+	// CodeExists: the file the verb would create is already there, as for `spwn init` over a spwn.yaml (PRD 011 FR-2).
 	CodeExists = "exists"
 	// CodeLockLost: the env's lock was taken from it, or it is parked; the message names the holder (PRD 013 FR-6).
 	CodeLockLost = "lock_lost"
@@ -100,7 +100,7 @@ type Target struct {
 	Worktree string `json:"worktree,omitempty"`
 }
 
-// UpArgs are the arguments of an up job. Spec is the path of the spwn.toml the client validated.
+// UpArgs are the arguments of an up job. Spec is the path of the spwn.yaml the client validated.
 type UpArgs struct {
 	Spec string `json:"spec"`
 	// Profiles is the profile selection (spwn up --profile; PRD 014 FR-20); empty reuses the env's recorded one.

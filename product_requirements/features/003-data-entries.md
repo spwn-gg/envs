@@ -5,7 +5,7 @@
 **Owner:** Mark
 **Last updated:** 2026-11-08 (implemented on macOS; Linux backends unverified)
 **Requirements:** R5 (directory entries; the `pg-database` kind was dropped on 2026-11-10)
-**Related:** [spec](../spec/spwn-toml-v1.md) "Data, snapshots and forking"; [design §2, §4, §6](../../design/001-architecture.md);
+**Related:** [spec](../spec/spwn-yaml-v1.md) "Data, snapshots and forking"; [design §2, §4, §6](../../design/001-architecture.md);
 builds on [002](002-foreground-env-lifecycle.md); needed by [004](004-golden-snapshots-and-reset.md) and
 [005](005-world-fork.md)
 
@@ -76,16 +76,18 @@ spwn has to own where each env's state lives and know how cheaply the filesystem
 
 ## Interface
 
-```toml
-[services.postgres]
-run = "postgres -D {{ volumes.pgdata.path }} -p {{ ports.pg }} -k /tmp"
-ports = ["pg/tcp"]
-volumes = ["pgdata"]
-healthcheck = { tcp = "pg" }
+```yaml
+services:
+  postgres:
+    run: postgres -D {{ volumes.pgdata.path }} -p {{ ports.pg }} -k /tmp
+    ports: [pg/tcp]
+    volumes: [pgdata]
+    healthcheck: { tcp: pg }
 
-[volumes.pgdata]
-source = "snapshot:seeded"
-url = "postgres://postgres@127.0.0.1:{{ ports.pg }}/app?sslmode=disable"
+volumes:
+  pgdata:
+    source: snapshot:seeded
+    url: "postgres://postgres@127.0.0.1:{{ ports.pg }}/app?sslmode=disable"
 ```
 
 ```text
@@ -159,7 +161,7 @@ need Linux.
   data root (`<root>/.hooks/`). A provision hook such as a migration describes the state of the data, not of the
   code, so its "already done" marker must travel with the data: cloned with a fork, captured in a snapshot,
   restored by a reset. `create` hook hashes stay in the worktree.
-- **Decision (2026-11-08, implementation):** a hook's skip-hash covers its command as written in `spwn.toml`, not
+- **Decision (2026-11-08, implementation):** a hook's skip-hash covers its command as written in `spwn.yaml`, not
   the rendered command. The rendered command names env-specific paths (`{{ data.db.path }}`), so a hash recorded
   in one env would never match in a clone of its data and migrations would always re-run.
 - **Decision (2026-11-08, revised after the first bench run):** a golden build creates every data entry and

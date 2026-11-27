@@ -24,14 +24,14 @@ type stringList []string
 func (l *stringList) String() string     { return strings.Join(*l, ",") }
 func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
 
-// runInit is `spwn init` (R13, PRD 011): it drafts spwn.toml in the worktree root from the repository's Compose
+// runInit is `spwn init` (R13, PRD 011): it drafts spwn.yaml in the worktree root from the repository's Compose
 // file, never overwriting an existing one. --stdout prints the draft instead; --json prints
 // {path, services, ports, notes} (and the draft itself with --stdout).
 func runInit(ctx context.Context, args []string, asJSON bool, stdout, stderr io.Writer) int {
 	flags := newFlags("init")
 	var composeFiles stringList
 	flags.Var(&composeFiles, "compose", "Compose file to read; repeatable, default: docker compose's discovery")
-	toStdout := flags.Bool("stdout", false, "print the draft instead of writing spwn.toml")
+	toStdout := flags.Bool("stdout", false, "print the draft instead of writing spwn.yaml")
 	if code, ok := parseFlags(flags, args, &asJSON, stdout, stderr, initUsage); !ok {
 		return code
 	}
@@ -80,7 +80,7 @@ func runInit(ctx context.Context, args []string, asJSON bool, stdout, stderr io.
 
 	if *toStdout {
 		if !asJSON {
-			if _, err := stdout.Write(res.TOML); err != nil {
+			if _, err := stdout.Write(res.YAML); err != nil {
 				return fail(api.CodeInternal, ExitError, "writing output: "+err.Error())
 			}
 		}
@@ -93,7 +93,7 @@ func runInit(ctx context.Context, args []string, asJSON bool, stdout, stderr io.
 		if err != nil {
 			return fail(api.CodeInternal, ExitError, err.Error())
 		}
-		if _, err := f.Write(res.TOML); err != nil {
+		if _, err := f.Write(res.YAML); err != nil {
 			_ = f.Close()
 			return fail(api.CodeInternal, ExitError, "writing "+shown+": "+err.Error())
 		}
@@ -117,7 +117,7 @@ func runInit(ctx context.Context, args []string, asJSON bool, stdout, stderr io.
 			out.Files = []string{}
 		}
 		if *toStdout {
-			out.Draft = string(res.TOML)
+			out.Draft = string(res.YAML)
 		} else {
 			out.Path = shown
 		}

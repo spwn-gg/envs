@@ -75,14 +75,15 @@ func startDaemonOn(t *testing.T, idle time.Duration, proxyPort int) *harness {
 
 func writeSpec(t *testing.T, root string) string {
 	t.Helper()
-	p := filepath.Join(root, "spwn.toml")
-	err := os.WriteFile(p, []byte(`version = 1
-name = "dtest"
+	p := filepath.Join(root, "spwn.yaml")
+	err := os.WriteFile(p, []byte(`version: 1
+name: dtest
 
-[services.worker]
-run = "echo up; exec sleep 1000"
-ports = ["web"]
-healthcheck = { log = "up" }
+services:
+  worker:
+    run: echo up; exec sleep 1000
+    ports: [web]
+    healthcheck: { log: up }
 `), 0o644)
 	if err != nil {
 		t.Fatal(err)
@@ -220,12 +221,13 @@ func TestShutdownLeavesServicesAndIdleExit(t *testing.T) {
 func TestCancelAndAttach(t *testing.T) {
 	h := startDaemon(t, time.Hour)
 	root := t.TempDir()
-	p := filepath.Join(root, "spwn.toml")
-	_ = os.WriteFile(p, []byte(`version = 1
-name = "slow"
+	p := filepath.Join(root, "spwn.yaml")
+	_ = os.WriteFile(p, []byte(`version: 1
+name: slow
 
-[[hooks.create]]
-run = "sleep 30"
+hooks:
+  create:
+    - run: sleep 30
 `), 0o644)
 	ctx := context.Background()
 	id, err := h.c.Start(ctx, request(t, api.VerbUp, root, api.UpArgs{Spec: p}))
@@ -295,33 +297,32 @@ func TestFailureAtEachStepThroughDaemon(t *testing.T) {
 			}
 			readyLog := func(stage string) string {
 				if stage == failAt {
-					return `{ log = "never printed", timeout = "300ms" }`
+					return `{ log: never printed, timeout: 300ms }`
 				}
-				return `{ log = "up" }`
+				return `{ log: up }`
 			}
-			spec := filepath.Join(root, "spwn.toml")
-			body := fmt.Sprintf(`version = 1
-name = "fail"
+			spec := filepath.Join(root, "spwn.yaml")
+			body := fmt.Sprintf(`version: 1
+name: fail
 
-[[hooks.create]]
-run = %q
+hooks:
+  create:
+    - run: %q
+  provision:
+    - run: %q
+      depends_on: [db]
+  ready:
+    - run: %q
 
-[[hooks.provision]]
-run = %q
-depends_on = ["db"]
-
-[[hooks.ready]]
-run = %q
-
-[services.db]
-run = "echo up; exec sleep 1000"
-volumes = ["store"]
-healthcheck = %s
-
-[services.web]
-run = "echo up; exec sleep 1000"
-ports = ["web"]
-healthcheck = %s
+services:
+  db:
+    run: echo up; exec sleep 1000
+    volumes: [store]
+    healthcheck: %s
+  web:
+    run: echo up; exec sleep 1000
+    ports: [web]
+    healthcheck: %s
 `, hook("create"), hook("provision"), hook("ready"), readyLog("infra"), readyLog("app"))
 			if err := os.WriteFile(spec, []byte(body), 0o644); err != nil {
 				t.Fatal(err)
@@ -362,7 +363,7 @@ func TestRoutesRebuildOnlyOnChange(t *testing.T) {
 		prx: proxy.New(proxy.Options{Addr: "127.0.0.1:0"})}
 	ctx := context.Background()
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "spwn.toml"), []byte("version = 1\nname = \"r\"\n[services.web]\nrun = \"true\"\nports = [\"web\"]\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "spwn.yaml"), []byte("version: 1\nname: r\nservices:\n  web:\n    run: \"true\"\n    ports: [web]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	d.refreshRoutes(ctx, false)

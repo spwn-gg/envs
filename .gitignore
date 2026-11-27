@@ -1,6 +1,6 @@
 /spwn
 *.test
 .spwn/
-spwn.local.toml
+spwn.local.yaml
 dist/
 .wrangler/

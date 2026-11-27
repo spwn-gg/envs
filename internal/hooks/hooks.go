@@ -17,7 +17,7 @@ import (
 // OnFail is what happens when a hook exits non-zero.
 type OnFail string
 
-// OnFail policies, as in spwn.toml.
+// OnFail policies, as in spwn.yaml.
 const (
 	OnFailAbort OnFail = "abort"
 	OnFailWarn  OnFail = "warn"
@@ -55,7 +55,7 @@ type Hook struct {
 	// returns its exit code; err means it could not be run. Inputs hashing, timeout and on_fail still apply.
 	Exec func(ctx context.Context, out io.Writer) (exitCode int, err error)
 	// HashKey, when set, stands in for Run in the inputs hash. The engine
-	// passes the command as written in spwn.toml, so a hash recorded in one
+	// passes the command as written in spwn.yaml, so a hash recorded in one
 	// env (whose rendered command names its own paths) still matches in a
 	// clone of its data.
 	HashKey string

@@ -1,6 +1,6 @@
 ## Before you use this env: take the lock
 
-This repo runs at most one env at a time on this machine ([limits] active = 1). Other envs are parked: their
+This repo runs at most one env at a time on this machine (limits.active: 1). Other envs are parked: their
 services are stopped, their data, ports and URLs kept.
 
 - Call `env_lock` before you use the env (run tests, call its URLs, query its databases). It returns when
@@ -25,7 +25,7 @@ Code reaches services on 127.0.0.1; preview URLs are for browsers.
 | pg | 127.0.0.1:41001 |  |
 | web | 127.0.0.1:41000 | http://web.k7mq.localhost:8642 |
 
-The same ports and URLs, with the variables `[env_file]` adds, are in `.spwn/env` (dotenv): `source` it, or point your framework at it.
+The same ports and URLs, with the variables `env_file` adds, are in `.spwn/env` (dotenv): `source` it, or point your framework at it.
 
 ## Volumes
 

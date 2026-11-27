@@ -1,0 +1,7 @@
+version: 1
+
+services:
+  legacy: false
+  api:
+    run: "serve --port {{ ports.api }}"
+    restart: on-failur

@@ -1,10 +1,10 @@
 # 001: Architecture
 
 **Status:** Approved
-**Last updated:** 2026-11-08
+**Last updated:** 2026-11-27
 **Implements:** [`product_requirements/requirements.md`](../product_requirements/requirements.md) R1–R16 (P0), with
 seams for R17–R27
-**Contract:** [`product_requirements/spec/spwn-toml-v1.md`](../product_requirements/spec/spwn-toml-v1.md)
+**Contract:** [`product_requirements/spec/spwn-yaml-v1.md`](../product_requirements/spec/spwn-yaml-v1.md)
 
 This is the technical design for spwn: how the one binary is put together, where state lives, how a world fork
 works, which Go packages exist and what each may and may not do, in what order to build them, and how they are
@@ -106,11 +106,11 @@ killing only the leader would orphan the server.
 | `$XDG_STATE_HOME/spwn/locks/<hash(project)>.json` | The env lock of one repo (PRD 013): holders with lease expiry and MCP sessions, the FIFO queue, recent losses. One file, so a release and the next grant are one atomic write. Absent while `[limits] active = 0`. | daemon |
 | `$XDG_STATE_HOME/spwn/lock` | `flock` held by the running daemon. `doctor --fix` takes the same lock, so it either runs against a stopped daemon or routes through the running one. | daemon, doctor |
 | `$XDG_RUNTIME_DIR/spwn/daemon.sock` (fallback: state dir) | The socket. | daemon |
-| `$XDG_CONFIG_HOME/spwn/config.toml` | User config: `port_range` (default `41000-49999`), `data_root`, `worktree_root`, `proxy_listen`, `network_pool` (default `172.28.0.0/14`, /24 per env network), telemetry opt-in. Never in the repo. | user |
+| `$XDG_CONFIG_HOME/spwn/config.yaml` | User config: `port_range` (default `41000-49999`), `data_root`, `worktree_root`, `proxy_listen`, `network_pool` (default `172.28.0.0/14`, /24 per env network), telemetry opt-in. Never in the repo. | user |
 | `data_root` (default `$XDG_STATE_HOME/spwn/data`) | `envs/<id>/<data-name>/` and `snapshots/<project>/<name>@<hash>/`. ZFS datasets or btrfs subvolumes where available, plain directories elsewhere. | engine |
 | `<worktree>/.spwn/` | `env` (dotenv), `AGENT.md`, `logs/<service>.log`, `compose.override.yml`, `context.json`, `hooks/<name>.hash`. A `shared`-worktree child keeps the same set under `.spwn/forks/<child-slug>/`. | engine |
 
-Copy-on-write works only inside one filesystem, so every `[volumes.*]` entry of an env lives under `data_root`, and
+Copy-on-write works only inside one filesystem, so every `volumes.*` entry of an env lives under `data_root`, and
 `up` refuses to materialize across volumes rather than silently copying (spec rule). Cloned worktrees are
 different: they are created as **siblings of the parent worktree**, on the repo's filesystem, so `node_modules`
 and build caches clone with `clonefile`/reflink instead of being copied into `data_root`.
@@ -146,7 +146,7 @@ matches its last success, a running service is not restarted. A failing step mar
 logs and tears nothing down. Hook points run exactly where the spec places them: `create`, `provision`, `ready`,
 `pre_fork`, `post_fork`, `pre_snapshot`, `post_reset`, `teardown`.
 
-**Parked** (PRD 013) is `stopped` with `stopped_reason = "lock"`: with `[limits] active ≥ 1`, an env runs only while
+**Parked** (PRD 013) is `stopped` with `stopped_reason = "lock"`: with `limits.active ≥ 1`, an env runs only while
 it holds (or, as a fork, shares) a slot of its repo's env lock. `up` without a slot completes `creating` and parks
 before infra services start; a grant resumes it through the same idempotent `up` path, running any `post_fork` or
 `post_reset` hook left pending by a fork or reset made while it was parked.
@@ -199,13 +199,13 @@ Per strategy:
   it (NFR: "on APFS, measure and publish the pause").
 - **`empty`**, **`shared`** as the spec describes.
 
-The worktree forks per `[fork].worktree`:
+The worktree forks per `fork.worktree`:
 
 - **`clone`** (P0, default): CoW copy of the whole worktree directory (tracked, untracked and ignored files) to a
   sibling path, rewrite the `.git` gitdir pointer, `git worktree repair`, check out branch `spwn/<slug>` at the
   parent's HEAD with the parent's working-tree changes already in place. `create` hooks are not re-run.
 - **`shared`** (P0): same path; only runtime state forks; child state under `.spwn/forks/<slug>/`. This is the
-  "try the destructive migration on a copy of the data" move the spec's `[agent] notes` recommends.
+  "try the destructive migration on a copy of the data" move the spec's `agent.notes` recommends.
 - **`branch`** (P1, R19): `git worktree add` at the parent's HEAD plus the uncommitted diff applied as a patch.
 
 ## 5. Drivers
@@ -225,9 +225,9 @@ type Driver interface {
 
 | Driver | Inferred from | Mechanism |
 | --- | --- | --- |
-| `process` | `run` | `osproc.Spawn`: `sh -c` (or `[shell]`), `Setpgid`, caller's env + spwn vars, logs to `.spwn/logs`. |
+| `process` | `run` | `osproc.Spawn`: `sh -c` (or `shell`), `Setpgid`, caller's env + spwn vars, logs to `.spwn/logs`. |
 | `container` | `image` | `docker run -d --label spwn.env=<id> --label spwn.service=<name> -p 127.0.0.1:<host>:<container> -v <data path>:<mount> …` through the `Runtime` wrapper. |
-| `compose` | a Compose file in `include` | `compose` package loads the project with compose-go v2, writes `.spwn/compose.override.yml` (host ports remapped into the block, named volumes backed by a `[volumes.*]` entry swapped for bind mounts of the volume's path), then `docker compose -p <project> -f … -f .spwn/compose.override.yml up -d <services>`. The user's files are never edited (PRD 010). |
+| `compose` | a Compose file in `include` | `compose` package loads the project with compose-go v2, writes `.spwn/compose.override.yml` (host ports remapped into the block, named volumes backed by a `volumes.*` entry swapped for bind mounts of the volume's path), then `docker compose -p <project> -f … -f .spwn/compose.override.yml up -d <services>`. The user's files are never edited (PRD 010). |
 | `external` | `url` | Nothing is started; the URL is templated. |
 
 Containers go through the `docker` CLI (`drivers.Runtime`), not the Engine API client: the CLI is required for
@@ -240,7 +240,7 @@ Readiness (`internal/probe`): `http`, `tcp`, `cmd`, `log`, with the spec's defau
 
 ## 6. Data layer
 
-`internal/data` owns `[volumes.*]`: materializing a volume from its `source` (`empty` or `snapshot:<name>`), forking
+`internal/data` owns `volumes.*`: materializing a volume from its `source` (`empty` or `snapshot:<name>`), forking
 it (§4), resetting it to its base, and building golden snapshots. Filesystem mechanics sit behind one interface:
 
 ```go
@@ -280,7 +280,7 @@ decision 18).
 ## 7. Agent surface
 
 `spwn mcp` serves the spec's tools (`env_status`, `env_logs`, `env_exec`, `env_reset`, `env_snapshot`, `env_fork`;
-`env_destroy` off by default; `env_lock` and `env_unlock` when `[limits] active ≥ 1`, PRD 013) over stdio (MCP's
+`env_destroy` off by default; `env_lock` and `env_unlock` when `limits.active ≥ 1`, PRD 013) over stdio (MCP's
 JSON-RPC framing; decision 21 for why not the SDK yet), and forwards to the daemon as a client. `env_exec` and
 `env_destroy` are specified but not built: `mcp.Served` leaves them out of `tools/list`, and the engine renders
 AGENT.md's Tools line from the same function, so the two never disagree (decision 26).
@@ -290,7 +290,7 @@ scope it. It refuses any env that is not its own or a descendant of its own. Sec
 boundary; `env_status` reports names and whether they resolved.
 
 `internal/agentctx` writes `.spwn/env` (dotenv or JSON) and `.spwn/AGENT.md` at `ready`: URLs, ports, data URLs,
-the verbs, the repo's `[agent] notes`, and explicit guidance on when to `env_fork` (before a destructive change)
+the verbs, the repo's `agent.notes`, and explicit guidance on when to `env_fork` (before a destructive change)
 and `env_reset` (after breaking state). Files listed in `include_in` get an `@.spwn/AGENT.md` import line.
 `AGENT.md` matters as much as the tools: agents read files they are pointed at more reliably than they discover
 tools.
@@ -336,7 +336,7 @@ All application code is under `internal/`; `pkg/` stays empty until something mu
 | Package | Responsibility | Key exports | Must never |
 | --- | --- | --- | --- |
 | `paths` | XDG dirs, `data_root`, `worktree_root`, socket path | `Dirs` | read the repo |
-| `config` | Load the `.toml` bases `include` lists → `spwn.toml` → `spwn.local.toml`; raw-map merge (tables merge, arrays of tables append, `false` disables) carrying a `keypath → {file, line}` side table; strict typed decode of the Compose-shaped schema (PRD 014) with profile selection; cross-reference, start-graph and template validation reporting the file and line of the layer that set the value; Compose files in `include` are PRD 010 | `Spec`, `Load`, `Diagnostic`, `StartGraph` | do I/O beyond reading the config files |
+| `config` | Load the spwn bases `include` lists (`spwn*.yaml`) → `spwn.yaml` → `spwn.local.yaml`, each parsed with yaml.v4 into its node tree; raw-map merge (mappings merge, lists append, `false` disables) carrying a `keypath → {file, line, col}` side table taken from each node's line and column; strict typed decode of the Compose-shaped schema (PRD 014) with profile selection; cross-reference, start-graph and template validation reporting the file, line and column of the layer that set the value; any other `.yaml`/`.yml` in `include` is a Compose file (PRD 010), a `.toml` entry is an error | `Spec`, `Load`, `Diagnostic`, `StartGraph` | do I/O beyond reading the config files |
 | `template` | `{{ ns.key }}` rendering and static validation; dotted lookup only, no logic (not `text/template`) | `Context`, `Render`, `Validate` | reach runtime without `Validate` having passed |
 | `registry` | Env records, worktree index, singleton lock, env lock records, atomic writes | `Store`, `Env`, `State`, `Lock` | be written outside the daemon or `doctor --fix` |
 | `ports` | Block allocation: `hash(id) mod blocks`, bind probe, offsets, `<NAME>_PORT` export | `Allocator`, `Block` | hand out a block without a bind test |
@@ -355,9 +355,9 @@ All application code is under `internal/`; `pkg/` stays empty until something mu
 | `client` | Client side of the socket API, auto-start of the daemon, job streaming | `Client` | — |
 | `cli` | stdlib `flag` subcommands, `--json`, exit codes | `Run` | hold business logic |
 | `mcp` | Spec tools over stdio (JSON-RPC 2.0, stdlib; decision 21); env scoping; holds the env lock's session stream | `Server` | act outside its env and descendants; return secret values |
-| `agentctx` | `.spwn/env`, `.spwn/AGENT.md` (opens with the env lock rule when `active ≥ 1`), `include_in` import lines | `Write` | include secrets unless `[env_file] secrets` lists them |
+| `agentctx` | `.spwn/env`, `.spwn/AGENT.md` (opens with the env lock rule when `active ≥ 1`), `include_in` import lines | `Write` | include secrets unless `env_file.secrets` lists them |
 | `logtail` | Tail and grep `.spwn/logs` | `Tail` | — |
-| `scaffold` | `spwn init`: draft `spwn.toml` from a Compose file | `Draft` | overwrite an existing `spwn.toml` |
+| `scaffold` | `spwn init`: draft `spwn.yaml` from a Compose file | `Draft` | overwrite an existing `spwn.yaml` |
 | `install` | Claude Code hooks and `.mcp.json`, Herdr, Cursor; idempotent edits | `Install` | clobber unrelated settings |
 | `doctor` | Invariant checker with structured findings (also the test oracle) and `--fix` | `Check`, `Fix` | fix without the registry lock |
 | `telemetry` | Opt-in counters: `up`, fork, reset, MCP calls | `Sink` | send anything unless opted in |
@@ -366,9 +366,8 @@ All application code is under `internal/`; `pkg/` stays empty until something mu
 
 | Module | Why it earns its place |
 | --- | --- |
-| `github.com/pelletier/go-toml/v2` | TOML decoding; its `unstable` parser exposes key positions for file:line diagnostics (R1). |
 | `github.com/compose-spec/compose-go/v2` | Reads Compose files exactly as Docker does (R4, mandated). |
-| `go.yaml.in/yaml/v4` | compose-go's own YAML parser, so no new module; `scaffold` reads service order and uninterpolated `environment` values with it, which compose-go's model does not keep (R13), and the test runtime reads the override's labels. |
+| `go.yaml.in/yaml/v4` | compose-go's own YAML parser, so no new module. `config` decodes `spwn.yaml` through its node tree, whose line and column per node give the file:line:col diagnostics (R1, PRD 017); `scaffold` reads service order and uninterpolated `environment` values with it, which compose-go's model does not keep (R13); and the test runtime reads the override's labels. |
 | `github.com/modelcontextprotocol/go-sdk` | Allowed for the MCP stdio transport (R9) but not in `go.mod`: decision 21 keeps the transport on the standard library until the SDK earns its modules. |
 | `golang.org/x/sys/unix` | `clonefile`, `FICLONE`, `flock`, `Setpgid`, process start time. |
 
@@ -379,7 +378,7 @@ the `docker` CLI rather than an SDK (§5).
 
 | Requirement | Packages |
 | --- | --- |
-| R1 `spwn.toml` parser, `spwn check` | `config`, `template`, `cli` |
+| R1 `spwn.yaml` parser, `spwn check` | `config`, `template`, `cli` |
 | R2 port blocks, env vars, registry | `ports`, `registry`, `agentctx` |
 | R3 process driver, start order (`depends_on`, provision hooks), readiness | `drivers/process`, `osproc`, `probe`, `engine` |
 | R4 Compose override driver | `compose`, `drivers/compose` |
@@ -419,7 +418,7 @@ Recorded here and in the spec's "Decisions" section.
    the env's data root, so they stay on the host filesystem and fork by clone; the cost of Docker Desktop's file
    sharing is measured, not avoided. Named volumes inside the runtime's VM still cannot be forked.
 10. **Container driver in P0** (user decision, 2026-11-08).
-11. **`docker` CLI, not the Engine API** (§5). **go-toml/v2** for positions. **Hand-rolled ULIDs.**
+11. **`docker` CLI, not the Engine API** (§5). **go-toml/v2** for positions (superseded by 28). **Hand-rolled ULIDs.**
 12. **Herdr plugin and benchmark harness are separate repos** consuming the JSON contract.
 13. **Records are updated read-modify-write under the registry lock** (milestone 2). Several processes write one
     record (an attached owner, a fork linking a child, a reset taking over), so none may write a stale whole copy.
@@ -511,6 +510,11 @@ Recorded here and in the spec's "Decisions" section.
     path and fails when git would track it. The written path is recorded on the env so `down` and `status` find it
     without the spec, and the file is rewritten at every `ready` and removed at `down`, so `doctor` has nothing to
     reconcile.
+28. **YAML file format** (2026-11-27, user, PRD 017). `spwn.yaml` replaces `spwn.toml`, `spwn.local.yaml` replaces
+    `spwn.local.toml`, user config is `config.yaml`; schema unchanged. go-toml leaves the module; positions come from
+    yaml.v4 nodes. In `include`, `spwn*.yaml` is a spwn base, any other YAML a Compose file, `.toml` an error.
+    Values that start with `{{`, or hold `{{` inside flow-style `{ }`/`[ ]`, are quoted; in block style `{{` may
+    stay bare.
 
 ## 11. Build order (P0)
 

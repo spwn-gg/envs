@@ -31,11 +31,11 @@ type worldContext struct {
 	vars       map[string]string
 	secretVars map[string]string
 	secrets    map[string]string
-	// base is the environment every hook and service starts from: caller env, spwn vars, [env_file] environment.
+	// base is the environment every hook and service starts from: caller env, spwn vars, env_file.environment.
 	base []string
 	// inside* are the same, seen from inside a container on the env's network (PRD 006 FR-9): container ports
 	// for ports a container maps, service aliases as hosts, mounts as volume paths. insideBase is only the
-	// automatic SPWN_* variables: a container gets no caller environment and no [env_file] (PRD 014 FR-16).
+	// automatic SPWN_* variables: a container gets no caller environment and no env_file (PRD 014 FR-16).
 	insideVars, insideSecretVars map[string]string
 	insideBase                   []string
 }
@@ -191,8 +191,8 @@ func (wc *worldContext) insidePortEnv(service string) []string {
 	return out
 }
 
-// envFileVars renders [env_file] environment with vars (which include every secret; the parser only lets the
-// listed ones through) and appends the values of the secrets [env_file] lists.
+// envFileVars renders env_file.environment with vars (which include every secret; the parser only lets the
+// listed ones through) and appends the values of the secrets env_file lists.
 func (wc *worldContext) envFileVars(vars map[string]string) ([]string, error) {
 	ef := wc.spec.EnvFile
 	var out []string
@@ -222,7 +222,7 @@ func (wc *worldContext) renderInside(s string, secrets []string) (string, error)
 
 // insideEnviron is the environment of a command inside service's container: the automatic variables, the
 // service's own port variables, extra (rendered inside), and the listed secrets; later entries win. Nothing from
-// the caller's environment or [env_file] reaches a container (PRD 014 FR-16).
+// the caller's environment or env_file reaches a container (PRD 014 FR-16).
 func (wc *worldContext) insideEnviron(service string, extra map[string]string, secrets []string) ([]string, error) {
 	out := append([]string(nil), wc.insideBase...)
 	out = append(out, wc.insidePortEnv(service)...)

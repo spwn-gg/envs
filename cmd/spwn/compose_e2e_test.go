@@ -28,16 +28,16 @@ func TestDockerComposeWorldForks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = os.Remove(filepath.Join(x.repo, "spwn.toml"))
+	_ = os.Remove(filepath.Join(x.repo, "spwn.yaml"))
 	if err := os.WriteFile(filepath.Join(x.repo, "docker-compose.yml"), src, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if out, code := x.run("init"); code != 0 {
 		t.Fatalf("init: %d\n%s", code, out)
 	}
-	// A shared-worktree fork keeps the test to one checkout; the drafted spwn.toml forks the worktree by default.
-	toml, _ := os.ReadFile(filepath.Join(x.repo, "spwn.toml"))
-	if err := os.WriteFile(filepath.Join(x.repo, "spwn.toml"), append(toml, []byte("\n[fork]\nworktree = \"shared\"\n")...), 0o644); err != nil {
+	// A shared-worktree fork keeps the test to one checkout; the drafted spwn.yaml forks the worktree by default.
+	spec, _ := os.ReadFile(filepath.Join(x.repo, "spwn.yaml"))
+	if err := os.WriteFile(filepath.Join(x.repo, "spwn.yaml"), append(spec, []byte("\nfork:\n  worktree: shared\n")...), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if out, code := x.run("check"); code != 0 {
@@ -214,7 +214,7 @@ func TestDockerKill9ComposeUpThenDoctorFix(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_ = os.Remove(filepath.Join(x.repo, "spwn.toml"))
+			_ = os.Remove(filepath.Join(x.repo, "spwn.yaml"))
 			if err := os.WriteFile(filepath.Join(x.repo, "docker-compose.yml"), src, 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -222,7 +222,7 @@ func TestDockerKill9ComposeUpThenDoctorFix(t *testing.T) {
 				t.Fatalf("init: %d\n%s", code, out)
 			}
 			marker := filepath.Join(x.dir, "at-ready")
-			x.appendSpec("\n[[hooks.ready]]\nrun = %q\n", waitLoop(marker))
+			x.appendSpec("\nhooks:\n  ready:\n    - run: %q\n", waitLoop(marker))
 
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 			defer cancel()

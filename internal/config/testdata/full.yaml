@@ -1,0 +1,102 @@
+# spwn.yaml — example: Go API + worker, Postgres, Redis
+version: 1
+name: orders
+
+# ── Host-side lifecycle ──
+hooks:
+  create:
+    - name: go deps
+      run: go mod download
+      inputs: [go.sum]                        # skipped when go.sum is unchanged
+  provision:
+    - name: migrate
+      run: go run ./cmd/migrate up            # DATABASE_URL comes from env_file
+      depends_on: [postgres]                  # postgres starts first; api and worker wait for this hook
+      inputs: ["db/migrations/**"]
+  post_fork:
+    - name: rekey tenants
+      run: go run ./cmd/devtools rekey --env {{ env.slug }}
+  teardown:
+    - name: keep test artifacts
+      run: mkdir -p artifacts && cp -r .spwn/logs artifacts/{{ env.slug }}
+      on_fail: warn
+
+# ── Services ──
+services:
+  postgres:
+    image: postgres:17
+    ports: ["pg:5432/tcp"]
+    environment: { POSTGRES_PASSWORD: dev, POSTGRES_DB: orders }
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck: { cmd: "pg_isready -h 127.0.0.1 -p {{ ports.pg }}" }   # runs inside the container
+  redis:
+    image: redis:7
+    ports: ["redis:6379/tcp"]
+    volumes: ["redisdata:/data"]
+    healthcheck: { tcp: redis }
+  api:
+    run: go run ./cmd/api
+    depends_on: [redis]
+    secrets: [STRIPE_KEY, SENDGRID_KEY, SESSION_SECRET]
+    healthcheck: { http: /healthz, timeout: 90s }
+    ports:
+      - name: api
+        env: PORT                             # api listens on $PORT
+      - name: metrics
+        proxy: false                          # http, but no preview URL
+  worker:
+    run: go run ./cmd/worker
+    depends_on: [api]
+    secrets: [STRIPE_KEY, SENDGRID_KEY]
+    healthcheck: { log: worker started }
+    profiles: [full]                          # only with `spwn up --profile full`
+
+# ── Volumes ──
+volumes:
+  pgdata:
+    source: snapshot:seeded                   # new envs fork the golden snapshot
+    fork: auto                                # zfs/btrfs snapshot, else APFS/reflink clone
+    url: "postgres://postgres:dev@127.0.0.1:{{ ports.pg }}/orders?sslmode=disable"
+  redisdata:
+    fork: empty                               # cache: children start cold
+
+snapshots:
+  seeded:
+    volumes: [pgdata]
+    steps: [go run ./cmd/seed --fixtures db/seeds/dev.yaml]
+    inputs: ["db/migrations/**", "db/seeds/**", "cmd/seed/**"]
+
+fork:
+  worktree: clone                             # CoW copy incl. build cache, new branch spwn/<slug>
+
+# ── Secrets and env file ──
+secrets:
+  STRIPE_KEY:
+    ref: op://dev/stripe/test-key
+  SENDGRID_KEY:
+    ref: op://dev/sendgrid/sandbox
+  SESSION_SECRET:
+    generate: true
+
+env_file:
+  environment:
+    DATABASE_URL: "{{ volumes.pgdata.url }}"  # starts with {{, so it is quoted
+    REDIS_URL: redis://127.0.0.1:{{ ports.redis }}/0
+    API_URL: http://127.0.0.1:{{ ports.api }}
+
+# ── Agent, limits, integrations ──
+agent:
+  include_in: [CLAUDE.md]
+  notes: |
+    Integration tests run against this env: `make test-int` reads .spwn/env.
+    Before a risky migration, call env_fork with worktree: shared and try it on the copy.
+
+limits:
+  max_envs: 6
+  active: 1
+  lock_idle: 20m
+  idle: 2h
+
+integrations:
+  claude_code: true
+  herdr: true

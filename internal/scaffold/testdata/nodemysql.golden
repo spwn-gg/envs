@@ -1,45 +1,48 @@
-# spwn.toml drafted by spwn init from compose.yaml.
+# spwn.yaml drafted by spwn init from compose.yaml.
 # Lines marked "spwn init:" are guesses; check them. `spwn check` validates the file, `spwn up` brings the
 # env up. The Compose file stays the source of truth for images and settings; spwn only adds per-env ports,
-# readiness and forkable volumes on top of it. Every Compose service runs; a [services.<name>] table below
+# readiness and forkable volumes on top of it. Every Compose service runs; an entry under services below
 # adds spwn's keys to one of them.
 
-version = 1
-name = "shop-front"
-include = ["compose.yaml"]
+version: 1
+name: shop-front
+include: [compose.yaml]
 
-[services.db]  # spwn init: known image mysql:8.4
-ports = ["mysql:3306/tcp"]  # spwn init: 3306 published by db; the well-known MySQL port
-volumes = ["dbdata:/var/lib/mysql"]  # spwn init: replaces the Compose bind mount ./data/mysql; under spwn the data lives in the env's own directory and that path is no longer used
-healthcheck = { cmd = "mysqladmin ping -h 127.0.0.1 --silent" }  # spwn init: runs inside the container
-# TODO secrets: MYSQL_ROOT_PASSWORD is not copied; declare it as [secrets.<NAME>] and list it in this service's secrets
+services:
+  db:  # spwn init: known image mysql:8.4
+    ports: ["mysql:3306/tcp"]  # spwn init: 3306 published by db; the well-known MySQL port
+    volumes: ["dbdata:/var/lib/mysql"]  # spwn init: replaces the Compose bind mount ./data/mysql; under spwn the data lives in the env's own directory and that path is no longer used
+    healthcheck: { cmd: mysqladmin ping -h 127.0.0.1 --silent }  # spwn init: runs inside the container
+    # TODO secrets: MYSQL_ROOT_PASSWORD is not copied; declare it under secrets.<NAME> and list it in this service's secrets
+  web:  # spwn init: no known infra image, so it is app code
+    ports: ["web:3000"]  # spwn init: 3000 published by web; http, so the env gets a preview URL
+    healthcheck: { http: "/" }  # spwn init: guessed; set the path your health check answers on
+    # TODO secrets: env_file .env is not copied; declare it under secrets.<NAME> and list it in this service's secrets
 
-[services.web]  # spwn init: no known infra image, so it is app code
-ports = ["web:3000"]  # spwn init: 3000 published by web; http, so the env gets a preview URL
-healthcheck = { http = "/" }  # spwn init: guessed; set the path your health check answers on
-# TODO secrets: env_file .env is not copied; declare it as [secrets.<NAME>] and list it in this service's secrets
-
-[volumes.dbdata]  # spwn init: the data of db, mounted at /var/lib/mysql
-fork = "auto"  # spwn init: snapshot on ZFS or btrfs, else a copy-on-write clone; every fork starts with the parent's rows
+volumes:
+  dbdata:  # spwn init: the data of db, mounted at /var/lib/mysql
+    fork: auto  # spwn init: snapshot on ZFS or btrfs, else a copy-on-write clone; every fork starts with the parent's rows
 
 # spwn init: migrations and seeds cannot be inferred from a Compose file. To start every env, and every
 # fork, from a seeded database, add a provision hook that migrates it and a golden snapshot keyed by the
-# hook's inputs, then set source = "snapshot:seeded" on [volumes.dbdata]. spwn builds the snapshot once and
+# hook's inputs, then set source: snapshot:seeded on volumes.dbdata. spwn builds the snapshot once and
 # rebuilds it only when those inputs change.
 #
-# [[hooks.provision]]
-# name = "migrate"
-# run = "make migrate"  # runs on the host; a [[services.db.post_start]] entry runs inside the container instead
-# depends_on = ["db"]
-# inputs = ["db/migrations/**"]
+# hooks:
+#   provision:
+#     - name: migrate
+#       run: make migrate  # runs on the host; a post_start entry on services.db runs inside the container instead
+#       depends_on: [db]
+#       inputs: ["db/migrations/**"]
 #
-# [snapshots.seeded]
-# volumes = ["dbdata"]
-# inputs = ["db/migrations/**", "db/seeds/**"]
+# snapshots:
+#   seeded:
+#     volumes: [dbdata]
+#     inputs: ["db/migrations/**", "db/seeds/**"]
 
 --- notes ---
 db: data was a bind mount of ./data/mysql; spwn keeps each env's copy in its state directory and no longer uses that path
-db: MYSQL_ROOT_PASSWORD is not copied; declare it as [secrets.<NAME>] and list it in this service's secrets
+db: MYSQL_ROOT_PASSWORD is not copied; declare it under secrets.<NAME> and list it in this service's secrets
 web: readiness guessed as http "/" on port web; check it
-web: env_file .env is not copied; declare it as [secrets.<NAME>] and list it in this service's secrets
-add [snapshots.seeded] and a provision hook for migrations (commented examples included)
+web: env_file .env is not copied; declare it under secrets.<NAME> and list it in this service's secrets
+add snapshots.seeded and a provision hook for migrations (commented examples included)

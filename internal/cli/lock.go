@@ -65,7 +65,7 @@ func runLock(ctx context.Context, args []string, asJSON bool, stdout, stderr io.
 	}
 	switch lr.State {
 	case engine.LockNone:
-		fmt.Fprintf(stdout, "%s needs no lock ([limits] active = 0)\n", lr.Env)
+		fmt.Fprintf(stdout, "%s needs no lock (limits.active: 0)\n", lr.Env)
 	case engine.LockWaiting:
 		fmt.Fprintf(stdout, "waiting  %s at position %d; slot held by %s (`spwn lock` waits for it)\n", lr.Env, lr.Position, lr.Holder)
 	default:
@@ -197,7 +197,7 @@ func runLockStatus(ctx context.Context, args []string, asJSON bool, stdout, stde
 
 func printLockStatus(w io.Writer, v *engine.LockStatusView, spec *config.Spec, now time.Time) {
 	if v.Active <= 0 {
-		fmt.Fprintf(w, "env lock of %s is off ([limits] active = 0)\n", v.Project)
+		fmt.Fprintf(w, "env lock of %s is off (limits.active: 0)\n", v.Project)
 	} else {
 		head := fmt.Sprintf("env lock of %s: active = %d", v.Project, v.Active)
 		if v.Over > 0 {
@@ -273,5 +273,5 @@ func lockWarning(spec *config.Spec) string {
 	if spec == nil || spec.Limits.Active < 1 {
 		return ""
 	}
-	return fmt.Sprintf("spwn: warning: --foreground ignores the env lock ([limits] active = %d); this env is not counted", spec.Limits.Active)
+	return fmt.Sprintf("spwn: warning: --foreground ignores the env lock (limits.active: %d); this env is not counted", spec.Limits.Active)
 }

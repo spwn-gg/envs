@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Getting started: spwn docs</title>
-<meta name="description" content="Install spwn, write a first spwn.toml, bring an env up, wire it into Claude Code, fork and reset.">
+<meta name="description" content="Install spwn, write a first spwn.yaml, bring an env up, wire it into Claude Code, fork and reset.">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -22,7 +22,7 @@
     </a>
     <nav>
       <a href="./" aria-current="page">Docs</a>
-      <a class="hide-sm" href="spwn-toml.html">spwn.toml</a>
+      <a class="hide-sm" href="spwn-yaml.html">spwn.yaml</a>
       <a class="hide-sm" href="mcp.html">Agent tools</a>
       <a href="https://github.com/spwn-gg/envs">GitHub</a>
       <button class="theme-toggle" type="button" aria-label="Switch theme"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5a6.5 6.5 0 1 0 0 13V1.5z" fill="currentColor"/><circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.4" fill="none"/></svg></button>
@@ -42,7 +42,7 @@
         </ul>
         <h4>Reference</h4>
         <ul>
-          <li><a href="spwn-toml.html">spwn.toml</a></li>
+          <li><a href="spwn-yaml.html">spwn.yaml</a></li>
           <li><a href="cli.html">Command line</a></li>
           <li><a href="mcp.html">Agent tools and AGENT.md</a></li>
         </ul>
@@ -60,7 +60,7 @@
 
   <article class="doc">
     <h1>Getting started</h1>
-    <p class="lede">spwn turns any git worktree into its own running environment: allocated ports, services, forked volumes and a browser URL, all described by one committed <code>spwn.toml</code>. This page takes a repo from nothing to a forkable world.</p>
+    <p class="lede">spwn turns any git worktree into its own running environment: allocated ports, services, forked volumes and a browser URL, all described by one committed <code>spwn.yaml</code>. This page takes a repo from nothing to a forkable world.</p>
 
     <div class="note caution">
       <p>spwn is pre-release. The validation release (the P0 scope) is being built in the open; parts of the spec that are not implemented yet are marked as such throughout these docs, and <a href="status.html">Status and roadmap</a> lists them in one place.</p>
@@ -82,52 +82,60 @@
 spwn doctor</code></pre>
     <p><code>spwn doctor</code> checks the container runtime, the filesystem under your data root (and which fork strategy it will get), <code>*.localhost</code> resolution and the port range, and repairs spwn's own state when asked with <code>--fix</code>.</p>
 
-    <h2 id="first-file">A first spwn.toml</h2>
-    <p>spwn looks for <code>spwn.toml</code> at the git root of the current worktree. It is shaped like Docker Compose: <code>services</code>, <code>ports</code>, <code>volumes</code>, <code>environment</code>, <code>healthcheck</code> and <code>depends_on</code> mean what they mean there, and everything a service uses is declared on the service. If you already have a Compose file, <a href="integrations.html#compose">keep it</a>. A web app with one dev server needs one service and one hook: spwn allocates a free port, exports it as <code>PORT</code>, installs dependencies once, starts the server and waits for it to answer.</p>
-<pre><code><span class="k">version</span> = <span class="n">1</span>
+    <h2 id="first-file">A first spwn.yaml</h2>
+    <p>spwn looks for <code>spwn.yaml</code> at the git root of the current worktree. It is YAML, shaped like Docker Compose: <code>services</code>, <code>ports</code>, <code>volumes</code>, <code>environment</code>, <code>healthcheck</code> and <code>depends_on</code> mean what they mean there, and everything a service uses is declared on the service. If you already have a Compose file, <a href="integrations.html#compose">keep it</a>. A web app with one dev server needs one service and one hook: spwn allocates a free port, exports it as <code>PORT</code>, installs dependencies once, starts the server and waits for it to answer.</p>
+<pre><code><span class="k">version</span>: <span class="n">1</span>
 
-<span class="t">[[hooks.create]]</span>
-<span class="k">run</span> = <span class="s">"npm ci"</span>
-<span class="k">inputs</span> = [<span class="s">"package-lock.json"</span>]
+<span class="k">hooks</span>:
+  <span class="k">create</span>:
+    - <span class="k">run</span>: <span class="s">npm ci</span>
+      <span class="k">inputs</span>: [<span class="s">package-lock.json</span>]
 
-<span class="t">[services.web]</span>
-<span class="k">run</span> = <span class="s">"npm run dev"</span>
-<span class="k">ports</span> = [{ name = <span class="s">"web"</span>, env = <span class="s">"PORT"</span> }]
-<span class="k">healthcheck</span> = { http = <span class="s">"/"</span> }</code></pre>
+<span class="k">services</span>:
+  <span class="k">web</span>:
+    <span class="k">run</span>: <span class="s">npm run dev</span>
+    <span class="k">ports</span>: [{ <span class="k">name</span>: <span class="s">web</span>, <span class="k">env</span>: <span class="s">PORT</span> }]
+    <span class="k">healthcheck</span>: { <span class="k">http</span>: <span class="s">/</span> }</code></pre>
     <p>Validate it, then bring the env up:</p>
 <pre><code><span class="p">$</span> spwn check
 <span class="p">$</span> spwn up
 <span class="p">$</span> spwn status</code></pre>
-    <p><code>spwn check</code> reports every mistake with file and line, including template names that don't resolve and, for a file written in the earlier <code>[ports.*]</code>/<code>[data.*]</code> shape, what each old key became. <code>spwn up</code> prints the env id and <code>http://web.&lt;slug&gt;.localhost:8642</code>. Browsers resolve <code>*.localhost</code> to 127.0.0.1 on their own; code that calls the service uses <code>127.0.0.1:$PORT</code> instead, because the system resolver does not.</p>
+    <p><code>spwn check</code> reports every mistake with file and line, including template names that don't resolve and, for a file written in the earlier top-level <code>ports</code>/<code>data</code> shape, what each old key became. <code>spwn up</code> prints the env id and <code>http://web.&lt;slug&gt;.localhost:8642</code>. Browsers resolve <code>*.localhost</code> to 127.0.0.1 on their own; code that calls the service uses <code>127.0.0.1:$PORT</code> instead, because the system resolver does not.</p>
 
     <h2 id="add-a-database">Add a database and seed it once</h2>
-    <p>A stateful service mounts a named volume, as in Compose: a directory spwn materializes, mounts into the container and forks copy-on-write with the rest of the env. Everything the service uses sits on the service; the <code>[volumes.*]</code> table only says where a fresh env's data comes from. A golden snapshot seeds it once; every later env clones the snapshot instead of seeding again.</p>
-<pre><code><span class="t">[services.postgres]</span>
-<span class="k">image</span> = <span class="s">"postgres:17"</span>
-<span class="k">ports</span> = [<span class="s">"pg:5432/tcp"</span>]                   <span class="c"># name:container-port/protocol</span>
-<span class="k">environment</span> = { POSTGRES_HOST_AUTH_METHOD = <span class="s">"trust"</span> }
-<span class="k">volumes</span> = [<span class="s">"pgdata:/var/lib/postgresql/data"</span>]
-<span class="k">healthcheck</span> = { cmd = <span class="s">"pg_isready -h 127.0.0.1 -p {{ ports.pg }}"</span> }
+    <p>A stateful service mounts a named volume, as in Compose: a directory spwn materializes, mounts into the container and forks copy-on-write with the rest of the env. Everything the service uses sits on the service; the <code>volumes</code> entry only says where a fresh env's data comes from. A golden snapshot seeds it once; every later env clones the snapshot instead of seeding again.</p>
+<pre><code><span class="k">services</span>:
+  <span class="k">postgres</span>:
+    <span class="k">image</span>: <span class="s">postgres:17</span>
+    <span class="k">ports</span>: [<span class="s">"pg:5432/tcp"</span>]                   <span class="c"># name:container-port/protocol</span>
+    <span class="k">environment</span>: { <span class="k">POSTGRES_HOST_AUTH_METHOD</span>: <span class="s">trust</span> }
+    <span class="k">volumes</span>: [<span class="s">"pgdata:/var/lib/postgresql/data"</span>]
+    <span class="k">healthcheck</span>:
+      <span class="k">cmd</span>: <span class="s">pg_isready -h 127.0.0.1 -p {{ ports.pg }}</span>
 
-<span class="t">[volumes.pgdata]</span>
-<span class="k">source</span> = <span class="s">"snapshot:seeded"</span>
-<span class="k">url</span> = <span class="s">"postgres://postgres@127.0.0.1:{{ ports.pg }}/app?sslmode=disable"</span>
+<span class="k">volumes</span>:
+  <span class="k">pgdata</span>:
+    <span class="k">source</span>: <span class="s">snapshot:seeded</span>
+    <span class="k">url</span>: <span class="s">"postgres://postgres@127.0.0.1:{{ ports.pg }}/app?sslmode=disable"</span>   <span class="c"># starts with {{: quoted</span>
 
-<span class="t">[[hooks.provision]]</span>
-<span class="k">name</span> = <span class="s">"migrate"</span>
-<span class="k">run</span> = <span class="s">"npm run migrate"</span>                   <span class="c"># DATABASE_URL comes from [env_file]</span>
-<span class="k">depends_on</span> = [<span class="s">"postgres"</span>]                 <span class="c"># postgres starts first; web waits for this hook</span>
-<span class="k">inputs</span> = [<span class="s">"db/migrations/**"</span>]
+<span class="k">hooks</span>:
+  <span class="k">provision</span>:
+    - <span class="k">name</span>: <span class="s">migrate</span>
+      <span class="k">run</span>: <span class="s">npm run migrate</span>                   <span class="c"># DATABASE_URL comes from env_file</span>
+      <span class="k">depends_on</span>: [<span class="s">postgres</span>]                 <span class="c"># postgres starts first; web waits for this hook</span>
+      <span class="k">inputs</span>: [<span class="s">"db/migrations/**"</span>]
 
-<span class="t">[snapshots.seeded]</span>
-<span class="k">volumes</span> = [<span class="s">"pgdata"</span>]
-<span class="k">steps</span> = [<span class="s">"npm run seed"</span>]
-<span class="k">inputs</span> = [<span class="s">"db/migrations/**"</span>, <span class="s">"db/seeds/**"</span>]
+<span class="k">snapshots</span>:
+  <span class="k">seeded</span>:
+    <span class="k">volumes</span>: [<span class="s">pgdata</span>]
+    <span class="k">steps</span>: [<span class="s">npm run seed</span>]
+    <span class="k">inputs</span>: [<span class="s">"db/migrations/**"</span>, <span class="s">"db/seeds/**"</span>]
 
-<span class="t">[env_file]</span>
-<span class="k">environment</span> = { DATABASE_URL = <span class="s">"{{ volumes.pgdata.url }}"</span> }</code></pre>
-    <p>There is no stage key: because <code>migrate</code> depends on <code>postgres</code>, Postgres starts before provisioning and <code>web</code> waits until the migration is done. Templates render from the consumer's point of view. Inside the Postgres container <code>{{ ports.pg }}</code> is the container port, so the health check runs inside the container with no Postgres tools on the host. The first <code>spwn up</code> builds <code>seeded@&lt;hash&gt;</code> in a throwaway env; it is rebuilt only when a file matching <code>inputs</code> changes.</p>
-    <p><code>[env_file] environment</code> is the environment of the worktree: host processes and hooks receive it, together with <code>SPWN_ENV_ID</code>, <code>SPWN_ENV_SLUG</code>, one <code>SPWN_PORT_&lt;NAME&gt;</code> per named port and one <code>SPWN_URL_&lt;ROUTE&gt;</code> per preview URL. Containers get only what their own service declares, as in Compose. The same values are written to <code>.spwn/env</code> at <code>ready</code> for your shell and test runner (<code>source .spwn/env</code>, or point <code>[env_file] path</code> at <code>.env.local</code>); secrets reach it only when <code>[env_file] secrets</code> lists them, and never at a path git would commit.</p>
+<span class="k">env_file</span>:
+  <span class="k">environment</span>:
+    <span class="k">DATABASE_URL</span>: <span class="s">"{{ volumes.pgdata.url }}"</span></code></pre>
+    <p>There is no stage key: because <code>migrate</code> depends on <code>postgres</code>, Postgres starts before provisioning and <code>web</code> waits until the migration is done. Templates render from the consumer's point of view. A value that starts with <code>{{</code>, or holds one inside <code>{ }</code> or <code>[ ]</code>, is quoted, which is why <code>url</code> is and the block-style <code>cmd</code> is not. Inside the Postgres container <code>{{ ports.pg }}</code> is the container port, so the health check runs inside the container with no Postgres tools on the host. The first <code>spwn up</code> builds <code>seeded@&lt;hash&gt;</code> in a throwaway env; it is rebuilt only when a file matching <code>inputs</code> changes.</p>
+    <p><code>env_file.environment</code> is the environment of the worktree: host processes and hooks receive it, together with <code>SPWN_ENV_ID</code>, <code>SPWN_ENV_SLUG</code>, one <code>SPWN_PORT_&lt;NAME&gt;</code> per named port and one <code>SPWN_URL_&lt;ROUTE&gt;</code> per preview URL. Containers get only what their own service declares, as in Compose. The same values are written to <code>.spwn/env</code> at <code>ready</code> for your shell and test runner (<code>source .spwn/env</code>, or point <code>env_file.path</code> at <code>.env.local</code>); secrets reach it only when <code>env_file.secrets</code> lists them, and never at a path git would commit.</p>
 
     <h2 id="wire-up-claude-code">Wire up Claude Code</h2>
 <pre><code><span class="p">$</span> spwn install --host claude-code --dry-run   <span class="c"># shows the diff</span>
@@ -145,7 +153,7 @@ spwn doctor</code></pre>
     <h2 id="next">Where to go next</h2>
     <ul>
       <li><a href="concepts.html">How it works</a>: ports, start order, volumes, golden snapshots, the fork algorithm and the env lock.</li>
-      <li><a href="spwn-toml.html">spwn.toml reference</a>: every table and key, with defaults.</li>
+      <li><a href="spwn-yaml.html">spwn.yaml reference</a>: every mapping and key, with defaults.</li>
       <li><a href="mcp.html">Agent tools and AGENT.md</a>: what the agent can do to its own env.</li>
     </ul>
     <nav class="pager" aria-label="Previous and next page"><a class="next" href="concepts.html"><span>Next</span>How it works</a></nav>

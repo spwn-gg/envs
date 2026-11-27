@@ -15,6 +15,6 @@
 //   - Containers are driven through the docker CLI (Podman compatible), not
 //     the Engine API, and never Docker-in-Docker.
 //
-// Drivers must never allocate ports, write the registry, or read spwn.toml;
+// Drivers must never allocate ports, write the registry, or read spwn.yaml;
 // they receive a fully resolved Service.
 package drivers

@@ -104,7 +104,7 @@ type Options struct {
 	Unscoped string
 	// EnableDestroy turns on env_destroy, which is off by default.
 	EnableDestroy bool
-	// Spec is the env's spec: [agent].tools and [limits].active decide the tool list.
+	// Spec is the env's spec: agent.tools and limits.active decide the tool list.
 	Spec   *config.Spec
 	Daemon Daemon
 	// Status returns the env's status JSON (with its lock object, PRD 013 FR-13); it reads the registry and must
@@ -112,7 +112,7 @@ type Options struct {
 	Status func(ctx context.Context, envID string) (json.RawMessage, error)
 	// Logs reads the env's logs for env_logs (PRD 015 FR-4); nil leaves the tool answering that it is unavailable.
 	Logs LogsFunc
-	// SpecPath is the env's spwn.toml, which fork, reset and snapshot jobs load (as `spwn fork` passes it).
+	// SpecPath is the env's spwn.yaml, which fork, reset and snapshot jobs load (as `spwn fork` passes it).
 	SpecPath string
 	// Session identifies this server to the daemon; the env lock it takes is held while its session stream is
 	// open, which is while this server's stdio transport is (PRD 013 FR-6).
@@ -422,7 +422,7 @@ var toolDefs = map[string]map[string]any{
 			"line count.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 			"service": map[string]any{"type": "string", "description": "one service's logs; default all"},
-			"lines":   map[string]any{"type": "integer", "description": "trailing lines to return; default [agent].logs_tail (200)"},
+			"lines":   map[string]any{"type": "integer", "description": "trailing lines to return; default agent.logs_tail (200)"},
 			"grep":    map[string]any{"type": "string", "description": "a regular expression; only matching lines are returned"},
 		}},
 	},

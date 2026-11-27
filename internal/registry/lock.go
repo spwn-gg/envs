@@ -16,13 +16,13 @@ import (
 )
 
 // Lock is one repo's env lock (PRD 013 FR-3): who holds a slot and who waits for one. A repo is a project name,
-// the same scope as [limits].max_envs. The record is one file, so a release and the next grant are one atomic write
+// the same scope as limits.max_envs. The record is one file, so a release and the next grant are one atomic write
 // (NFR-3). Only the daemon writes it.
 type Lock struct {
 	Project string `json:"project"`
-	// Active is the cap the last acquire saw in spwn.toml ([limits].active); grants never exceed it.
+	// Active is the cap the last acquire saw in spwn.yaml (limits.active); grants never exceed it.
 	Active int `json:"active"`
-	// LockIdle is the [limits].lock_idle the last acquire saw; leases granted from the queue use it.
+	// LockIdle is the limits.lock_idle the last acquire saw; leases granted from the queue use it.
 	LockIdle time.Duration `json:"lock_idle,omitempty"`
 	Holders  []LockHolder  `json:"holders,omitempty"`
 	// Queue is FIFO: the head is granted the next free slot.
@@ -42,7 +42,7 @@ type LockHolder struct {
 	LastActive time.Time `json:"last_active"`
 	// LeaseExpires ends a CLI-held lock after LockIdle of silence; zero when only MCP sessions hold it.
 	LeaseExpires time.Time `json:"lease_expires,omitempty"`
-	// LockIdle is [limits].lock_idle when the lock was taken, so renewals need no spec.
+	// LockIdle is limits.lock_idle when the lock was taken, so renewals need no spec.
 	LockIdle time.Duration `json:"lock_idle"`
 	// Sessions are the MCP servers holding the lock.
 	Sessions []LockSession `json:"sessions,omitempty"`

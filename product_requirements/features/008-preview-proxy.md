@@ -5,7 +5,7 @@
 **Owner:** Mark
 **Last updated:** 2026-11-08
 **Requirements:** R14 (minimal preview: port map plus one `*.localhost` URL per env)
-**Related:** [spec](../spec/spwn-toml-v1.md) "Ports and preview URLs", `[proxy]`; [design §1, §9 `proxy`](../../design/001-architecture.md);
+**Related:** [spec](../spec/spwn-yaml-v1.md) "Ports and preview URLs", `proxy`; [design §1, §9 `proxy`](../../design/001-architecture.md);
 hosted by [007](007-daemon.md)
 
 ## Summary
@@ -18,7 +18,7 @@ fork and go down.
 
 Overview workflow 4: "every environment opens in a browser with no DNS, hosts-file or port lookup." Today spwn
 prints those URLs (002 FR-15) but nothing answers them. Agents doing browser testing (a Playwright run in env A)
-need a stable name that can never reach env B by mistake (spec `[proxy]`).
+need a stable name that can never reach env B by mistake (spec `proxy`).
 
 ## User stories
 
@@ -33,7 +33,7 @@ need a stable name that can never reach env B by mistake (spec `[proxy]`).
 - **FR-1: Listen.** The proxy listens on `127.0.0.1:<proxy_listen>` from user config (default 8642), never on any
   other interface. It runs inside the daemon (007) whenever the daemon runs.
 - **FR-2: Routes.** Each env in `running` or `degraded` state contributes one route per `http` port with a route
-  name (spec `[ports.<name>].proxy`): the host its spec renders (`[proxy].host`, default
+  name (spec `[ports.<name>].proxy`): the host its spec renders (`proxy.host`, default
   `{{ route }}.{{ env.slug }}.{{ domain }}`) maps to `127.0.0.1:<host port>`. Envs owned by `--foreground`
   processes are routed too, from the registry.
 - **FR-3: Env default.** `http://<slug>.<domain>:<listen>/` routes to the env's first `http` port with a route, so
@@ -49,7 +49,7 @@ need a stable name that can never reach env B by mistake (spec `[proxy]`).
   restarting the listener or dropping open connections to other envs.
 - **FR-8: Port in use.** If the listen port is taken, the daemon runs without the proxy, logs why, and `spwn status`
   and `spwn daemon status` say "proxy unavailable: 127.0.0.1:8642 in use". URLs are still rendered.
-- **FR-9: Disabled.** `[proxy] enabled = false` in a spec removes that env's routes. A spec `[proxy] listen` that
+- **FR-9: Disabled.** `proxy.enabled: false` in a spec removes that env's routes. A spec `proxy.listen` that
   differs from the machine's `proxy_listen` is a warning at `spwn check`: the proxy is shared, so the user config
   decides.
 - **FR-10: Status.** `spwn status` marks each URL as served or not; `spwn proxy routes [--json]` lists the route
@@ -97,7 +97,7 @@ api.p2xd.localhost      -> 127.0.0.1:41240   p2xd  api
 
 ## Edge cases and failure modes
 
-- Two specs render the same host (a custom `[proxy].host` without the slug): the first env keeps the route, the
+- Two specs render the same host (a custom `proxy.host` without the slug): the first env keeps the route, the
   second gets none, and both `status` outputs say so.
 - An upstream that takes long to respond: no proxy timeout beyond the client's; slow dev servers keep working.
 - A route for an env in `stopped` state: removed, so the 404 page shows what is live instead of a misleading 502.
