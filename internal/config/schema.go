@@ -32,6 +32,7 @@ var mcpTools = []string{"env_status", "env_logs", "env_exec", "env_reset", "env_
 var driverKeys = map[Driver][]string{
 	DriverProcess:   {"run", "working_dir", "stop_signal", "stop_grace_period", "ports", "volumes"},
 	DriverContainer: {"image", "command", "cpus", "memory", "ports", "volumes", "post_start", "pre_stop"},
+	DriverCompose:   {"ports", "volumes", "post_start", "pre_stop"},
 	DriverExternal:  {"url"},
 }
 
@@ -89,6 +90,8 @@ func (d *decoder) decodeSpec(raw map[string]any, root string) *Spec {
 	volumeOrder := d.decodeVolumes(top.sub("volumes"), s)
 	d.decodeHooks(top.sub("hooks"), s)
 	disabled, portDecls := d.decodeServices(top.sub("services"), s, &volumeOrder)
+	portDecls = append(portDecls, d.decodeCompose(s)...)
+	s.Profiles = profileNames(s)
 	d.resolvePorts(portDecls, s)
 	d.decodeSnapshots(top.sub("snapshots"), s, volumeOrder)
 	d.decodeFork(top.sub("fork"), s)
@@ -262,6 +265,8 @@ type portDecl struct {
 	Port
 	path     string // the element's key path, for diagnostics
 	explicit bool   // offset was set
+	// auto marks a port named after a Compose service's published port, with no ports entry of its own (PRD 010).
+	auto bool
 }
 
 // decodeServices fills s.Services, the owners of s.Volumes (adding volumes no table declares, appended to
@@ -295,12 +300,26 @@ func (d *decoder) decodeServices(st *tbl, s *Spec, volumeOrder *[]string) (map[s
 				present = append(present, drv)
 			}
 		}
+		composeService := d.compose != nil && d.compose.HasService(name)
 		switch len(present) {
 		case 1:
 			svc.Driver = present[0]
+			if composeService {
+				d.errorf(path, "%q is a service of %s; a [services.%s] table configures that service and cannot set %s (rename one of them)",
+					name, d.describeCompose(), name, driverKey[svc.Driver])
+			}
 		case 0:
-			if _, legacyCompose := t.m["compose"]; !legacyCompose {
-				d.errorf(path, "needs exactly one of run, image or url")
+			switch {
+			case composeService:
+				svc.Driver = DriverCompose
+				svc.Restart = RestartOnFailure
+			case d.compose != nil && len(d.compose.DisabledBy(name)) > 0:
+				d.errorf(path, "Compose service %q is only active with profile %s; profiles on Compose services are not supported yet", name,
+					strings.Join(d.compose.DisabledBy(name), ", "))
+			default:
+				if _, legacyCompose := t.m["compose"]; !legacyCompose {
+					d.errorf(path, "needs exactly one of run, image or url%s", d.composeServiceNote(name))
+				}
 			}
 		default:
 			keys := make([]string, len(present))
@@ -344,13 +363,16 @@ func (d *decoder) decodeServices(st *tbl, s *Spec, volumeOrder *[]string) (map[s
 			svc.Memory = t.str("memory", "")
 			svc.PostStart = d.decodeServiceHooks(t, svc, PostStart)
 			svc.PreStop = d.decodeServiceHooks(t, svc, PreStop)
+		case DriverCompose:
+			svc.PostStart = d.decodeServiceHooks(t, svc, PostStart)
+			svc.PreStop = d.decodeServiceHooks(t, svc, PreStop)
 		case DriverExternal:
 			svc.URL = t.str("url", "")
 			if strings.TrimSpace(svc.URL) == "" {
 				d.errorf(t.key("url"), "must not be empty")
 			}
 		}
-		if svc.Driver == DriverProcess || svc.Driver == DriverContainer {
+		if svc.Driver == DriverProcess || svc.Driver == DriverContainer || svc.Driver == DriverCompose {
 			ports = append(ports, d.decodePorts(t, svc)...)
 			d.decodeMounts(t, svc, s, volumeOrder)
 		}
@@ -369,6 +391,9 @@ func (d *decoder) decodeServices(st *tbl, s *Spec, volumeOrder *[]string) (map[s
 						d.errorf(t.key(k), "runs inside a container; %q is an external service spwn does not start", name)
 					case (k == "ports" || k == "volumes") && svc.Driver == DriverExternal:
 						d.errorf(t.key(k), "does not apply to external services; spwn only templates their url")
+					case svc.Driver == DriverCompose:
+						d.errorf(t.key(k), "only applies to %s services (set with %s), but %q is a service of %s, which defines it",
+							drv, driverKey[drv], name, d.describeCompose())
 					default:
 						d.errorf(t.key(k), "only applies to %s services (set with %s), but %q is a %s service (set with %s)",
 							drv, driverKey[drv], name, svc.Driver, driverKey[svc.Driver])
@@ -386,7 +411,6 @@ func (d *decoder) decodeServices(st *tbl, s *Spec, volumeOrder *[]string) (map[s
 		t.finish()
 		s.Services[name] = svc
 	}
-	s.Profiles = profileNames(s)
 	return disabled, ports
 }
 
@@ -489,6 +513,8 @@ func (d *decoder) decodePorts(t *tbl, svc *Service) []portDecl {
 			continue
 		}
 		switch {
+		case svc.Driver == DriverCompose && p.Target == 0:
+			d.errorAt(key, ep, "port %q needs the container port it names: write %q so spwn knows which published port of Compose service %q it is", p.Name, p.Name+":<target>", svc.Name)
 		case svc.Driver == DriverContainer && p.Target == 0:
 			d.errorAt(key, ep, "port %q needs a container port: write %q (or set target) so spwn knows what to publish", p.Name, p.Name+":<target>")
 		case svc.Driver == DriverProcess && p.Target != 0:
@@ -544,7 +570,13 @@ func (d *decoder) resolvePorts(decls []portDecl, s *Spec) {
 	for i := range decls {
 		p := &decls[i]
 		if other, dup := names[p.Name]; dup {
-			d.errorf(p.path, "port %q is already declared by service %q; port names are unique across the file", p.Name, other)
+			switch {
+			case p.auto:
+				d.errorf(p.path, "Compose service %q publishes port %d, which spwn names %q, but service %q already declares a port of that name; name it with ports = [%q] on [services.%s]",
+					p.Service, p.Target, p.Name, other, "<name>:"+strconv.Itoa(p.Target), p.Service)
+			default:
+				d.errorf(p.path, "port %q is already declared by service %q; port names are unique across the file", p.Name, other)
+			}
 			continue
 		}
 		names[p.Name] = p.Service
@@ -620,6 +652,10 @@ func (d *decoder) decodeMounts(t *tbl, svc *Service, s *Spec, volumeOrder *[]str
 		parts := strings.Split(str, ":")
 		src := parts[0]
 		if strings.HasPrefix(src, "/") || strings.HasPrefix(src, "./") || strings.HasPrefix(src, "../") {
+			if svc.Driver == DriverCompose {
+				d.errorAt(key, ep, "bind mount %q belongs in the Compose file that defines %q; here volumes names spwn volumes to fork", str, svc.Name)
+				continue
+			}
 			if svc.Driver != DriverContainer {
 				d.errorAt(key, ep, "bind mount %q only applies to container services; a host process reads the path directly", str)
 				continue
@@ -654,11 +690,12 @@ func (d *decoder) decodeMounts(t *tbl, svc *Service, s *Spec, volumeOrder *[]str
 			d.errorAt(key, ep, "%q is not a mount; write %q", str, src+":<path>[:ro]")
 			continue
 		}
+		inContainer := svc.Driver == DriverContainer || svc.Driver == DriverCompose
 		switch {
-		case svc.Driver == DriverContainer && mount == "":
+		case inContainer && mount == "":
 			d.errorAt(key, ep, "volume %q needs the path it is mounted at inside the container: %q", src, src+":<path>")
 			continue
-		case svc.Driver == DriverContainer && !strings.HasPrefix(mount, "/"):
+		case inContainer && !strings.HasPrefix(mount, "/"):
 			d.errorAt(key, ep, "mount path %q for volume %q must be absolute inside the container", mount, src)
 			continue
 		case svc.Driver == DriverProcess && mount != "":

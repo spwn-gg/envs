@@ -563,14 +563,14 @@ func TestDiagnostics(t *testing.T) {
 		{name: "legacy compose service", src: "version = 1\n[services.db]\ncompose = \"db\"\n", key: "services.db.compose",
 			msg: `Compose services come from include = ["docker-compose.yml"] (PRD 010)`, line: 3, col: 1},
 		{name: "legacy compose table", src: "version = 1\n[compose]\nfiles = [\"docker-compose.yml\"]\n", key: "compose",
-			msg: `is now include = ["docker-compose.yml"] (Compose includes arrive with PRD 010)`, line: 2, col: 2},
+			msg: `is now include = ["docker-compose.yml"]`, line: 2, col: 2},
 		{name: "legacy extends", src: "version = 1\nextends = \"../spwn.base.toml\"\n", key: "extends", msg: "is now include", line: 2, col: 1},
 		{name: "legacy profiles table", src: "version = 1\n[services.worker]\nrun = \"x\"\n[profiles.light.services]\nworker = false\n",
 			key: "profiles.light", msg: `profile overlays were removed; put profiles = ["light"] on each service of the profile`, line: 4, col: 11},
 		{name: "legacy env_file vars", src: "version = 1\n[env_file]\nvars = { A = \"b\" }\ninclude_secrets = true\n", key: "env_file.vars",
 			msg: "is now environment", line: 3, col: 1, errors: 2},
 		{name: "legacy snapshot data", src: "version = 1\n[snapshots.s]\ndata = [\"x\"]\ninputs = [\"x\"]\n", key: "snapshots.s.data", msg: "is now volumes", line: 3, col: 1},
-		{name: "compose include", src: "version = 1\ninclude = [\"docker-compose.yml\"]\n", key: "include[0]", msg: "Compose includes arrive with PRD 010 (R4)", line: 2, col: 12},
+		{name: "missing compose include", src: "version = 1\ninclude = [\"docker-compose.yml\"]\n", key: "include[0]", msg: "no such file", line: 2, col: 12},
 
 		// FR-12, FR-13 of PRD 001
 		{name: "service disabled in base file", src: "version = 1\n[services]\nworker = false\n", key: "services.worker",

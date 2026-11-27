@@ -34,7 +34,7 @@ func (d *decoder) legacyTopLevel(top *tbl, raw map[string]any) {
 		}
 	}
 	if top.has("compose") {
-		d.errorf("compose", `is now include = ["docker-compose.yml"] (Compose includes arrive with PRD 010)`)
+		d.errorf("compose", `is now include = ["docker-compose.yml"]`)
 	}
 	top.legacy("extends", "is now include")
 	if v, ok := top.declare("profiles"); ok {

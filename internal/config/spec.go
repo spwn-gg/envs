@@ -23,8 +23,10 @@ type Spec struct {
 	Version int
 	// Name defaults to the base name of Root.
 	Name string
-	// Include lists the files merged before this one, as written.
-	Include []string
+	// Include lists the files merged before this one, as written. ComposeFiles are the Compose files among them,
+	// absolute, in order (PRD 010); their services are in Services with Driver compose.
+	Include      []string
+	ComposeFiles []string
 	// Shell is how run strings are executed, split into argv; default ["sh", "-c"].
 	Shell []string
 
@@ -52,6 +54,29 @@ type Spec struct {
 
 	// Origin maps a dotted key path (e.g. "services.api.healthcheck.http") to where it was set.
 	Origin map[string]Position
+}
+
+// Position returns where key was set, falling back to the nearest ancestor key that was, then to the file's first
+// line; it is how checks outside the parser report a spwn.toml file:line.
+func (s *Spec) Position(key string) Position {
+	for p := key; ; p = parentPath(p) {
+		if pos, ok := s.Origin[p]; ok {
+			return pos
+		}
+		if p == "" {
+			return Position{File: s.File, Line: 1, Column: 1}
+		}
+	}
+}
+
+// HasCompose reports whether the spec runs services of an included Compose file.
+func (s *Spec) HasCompose() bool {
+	for _, svc := range s.Services {
+		if svc.Driver == DriverCompose {
+			return true
+		}
+	}
+	return false
 }
 
 // ServiceNames returns the service names sorted, for deterministic iteration.
