@@ -23,6 +23,7 @@ const stateDirName = ".spwn"
 
 // worldContext is everything an env's templates, hooks and services can see. Secrets live only here, in memory.
 type worldContext struct {
+	e      *Engine
 	spec   *config.Spec
 	env    *registry.Env
 	caller Caller
@@ -41,7 +42,7 @@ type worldContext struct {
 
 // newWorldContext resolves the template context for env. Secrets are resolved from the caller's environment.
 func (e *Engine) newWorldContext(ctx context.Context, spec *config.Spec, env *registry.Env, caller Caller) (*worldContext, error) {
-	wc := &worldContext{spec: spec, env: env, caller: caller, vars: map[string]string{}, secrets: map[string]string{}}
+	wc := &worldContext{e: e, spec: spec, env: env, caller: caller, vars: map[string]string{}, secrets: map[string]string{}}
 	v := wc.vars
 	v["name"] = spec.Name
 	v["env.id"] = env.ID
@@ -98,6 +99,7 @@ func (e *Engine) newWorldContext(ctx context.Context, spec *config.Spec, env *re
 		port := strconv.Itoa(env.Ports[p.Name])
 		base = append(base, "SPWN_PORT_"+envName(p.Name)+"="+port, p.Env+"="+port)
 	}
+	base = append(base, e.urlEnv(spec, env)...)
 	fileVars, err := wc.envFileVars(wc.secretVars)
 	if err != nil {
 		return nil, err
@@ -157,8 +159,25 @@ func (wc *worldContext) buildInside() error {
 	}
 	wc.insideVars, wc.insideSecretVars = iv, isv
 
-	wc.insideBase = []string{"SPWN_ENV_ID=" + env.ID, "SPWN_ENV_SLUG=" + env.Slug, "SPWN_PARENT_ID=" + env.Parent}
+	wc.insideBase = append([]string{"SPWN_ENV_ID=" + env.ID, "SPWN_ENV_SLUG=" + env.Slug, "SPWN_PARENT_ID=" + env.Parent},
+		wc.e.urlEnv(spec, env)...)
 	return nil
+}
+
+// urlEnv is the automatic SPWN_URL_<ROUTE> variables: one preview URL per http port with a route, in port order,
+// when the proxy is on (PRD 016 FR-3). Every service, hook and the env file get the same list; an app that builds
+// absolute links for a browser (an OAuth callback, an email) needs the URL even from inside a container.
+func (e *Engine) urlEnv(spec *config.Spec, env *registry.Env) []string {
+	if !spec.Proxy.Enabled {
+		return nil
+	}
+	var out []string
+	for _, p := range spec.Ports {
+		if p.Route != "" {
+			out = append(out, "SPWN_URL_"+envName(p.Route)+"="+e.proxyURL(spec, p.Route, env.Slug))
+		}
+	}
+	return out
 }
 
 // insidePortEnv is a container's port variables: SPWN_PORT_<NAME> and the env name of each port the service itself

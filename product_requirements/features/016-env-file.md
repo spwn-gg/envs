@@ -57,11 +57,11 @@ out of `AGENT.md` prose instead of a file it can `source`. `context.json` is not
   `AGENT.md`.
 - **FR-3 Content.** The variables a `run` service receives from spwn (spec "Environment of a service"), in this
   order: `SPWN_ENV_ID`, `SPWN_ENV_SLUG`, `SPWN_PARENT_ID`, `SPWN_WORKTREE`; for each declared port, both
-  `SPWN_PORT_<NAME>` and the port's `env` name (`<NAME>_PORT` by default, `PGPORT` when set); then
-  `[env_file].environment` rendered with the same templates and precedence as PRD 002 (later wins, sorted by
-  key); then the secrets of FR-4. Not written: the caller's environment, a service's own `environment`,
-  `SPWN_CONTEXT` (hooks only; the file is for apps and shells), and preview URLs (they are in `AGENT.md`; see
-  Open questions).
+  `SPWN_PORT_<NAME>` and the port's `env` name (`<NAME>_PORT` by default, `PGPORT` when set); one
+  `SPWN_URL_<ROUTE>` per preview URL (http ports with a route, when the proxy is on), which services, hooks and
+  containers receive as an automatic variable too; then `[env_file].environment` rendered with the same templates
+  and precedence as PRD 002 (later wins, sorted by key); then the secrets of FR-4. Not written: the caller's
+  environment, a service's own `environment`, and `SPWN_CONTEXT` (hooks only; the file is for apps and shells).
 - **FR-4 Secrets.** Only the names in `[env_file].secrets` are written, with their resolved values. A template in
   `[env_file].environment` may reference only those secrets (already enforced by `spwn check`). When the list is
   non-empty, `up` fails before writing if the path is not ignored by git in that worktree (`git check-ignore`),
@@ -122,6 +122,7 @@ SPWN_PORT_API=48280
 PORT=48280
 SPWN_PORT_PG=48281
 PGPORT=48281
+SPWN_URL_API=http://api.sij3.localhost:8642
 DATABASE_URL="postgres://postgres:dev@127.0.0.1:48281/orders?sslmode=disable"
 ```
 
@@ -177,8 +178,8 @@ The same ports and URLs are in `.spwn/env` (dotenv): `source` it, or point your 
   file would not help it either. Revisit if a host runs `spwn mcp` outside the worktree.
 - **Writing into a file the user already maintains**, such as appending spwn's lines to an existing `.env`. FR-6
   refuses instead; `include_in` does that job for context files, not env files.
-- **Preview URLs, volume URLs and per-service hosts as automatic variables.** Repos that want them add them under
-  `[env_file].environment` with templates (`{{ proxy.api.url }}`, `{{ volumes.pgdata.url }}`). See Open questions.
+- **Volume URLs and per-service hosts as automatic variables.** Repos that want them add them under
+  `[env_file].environment` with templates (`{{ volumes.pgdata.url }}`, `{{ services.postgres.host }}`).
 - **`doctor` checks** for stale env files in worktrees whose env is gone (NFR-3 makes them harmless).
 - Windows paths and permissions (outside WSL is a v1 non-goal).
 
@@ -206,9 +207,10 @@ The same ports and URLs are in `.spwn/env` (dotenv): `source` it, or point your 
 
 ## Open questions / decisions
 
-- **Decision (2026-11-27, user):** PRD approved as drafted. Preview URLs stay template-only (no `SPWN_URL_<ROUTE>`
-  automatic variables) and `format` stays explicit (a `.json` path does not imply JSON); both can be revisited
-  without breaking a written file.
+- **Decision (2026-11-27, user):** PRD approved as drafted, then amended the same day: preview URLs are automatic
+  variables after all (`SPWN_URL_<ROUTE>`, one per http port with a route, proxy on), added to the same list every
+  service, hook and container receives so the file stays equal to a host process's view. `format` stays explicit
+  (a `.json` path does not imply JSON).
 - **Decision (2026-11-27):** dotenv values escape `$` and the backtick as well, and keep a newline literal inside
   the quotes instead of writing `\n`: sh does not expand `\n` in double quotes but does expand `$`, and dotenv
   libraries accept a quoted multi-line value. Docker `--env-file` was dropped from the rationale, since it reads

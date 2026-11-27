@@ -276,6 +276,7 @@ func TestUpServeStatusDown(t *testing.T) {
 		"SPWN_WORKTREE=" + root, "SPWN_PORT_WEB=" + strconv.Itoa(env.Ports["web"]),
 		"WEB_PORT=" + strconv.Itoa(env.Ports["web"]), "PG_PORT=" + strconv.Itoa(env.Ports["pg"]),
 		"SPWN_CONTEXT=" + filepath.Join(root, ".spwn", "context.json"),
+		"SPWN_URL_WEB=" + urls(spec, &env, e)["web"],
 		"API_URL=http://127.0.0.1:" + strconv.Itoa(env.Ports["web"]),
 	} {
 		if !strings.Contains(string(created), want+"\n") {

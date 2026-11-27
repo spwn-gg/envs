@@ -218,7 +218,7 @@
     </table>
 
     <h2 id="hooks">[[hooks.&lt;point&gt;]]</h2>
-    <p>Host-side hooks live at the top level, one array of tables per point, run in file order subject to <code>depends_on</code>. A command that must run inside a container is a <a href="#post-start"><code>post_start</code> or <code>pre_stop</code> entry</a> on that service instead. Hooks receive <code>SPWN_ENV_ID</code>, <code>SPWN_ENV_SLUG</code>, <code>SPWN_PARENT_ID</code>, <code>SPWN_PHASE</code>, <code>SPWN_WORKTREE</code>, one <code>SPWN_PORT_&lt;NAME&gt;</code> per named port, every variable from <code>[env_file]</code>, and <code>SPWN_CONTEXT</code>, the path to a JSON file with the full resolved context.</p>
+    <p>Host-side hooks live at the top level, one array of tables per point, run in file order subject to <code>depends_on</code>. A command that must run inside a container is a <a href="#post-start"><code>post_start</code> or <code>pre_stop</code> entry</a> on that service instead. Hooks receive <code>SPWN_ENV_ID</code>, <code>SPWN_ENV_SLUG</code>, <code>SPWN_PARENT_ID</code>, <code>SPWN_PHASE</code>, <code>SPWN_WORKTREE</code>, one <code>SPWN_PORT_&lt;NAME&gt;</code> per named port, one <code>SPWN_URL_&lt;ROUTE&gt;</code> per preview URL, every variable from <code>[env_file]</code>, and <code>SPWN_CONTEXT</code>, the path to a JSON file with the full resolved context.</p>
     <table>
       <thead><tr><th>Point</th><th>Runs</th><th>Typical use</th></tr></thead>
       <tbody>
@@ -291,7 +291,7 @@
     </table>
 
     <h2 id="env-file">[env_file]</h2>
-    <p>The environment of the worktree: host hooks, <code>run</code> services, the shell, tests and the agent see the same values. Containers do not, as in Compose (<a href="#environment-of-a-service">above</a>). The variables reach host processes and hooks today; the file itself at <code>.spwn/env</code>, which always includes <code>SPWN_ENV_ID</code>, <code>SPWN_ENV_SLUG</code> and one <code>SPWN_PORT_&lt;NAME&gt;</code> per named port, is written with R10.</p>
+    <p>The environment of the worktree: host hooks, <code>run</code> services, the shell, tests and the agent see the same values. Containers do not, as in Compose (<a href="#environment-of-a-service">above</a>). The file at <code>.spwn/env</code> (or <code>path</code>) is written at <code>ready</code> and always includes <code>SPWN_ENV_ID</code>, <code>SPWN_ENV_SLUG</code>, <code>SPWN_PARENT_ID</code>, <code>SPWN_WORKTREE</code>, both names of every port and one <code>SPWN_URL_&lt;ROUTE&gt;</code> per preview URL; <code>environment</code> entries follow and may override them. spwn never replaces a file it did not write, and with <code>secrets</code> listed the path must be gitignored.</p>
     <table>
       <thead><tr><th>Key</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead>
       <tbody>

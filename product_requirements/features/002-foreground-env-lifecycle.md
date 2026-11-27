@@ -82,7 +82,8 @@ running env to fork, and the benchmark (R15) needs `up` to be fast and repeatabl
   `.spwn/hooks/<point>.<name>.hash`, the hook is skipped and logged as skipped. The hash is written only after
   success.
 - **FR-14:** Every hook and service receives `SPWN_ENV_ID`, `SPWN_ENV_SLUG`, `SPWN_PARENT_ID` (empty here),
-  `SPWN_PHASE` (hooks only), `SPWN_WORKTREE`, `SPWN_PORT_<NAME>`, every `[env_file].vars` value, and
+  `SPWN_PHASE` (hooks only), `SPWN_WORKTREE`, `SPWN_PORT_<NAME>`, `SPWN_URL_<ROUTE>` (one per preview URL,
+  since PRD 016), every `[env_file].vars` value, and
   `SPWN_CONTEXT`: the path of `.spwn/context.json`, the resolved template context minus secrets.
 
 **Templates and secrets**
