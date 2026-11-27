@@ -36,7 +36,8 @@ type Session struct {
 
 	mu      sync.Mutex
 	env     *registry.Env
-	started []string // service names in start order
+	compose *composeState // the env's Compose project, once prepared (PRD 010)
+	started []string      // service names in start order
 	svcs    map[string]drivers.Service
 	// held services were stopped on purpose; their channel closes when they are started again.
 	held map[string]chan struct{}
@@ -66,12 +67,6 @@ func (s *Session) URLs() map[string]string { return urls(s.spec, s.env, s.e) }
 // CheckSupported reports the first spec feature this build cannot run, naming the requirement or milestone that
 // adds it (PRD 002 FR-22).
 func CheckSupported(spec *config.Spec) error {
-	for _, name := range spec.ServiceNames() {
-		switch spec.Services[name].Driver {
-		case config.DriverCompose:
-			return fmt.Errorf("services.%s: compose services %w (arrive with R4)", name, ErrUnsupported)
-		}
-	}
 	for _, name := range spec.VolumeNames() {
 		if spec.Volumes[name].Kind == config.VolumeSQLite {
 			return fmt.Errorf("volumes.%s: sqlite volumes %w (arrive with R18)", name, ErrUnsupported)
@@ -162,13 +157,24 @@ func (s *Session) run(ctx context.Context, caller Caller, lc lifecycle) error {
 }
 
 // checkRuntime fails before anything is allocated when the spec needs a container runtime and none answers
-// (PRD 006 FR-17).
+// (PRD 006 FR-17), or compose services and docker compose does not answer (PRD 010 NFR-3), or the Compose files
+// no longer load (FR-1).
 func (e *Engine) checkRuntime(ctx context.Context, spec *config.Spec, caller Caller) error {
 	if !hasContainers(spec) {
 		return nil
 	}
 	if err := e.containers.Available(ctx, caller.Environ); err != nil {
 		return fmt.Errorf("%w: %v", ErrNoRuntime, err)
+	}
+	if hasCompose(spec) {
+		if err := e.compose.Available(ctx, caller.Environ); err != nil {
+			return fmt.Errorf("%w: %v", ErrNoRuntime, err)
+		}
+		// spwn check read the Compose files with the spec; a file that does not load now is refused before anything
+		// is allocated. The env's own load, named for it, happens in prepareCompose.
+		if _, err := loadCompose(ctx, spec, caller, ""); err != nil {
+			return fmt.Errorf("%w: %v", ErrCompose, err)
+		}
 	}
 	return nil
 }
@@ -337,6 +343,9 @@ func (s *Session) bringUp(ctx context.Context, caller Caller, lc lifecycle) erro
 	s.wc = wc
 	if err := wc.writeContextFile(); err != nil {
 		return &StepError{Step: "allocate", Err: err}
+	}
+	if err := s.prepareCompose(ctx); err != nil {
+		return &StepError{Step: "compose", Err: err}
 	}
 
 	s.setState(ctx, registry.StateCreating)
@@ -612,6 +621,9 @@ func (s *Session) runProvisionHook(ctx context.Context, i int) error {
 
 // buildService renders a service into a driver service.
 func (s *Session) buildService(svc *config.Service) (drivers.Service, error) {
+	if isCompose(svc) {
+		return s.buildComposeService(svc)
+	}
 	if isContainer(svc) {
 		return s.buildContainerService(svc)
 	}

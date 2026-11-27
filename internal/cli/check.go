@@ -13,7 +13,14 @@ import (
 
 	"github.com/spwn-gg/envs/internal/api"
 	"github.com/spwn-gg/envs/internal/config"
+	"github.com/spwn-gg/envs/internal/drivers"
+	composedrv "github.com/spwn-gg/envs/internal/drivers/compose"
 )
+
+// composeChecker answers whether docker compose is available; the tests swap it for a fake.
+var composeChecker interface {
+	Available(ctx context.Context, env []string) error
+} = composedrv.New(drivers.DockerCLI{})
 
 // checkReport is the --json output of spwn check (PRD 001 FR-14).
 type checkReport struct {
@@ -57,9 +64,24 @@ func runCheck(ctx context.Context, args []string, asJSON bool, stdout, stderr io
 		return failCheck(stdout, stderr, asJSON, apiCode, code, msg)
 	}
 
-	_, diags, err := config.Load(ctx, path, config.LoadOptions{LocalOverrides: true})
+	spec, diags, err := config.Load(ctx, path, config.LoadOptions{LocalOverrides: true})
 	if err != nil {
 		return failCheck(stdout, stderr, asJSON, api.CodeInternal, ExitError, err.Error())
+	}
+	if spec != nil && spec.HasCompose() {
+		// The Compose project itself was checked with the file (PRD 010 FR-1, FR-2); what is left is whether
+		// docker compose answers (NFR-3).
+		if err := composeChecker.Available(ctx, os.Environ()); err != nil {
+			key := "include"
+			for i, inc := range spec.Include {
+				if ext := strings.ToLower(filepath.Ext(inc)); ext == ".yml" || ext == ".yaml" {
+					key = fmt.Sprintf("include[%d]", i)
+					break
+				}
+			}
+			diags = append(diags, config.Diagnostic{Severity: config.SeverityWarning, Key: key, Position: spec.Position(key),
+				Message: "spwn up will fail: " + err.Error()})
+		}
 	}
 	ok := !config.HasErrors(diags)
 

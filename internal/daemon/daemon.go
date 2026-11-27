@@ -21,6 +21,7 @@ import (
 	"github.com/spwn-gg/envs/internal/config"
 	"github.com/spwn-gg/envs/internal/doctor"
 	"github.com/spwn-gg/envs/internal/drivers"
+	composedrv "github.com/spwn-gg/envs/internal/drivers/compose"
 	"github.com/spwn-gg/envs/internal/drivers/container"
 	"github.com/spwn-gg/envs/internal/engine"
 	"github.com/spwn-gg/envs/internal/job"
@@ -503,7 +504,7 @@ func (d *daemon) jobFor(ctx context.Context, req api.Request) (job.Func, string,
 		if path == "" {
 			return nil, nil
 		}
-		spec, diags, err := config.Load(ctx, path, config.LoadOptions{Profiles: profiles, LocalOverrides: true})
+		spec, diags, err := config.Load(ctx, path, config.LoadOptions{Profiles: profiles, LocalOverrides: true, Environ: req.Environ})
 		if err != nil {
 			return nil, err
 		}
@@ -716,7 +717,8 @@ func (d *daemon) lookup(ctx context.Context, t api.Target) (*registry.Env, error
 // doctorOptions wires doctor to this daemon: its engine adopts and brings down, and it is the daemon that answers.
 func (d *daemon) doctorOptions(caller engine.Caller, log io.Writer) doctor.Options {
 	return doctor.Options{
-		Dirs: d.opts.Dirs, Store: d.store, Containers: container.New(runtimeOr(d.opts.Runtime)), CLIEnv: caller.Environ,
+		Dirs: d.opts.Dirs, Store: d.store, Containers: container.New(runtimeOr(d.opts.Runtime)),
+		Compose: composedrv.New(runtimeOr(d.opts.Runtime)), CLIEnv: caller.Environ,
 		Engine:      doctorEngine{eng: d.eng, caller: caller, log: log},
 		DaemonAlive: func(context.Context) bool { return true },
 		ProxyAddr:   "127.0.0.1:" + strconv.Itoa(d.opts.User.ProxyListen),
