@@ -3,3 +3,4 @@
 .spwn/
 spwn.local.toml
 dist/
+.wrangler/
