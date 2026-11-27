@@ -13,7 +13,7 @@ import (
 	"github.com/spwn-gg/envs/internal/config"
 	"github.com/spwn-gg/envs/internal/drivers/drivertest"
 	"github.com/spwn-gg/envs/internal/osproc"
-	"github.com/spwn-gg/envs/internal/ports"
+	"github.com/spwn-gg/envs/internal/ports/portstest"
 	"github.com/spwn-gg/envs/internal/registry"
 )
 
@@ -60,7 +60,7 @@ func (w *lockWorld) engine(self registry.Process) *Engine {
 		}
 	}
 	return New(Deps{
-		Store: registry.Open(w.state), PortRange: ports.Range{Low: 47000, High: 47999}, Self: self,
+		Store: registry.Open(w.state), PortRange: portstest.Reserve(w.t), Self: self,
 		DataRoot: filepath.Join(w.state, "data"), Runtime: drivertest.New(), Clock: w.clock, Daemon: true,
 		LoadSpec: func(_ context.Context, env *registry.Env) (*config.Spec, error) {
 			w.mu.Lock()

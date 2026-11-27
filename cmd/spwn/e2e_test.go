@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/spwn-gg/envs/internal/osproc"
+	"github.com/spwn-gg/envs/internal/ports/portstest"
 )
 
 // The test binary doubles as a service: with E2E_HELPER=serve it serves HTTP on $WEB_PORT.
@@ -93,7 +94,7 @@ func newE2E(t *testing.T) *e2e {
 	if err := os.MkdirAll(cfg, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cfg, "config.toml"), []byte("port_range = \"47000-47999\"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cfg, "config.toml"), []byte("port_range = \""+portstest.String(portstest.Reserve(t))+"\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	gitEnv := append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t",

@@ -25,7 +25,7 @@ import (
 	"github.com/spwn-gg/envs/internal/drivers/drivertest"
 	"github.com/spwn-gg/envs/internal/osproc"
 	"github.com/spwn-gg/envs/internal/paths"
-	"github.com/spwn-gg/envs/internal/ports"
+	"github.com/spwn-gg/envs/internal/ports/portstest"
 	"github.com/spwn-gg/envs/internal/registry"
 )
 
@@ -100,7 +100,7 @@ func newTestEngine(t *testing.T, stateDir string) *Engine {
 	}
 	return New(Deps{
 		Store:     registry.Open(stateDir),
-		PortRange: ports.Range{Low: 46000, High: 46999},
+		PortRange: portstest.Reserve(t),
 		Self:      self,
 		DataRoot:  filepath.Join(stateDir, "data"),
 		// Unit tests never reach a real container runtime (CLAUDE.md).
