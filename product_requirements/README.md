@@ -8,7 +8,6 @@ This folder defines **what** spwn should do. `CLAUDE.md` at the repo root covers
 |------|---------|-----------|
 | [`overview.md`](overview.md) | Summary, problem, goals and non-goals, users, key workflows, success metrics, roadmap, open decisions | Always, first |
 | [`requirements.md`](requirements.md) | Requirements backlog (R1–R28 with priorities), non-functional targets, architecture, implementation recommendations | Before any feature work |
-| [`strategy.md`](strategy.md) | Positioning, competitive analysis, packaging and pricing, risks, sources | Product and business decisions; not needed to implement features |
 | [`features/`](features/) | One PRD per feature (`NNN-short-name.md`), each covering one or more R-IDs | When building that feature |
 | [`features/_template.md`](features/_template.md) | Template for a new feature PRD. Copy it, don't edit it. | When drafting a feature |
 | [`spec/spwn-yaml-v1.md`](spec/spwn-yaml-v1.md) | The `spwn.yaml` v1 contract: schema, lifecycle, fork strategies, MCP tools, plus the decisions that amend the draft | Before touching config parsing (R1), drivers, data or MCP |

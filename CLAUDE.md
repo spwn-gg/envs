@@ -33,7 +33,7 @@ Every non-trivial change traces back to a PRD in `product_requirements/`.
    feature PRD in `product_requirements/features/` you're working on. If no feature PRD covers the request, say so
    and offer to draft one from `product_requirements/features/_template.md`, pulling its R-IDs from
    `requirements.md`, before writing code. Small fixes, refactors, and tooling changes don't need a PRD.
-   `strategy.md` is business context; you don't need it to implement features.
+   Business context (positioning, pricing, partners) is kept outside this repository; you don't need it to implement features.
 2. **Stay in scope.** Build what the PRD's requirements and acceptance criteria describe. If something is
    ambiguous, missing, or seems wrong, ask instead of guessing. Never quietly expand scope; anything under
    "Out of scope" stays out unless the user says otherwise.
