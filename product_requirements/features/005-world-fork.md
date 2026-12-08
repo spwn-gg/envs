@@ -3,7 +3,7 @@
 **Status:** Done
 **Priority:** P0
 **Owner:** Mark
-**Last updated:** 2026-11-08 (implemented; Postgres and bench-world runs unverified)
+**Last updated:** 2026-12-08 (bench-world rerun at full scale on the Compose-shaped schema; results below)
 **Requirements:** R6 (and the fork half of R9's semantics: a fork returns the new env's ports and URL)
 **Related:** [spec](../spec/spwn-yaml-v1.md) "Fork strategies", "Forking the worktree"; [design §4](../../design/001-architecture.md);
 depends on [003](003-data-entries.md) and [004](004-golden-snapshots-and-reset.md)
@@ -217,6 +217,16 @@ pgbench scale 140 (3.1 GB on disk), Redis, 1,000 uploads (98 MB), pgbench load o
 | `up` from the golden snapshot | 1.1 s to running |
 | Parent pause per fork, 4 forks | 225, 229, 235, 236 ms |
 | 4 forks, including each child's start | 23.0 s in total (about 2 s of it is each child's Postgres crash recovery) |
+
+Rerun 2026-12-08 on the Compose-shaped schema (PRD 014), same world and machine, macOS 14.5, Docker Desktop engine
+29.9.2, built from the branch at the time (`testdata/bench-world/bench.sh 4`):
+
+| Measure | Result |
+| --- | --- |
+| Golden build plus the first `up` | about 95 s of the 125.7 s wall clock, once per input change |
+| Parent pause per fork, 4 forks | 276, 272, 275, 270 ms |
+| 4 forks, including each child's start | 27.1 s in total |
+| Left behind after `down --remove-worktree` | nothing: `docker ps -a` empty, `spwn doctor` reports no problems |
 - **Decision (2026-11-10, user, after the resource review):** `agent.max_forks` and `limits.max_envs` are
   enforced under the registry lock, so concurrent forks cannot both take the last slot. `max_forks` counts live
   descendants (not stopped, failed or being destroyed) of the parent *and of each ancestor*, so a fork of a fork

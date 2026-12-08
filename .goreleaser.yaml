@@ -1,0 +1,61 @@
+# GoReleaser v2 configuration. `git tag v0.1.0 && git push --tags` runs .github/workflows/release.yml,
+# which builds these archives and attaches them to the GitHub release. Locally:
+#   go run github.com/goreleaser/goreleaser/v2@latest release --snapshot --clean
+version: 2
+
+project_name: spwn
+
+before:
+  hooks:
+    - go mod tidy
+    - go vet ./...
+    - go test ./...
+
+builds:
+  - id: spwn
+    main: ./cmd/spwn
+    binary: spwn
+    env: [CGO_ENABLED=0]
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X github.com/spwn-gg/envs/internal/cli.Version={{ .Version }}
+
+archives:
+  - id: tar
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files: [LICENSE, NOTICE, README.md]
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  use: github
+  sort: asc
+  groups:
+    - title: Features
+      regexp: '^feat'
+      order: 0
+    - title: Fixes
+      regexp: '^fix'
+      order: 1
+    - title: Other
+      order: 999
+  filters:
+    exclude: ['^docs', '^chore', '^test', 'Merge pull request']
+
+release:
+  github:
+    owner: spwn-gg
+    name: envs
+  draft: true
+  prerelease: auto
+  footer: |
+    Install with Go instead of a binary:
+
+        go install github.com/spwn-gg/envs/cmd/spwn@{{ .Tag }}
+
+    The host needs spwn, git and a container runtime; everything else comes from container images.

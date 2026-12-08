@@ -18,7 +18,7 @@ import (
 var verbs = []string{
 	"up", "down", "fork", "reset", "snapshot", "status", "logs", "list", "check",
 	"init", "doctor", "install", "mcp", "daemon", "worktree create", "worktree remove", "proxy",
-	"job list", "job attach", "job cancel", "lock", "unlock",
+	"job list", "job attach", "job cancel", "lock", "unlock", "version",
 }
 
 // TestMain points every XDG directory at a temporary one so no test here reads or writes the user's real spwn
@@ -63,7 +63,7 @@ func TestHelpListsAllVerbs(t *testing.T) {
 var implemented = map[string]bool{"check": true, "up": true, "down": true, "status": true, "list": true, "logs": true,
 	"fork": true, "snapshot": true, "reset": true, "doctor": true, "daemon": true, "proxy": true,
 	"job list": true, "job attach": true, "job cancel": true, "lock": true, "unlock": true, "mcp": true, "install": true,
-	"init": true}
+	"init": true, "version": true}
 
 func TestVerbsReturnNotImplemented(t *testing.T) {
 	for _, v := range verbs {

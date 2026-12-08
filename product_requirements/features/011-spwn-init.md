@@ -1,9 +1,9 @@
 # 011: spwn init
 
-**Status:** In progress
+**Status:** Done
 **Priority:** P0
 **Owner:** Mark
-**Last updated:** 2026-11-27
+**Last updated:** 2026-12-08 (every criterion verified against real Docker; status Done)
 **Requirements:** R13 (`spwn init` drafts a `spwn.yaml` from an existing Compose file)
 **Related:** [spec](../spec/spwn-yaml-v1.md) "Including Compose files", "Volumes, snapshots and forking"; [design §0,
 §9 `scaffold`, §10 decision 23](../../design/001-architecture.md); depends on [010](010-compose-driver.md) (the
@@ -104,11 +104,11 @@ The draft for the Go API fixture (`internal/scaffold/testdata/goapi.golden`) is 
       (`internal/cli`, `TestInitNeverOverwrites`).
 - [x] With no Compose file, the minimal draft passes `spwn check` (`TestDraftGolden/minimal`,
       `TestInitWithoutComposeFile`).
-- [ ] On a fixture Compose file shaped like the bench world (`testdata/compose-world/`: Postgres, Redis, a Go API),
+- [x] On a fixture Compose file shaped like the bench world (`testdata/compose-world/`: Postgres, Redis, a Go API),
       `spwn init && spwn up && spwn fork` works with no edits (integration_docker), and the fork's Postgres rows
       match the parent's. (`cmd/spwn TestDockerComposeWorldForks`; passed 2026-11-11 on the earlier schema with the
-      Compose driver of PRD 010, where the only edit the test makes is `fork: { worktree: shared }`; not rerun after
-      the port to the Compose-shaped schema.)
+      Compose driver of PRD 010, where the only edit the test makes is `fork: { worktree: shared }`, and again
+      2026-12-08 on the Compose-shaped schema against Docker Desktop engine 29.9.2 and Compose 5.6.1, `pause_ms` 140.)
 - [x] Running `init` twice on the same input with `--stdout` gives identical bytes (`TestInitStdoutIsDeterministic`;
       `TestDraftGolden` also compares two runs).
 - [x] `init` makes no network call and does not need Docker running (`TestDraftGolden` runs with an empty `PATH`;

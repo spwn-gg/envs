@@ -216,6 +216,7 @@ td:first-child code { font-weight: 500; }
 .term .cursor { display: inline-block; width: 8px; height: 1.1em; background: var(--term-ink); vertical-align: text-bottom; animation: blink 1.1s steps(1) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .term .cursor { animation: none; } }
+.term-note { margin: 14px 2px 0; font-size: 13px; line-height: 1.55; color: var(--ink-2); }
 
 section.band { padding: clamp(48px, 7vw, 96px) 0; border-top: 1px solid var(--rule); }
 section.band > .wrap > h2 { margin-bottom: 18px; max-width: 22em; }

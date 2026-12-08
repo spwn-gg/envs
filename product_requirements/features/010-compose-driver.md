@@ -1,9 +1,9 @@
 # 010: Compose driver
 
-**Status:** In progress
+**Status:** Done
 **Priority:** P0
 **Owner:** Mark
-**Last updated:** 2026-11-27
+**Last updated:** 2026-12-08 (every criterion verified against real Docker; status Done)
 **Requirements:** R4 (Compose override driver via compose-go: per-env project, port remap, volume swap); NFR "never
 edit a user's Compose files"
 **Related:** [spec](../spec/spwn-yaml-v1.md) "Including Compose files", "Driver-specific keys"; [design §5, §9
@@ -171,20 +171,24 @@ open until the Docker run is repeated.
       selection, readiness runs inside the container, the secret reaches the compose CLI's environment and nothing
       under `.spwn/` or argv; `down` runs `compose down --volumes --remove-orphans` and sweeps networks and volumes
       by label; doctor then reports nothing. (`engine.TestComposeUp`, `engine.TestComposeProfilesPassed`)
-- [ ] Two envs from one Compose file (two worktrees) run side by side with different projects, host ports and
+- [x] Two envs from one Compose file (two worktrees) run side by side with different projects, host ports and
       data; `docker ps` shows only 127.0.0.1 bindings (integration_docker, `cmd/spwn TestDockerComposeWorldForks`;
-      passed 2026-11-11 on the earlier schema, not rerun after the port).
-- [ ] Fork of a Compose env with a Postgres volume gives a child whose rows match the parent's at the pause, with
+      passed 2026-11-11 on the earlier schema and again 2026-12-08 on the Compose-shaped schema, Docker Desktop
+      engine 29.9.2, Compose 5.6.1).
+- [x] Fork of a Compose env with a Postgres volume gives a child whose rows match the parent's at the pause, with
       the parent paused once (integration_docker, same oracle as PRD 006; `TestDockerComposeWorldForks`, passed
-      2026-11-11 on the earlier schema with `pause_ms` 111 and 113; not rerun after the port. The checkpoint, sync,
+      2026-11-11 on the earlier schema with `pause_ms` 111 and 113, and again 2026-12-08 on the Compose-shaped
+      schema with `pause_ms` 140, Docker Desktop engine 29.9.2, Compose 5.6.1. The checkpoint, sync,
       pause, unpause order is checked against the fake by `engine.TestComposePostStartAndCheckpoint`.)
 - [x] `down` removes the project's containers, networks and project-scoped volumes and keeps an `external`
       volume; `doctor` then reports nothing. (`engine.TestComposeUp`, `engine.TestComposeLeftoverRemovedByLabel`
       against the fake; an external volume is never labelled, `compose.TestOverrideMergesAsCompose`, so neither
       `compose down` nor the label sweep touches it.)
-- [ ] Kill -9 of the daemon during a Compose `up`, then `doctor --fix --yes`, leaves no labelled container,
+- [x] Kill -9 of the daemon during a Compose `up`, then `doctor --fix --yes`, leaves no labelled container,
       network or volume (extends PRD 009's crash table). (`cmd/spwn TestDockerKill9ComposeUpThenDoctorFix`,
-      integration_docker; passed 2026-11-12 on the earlier schema, not rerun after the port.)
+      integration_docker; passed 2026-11-12 on the earlier schema and again 2026-12-08 on the Compose-shaped schema:
+      `record_kept` adopted the orphan env, `record_lost` removed 3 containers, the network, the volume and the data
+      root, and both ended with "no problems".)
 - [x] The Compose files and `.env` are byte-identical after up, fork, reset and down. (`engine.TestComposeFilesReadOnly`)
 - [x] A secret declared for a Compose service reaches the container's environment and appears nowhere under
       `.spwn/` or the state directory. (`engine.TestComposeUp`: the value is in the compose CLI's environment and in

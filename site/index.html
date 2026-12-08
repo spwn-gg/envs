@@ -63,6 +63,7 @@
 <span class="p">$</span> spwn reset
 <span class="ok">reset</span> <span class="child">k7mq</span> to seeded@3f9a1c <span class="cursor"></span></pre>
       </div>
+      <p class="term-note">Sample output; the pause is measured and printed on every fork. Measured 2026-12-08 on an M3 Pro MacBook with Docker Desktop (<code>clonefile</code> on APFS): four forks of the bench world, a 3 GB Postgres under pgbench load plus Redis and 1,000 uploaded files, paused the parent 270 to 276 ms each and took 27 s in total including each child's start. On ZFS or btrfs the fork is a snapshot and nothing pauses.</p>
     </section>
   </div>
 
@@ -103,7 +104,7 @@
     <span class="k">inputs</span>: [<span class="s">"db/**"</span>]</code></pre>
         </figure>
       </div>
-      <p class="intro compare-note">Per env, <code>db</code> listens on a port from the env's block instead of 5432, <code>pgdata</code> is a copy-on-write clone of the golden snapshot, and <code>http://db.&lt;slug&gt;.localhost</code> points at this env alone. Services you write in <code>spwn.yaml</code> use the same names Compose does: <code>services</code>, <code>image</code>, <code>ports</code>, <code>volumes</code>, <code>environment</code>, <code>healthcheck</code>, <code>depends_on</code>, <code>profiles</code>. The Compose-shaped file is here today; the Compose driver that reads <code>include</code>d files is on the P0 roadmap.</p>
+      <p class="intro compare-note">Per env, <code>db</code> listens on a port from the env's block instead of 5432, <code>pgdata</code> is a copy-on-write clone of the golden snapshot, and <code>http://db.&lt;slug&gt;.localhost</code> points at this env alone. Services you write in <code>spwn.yaml</code> use the same names Compose does: <code>services</code>, <code>image</code>, <code>ports</code>, <code>volumes</code>, <code>environment</code>, <code>healthcheck</code>, <code>depends_on</code>, <code>profiles</code>. The Compose-shaped file, the Compose driver that reads <code>include</code>d files and <code>spwn init</code> are in; the <a href="docs/status.html">status page</a> says what each has been verified against so far.</p>
     </div>
   </section>
 
@@ -182,7 +183,7 @@
         <li>
           <div>
             <h3>Describe the world once</h3>
-            <p>Declare each service the way you would in Compose: a host process or a container image, with its ports, the volumes it owns, its health check and the commands to run inside it. Host hooks install dependencies and run migrations. <code>spwn check</code> reports mistakes with file and line. Or <code>include</code> your Compose file as it is, or let <code>spwn init</code> draft the <code>spwn.yaml</code> from it (both on the P0 roadmap).</p>
+            <p>Declare each service the way you would in Compose: a host process or a container image, with its ports, the volumes it owns, its health check and the commands to run inside it. Host hooks install dependencies and run migrations. <code>spwn check</code> reports mistakes with file and line. Or <code>include</code> your Compose file as it is, or let <code>spwn init</code> draft the <code>spwn.yaml</code> from it.</p>
           </div>
         </li>
         <li>
