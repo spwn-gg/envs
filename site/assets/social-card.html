@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>spwn social preview card (1280×640)</title>
+<!-- Source for the GitHub social preview and og:image. Render with:
+     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --disable-gpu \
+       --hide-scrollbars --window-size=1280,640 --virtual-time-budget=8000 \
+       --screenshot=site/assets/social-card.png file://$PWD/site/assets/social-card.html -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #10181f; --bg-2: #0a1016; --ink: #e6ecf2; --ink-2: #aab6c2; --ink-3: #7f8d99;
+    --rule: #2a3745; --parent: #3fbfb5; --child: #f0a63a;
+    --display: "Bricolage Grotesque", "Avenir Next", "Helvetica Neue", sans-serif;
+    --sans: "IBM Plex Sans", "Helvetica Neue", Arial, sans-serif;
+    --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 1280px; height: 640px; overflow: hidden; }
+  body {
+    background: var(--bg) radial-gradient(900px 520px at 85% 110%, #16242e 0%, transparent 70%);
+    color: var(--ink); font-family: var(--sans); -webkit-font-smoothing: antialiased;
+  }
+  .card { position: relative; width: 1280px; height: 640px; padding: 64px 72px; display: grid; grid-template-columns: 590px 1fr; gap: 48px; align-items: center; }
+  .brand { display: flex; align-items: center; gap: 16px; margin-bottom: 36px; }
+  .brand svg { width: 52px; height: 52px; }
+  .brand .name { font-family: var(--display); font-weight: 600; font-size: 34px; letter-spacing: -0.01em; }
+  h1 { font-family: var(--display); font-weight: 600; font-size: 56px; line-height: 1.04; letter-spacing: -0.025em; margin: 0 0 26px; text-wrap: balance; }
+  h1 .fork { color: var(--parent); }
+  h1 .reset { color: var(--child); }
+  p.lede { font-size: 22px; line-height: 1.45; color: var(--ink-2); margin: 0 0 34px; max-width: 30em; }
+  .url { font-family: var(--mono); font-size: 20px; color: var(--ink-3); }
+  .url b { color: var(--ink); font-weight: 500; }
+
+  .term { background: var(--bg-2); border: 1px solid var(--rule); border-radius: 12px; font-family: var(--mono); font-size: 15.5px; line-height: 1.65; box-shadow: 0 40px 80px -40px rgba(0,0,0,0.8); overflow: hidden; }
+  .term-bar { display: flex; gap: 7px; padding: 14px 16px; border-bottom: 1px solid var(--rule); }
+  .term-bar span { width: 11px; height: 11px; border-radius: 50%; background: #2a3744; }
+  .term pre { margin: 0; padding: 20px 24px 24px; color: #dbe4ec; }
+  .term .dim { color: var(--ink-3); }
+  .term .parent { color: var(--parent); }
+  .term .child { color: var(--child); }
+  .term .p { color: var(--ink-3); }
+</style>
+</head>
+<body>
+<div class="card">
+  <div>
+    <div class="brand">
+      <svg viewBox="0 0 26 26" aria-hidden="true"><rect width="26" height="26" rx="6" fill="#1c2733"/><path d="M4 13h7" stroke="#3fbfb5" stroke-width="2.6" stroke-linecap="round" fill="none"/><path d="M11 13c4 0 4-6 8-6h3" stroke="#3fbfb5" stroke-width="2.6" stroke-linecap="round" fill="none"/><path d="M11 13c4 0 4 6 8 6h3" stroke="#f0a63a" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg>
+      <span class="name">spwn</span>
+    </div>
+    <h1>Per-worktree environments that <span class="fork">fork</span> and <span class="reset">reset</span>.</h1>
+    <p class="lede">Every coding agent gets its own running stack: services, database, files, ports and URL. Fork it in seconds while it runs. Reset it when the agent breaks it.</p>
+    <div class="url"><b>env.spwn.gg</b> &nbsp;·&nbsp; github.com/spwn-gg/envs</div>
+  </div>
+  <div class="term">
+    <div class="term-bar"><span></span><span></span><span></span></div>
+<pre><span class="p">$</span> spwn fork --name try-migration
+forked <span class="child">k7mq</span> from <span class="parent">abcd</span>
+  worktree  ../orders-k7mq   spwn/k7mq
+  pgdata    copy-on-write    <span class="child">pause 140 ms</span>
+  api       :41010   http://api.<span class="child">k7mq</span>.localhost
+  postgres  :41011   redis  :41012
+
+<span class="p">$</span> go run ./cmd/migrate up
+0042 drop column orders.legacy_ref
+
+<span class="p">$</span> spwn reset
+reset <span class="child">k7mq</span> to seeded@3f9a1c</pre>
+  </div>
+</div>
+</body>
+</html>
