@@ -33,19 +33,9 @@ checksum:
   name_template: checksums.txt
 
 changelog:
-  use: github
-  sort: asc
-  groups:
-    - title: Features
-      regexp: '^feat'
-      order: 0
-    - title: Fixes
-      regexp: '^fix'
-      order: 1
-    - title: Other
-      order: 999
-  filters:
-    exclude: ['^docs', '^chore', '^test', 'Merge pull request']
+  # GitHub's own release notes: grouped by pull request, author by login, no commit emails. The first
+  # tag had no previous one to diff against, so its notes were written by hand.
+  use: github-native
 
 release:
   github:
