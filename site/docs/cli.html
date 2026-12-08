@@ -106,8 +106,9 @@
         <tr><td><code>spwn mcp</code></td><td>Serve the env-scoped MCP server on stdio. Hosts start it from <code>.mcp.json</code>. <code>--enable-destroy</code> is reserved for <code>env_destroy</code>, which is not built yet, so the flag lists nothing today.</td><td><code>--enable-destroy</code></td></tr>
         <tr><td><code>spwn daemon</code></td><td>Run, stop or inspect the per-user daemon. It is started on demand by any verb that needs it, so you rarely call this.</td><td></td></tr>
         <tr><td><code>spwn job list|attach|cancel</code></td><td>List recent jobs, follow a job's progress, or cancel one.</td><td></td></tr>
-        <tr><td><code>spwn worktree create|remove</code></td><td>The Claude Code hook entry points: create a worktree under the worktree root and bring its env up, printing the path; or bring an env down and remove its worktree. Listed but not implemented yet (R11); <code>spwn install</code> leaves the worktree hooks out until they are.</td><td><code>--no-wait</code></td></tr>
+        <tr><td><code>spwn worktree create|remove</code></td><td>Not built yet (they exit with "not implemented"). The Claude Code hook entry points: create a worktree under the worktree root and bring its env up, printing the path; or bring an env down and remove its worktree. Listed but not implemented yet (R11); <code>spwn install</code> leaves the worktree hooks out until they are.</td><td><code>--no-wait</code></td></tr>
         <tr><td><code>spwn proxy</code></td><td>Manage the <code>*.localhost</code> reverse proxy. It listens on 8642 by default; binding port 80 is planned.</td><td></td></tr>
+        <tr><td><code>spwn version</code></td><td>Print the version, commit, Go toolchain and platform. Release binaries carry the tag; a <code>go install</code> build reports the module version Go recorded.</td><td><code>--json</code></td></tr>
       </tbody>
     </table>
 

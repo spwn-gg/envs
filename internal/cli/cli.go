@@ -66,11 +66,12 @@ func commands() []command {
 			{name: "attach", summary: "Follow a job's progress"},
 			{name: "cancel", summary: "Cancel a job"},
 		}},
-		{name: "worktree", summary: "Claude Code worktree hook entry points", subs: []subcommand{
-			{name: "create", summary: "Create a worktree and bring its env up"},
-			{name: "remove", summary: "Bring an env down and remove its worktree"},
+		{name: "worktree", summary: "Claude Code worktree hook entry points (not built yet)", subs: []subcommand{
+			{name: "create", summary: "Create a worktree and bring its env up (not built yet)"},
+			{name: "remove", summary: "Bring an env down and remove its worktree (not built yet)"},
 		}},
 		{name: "proxy", summary: "Manage the *.localhost reverse proxy"},
+		{name: "version", summary: "Print the spwn version"},
 	}
 }
 
@@ -147,6 +148,8 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	switch verb {
 	case "check":
 		return runCheck(ctx, fs.Args(), asJSON, stdout, stderr)
+	case "version":
+		return runVersion(asJSON, stdout, stderr)
 	}
 	return notImplemented(stdout, stderr, asJSON, verb)
 }

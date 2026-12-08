@@ -66,6 +66,12 @@ $ spwn reset
 reset k7mq to seeded@3f9a1c
 ```
 
+Sample output for an imagined repo; the pause is measured and printed on every fork. Measured on 2026-12-08 on an
+M3 Pro MacBook with Docker Desktop, where the clone is `clonefile` on APFS: four forks of `testdata/bench-world`
+(a 3 GB Postgres under pgbench load, Redis and 1,000 uploaded files) paused the parent 270 to 276 ms each and took
+27 s in total including each child's start; a Compose-defined Postgres forked with a 140 ms pause. On ZFS or btrfs
+the fork is a snapshot and nothing pauses. `testdata/bench-world/bench.sh` prints the numbers for your own machine.
+
 ## One file
 
 A Go API with Postgres and Redis. New environments fork a seeded Postgres, Redis starts cold, and the agent
@@ -119,6 +125,9 @@ on 3000 or 5432 by accident.
 go install github.com/spwn-gg/envs/cmd/spwn@latest
 ```
 
+Or take a prebuilt binary for macOS or Linux from the [releases page](https://github.com/spwn-gg/envs/releases)
+and put it on your `PATH`. `spwn version` says which build you have.
+
 The host needs spwn, git and a container runtime. Databases, caches and their client tools come from
 container images; nothing else is installed on the machine.
 
@@ -129,6 +138,7 @@ spwn fork           # fork the running world into a child env
 spwn reset          # return the env's data to its base snapshot
 spwn down           # stop the env, free the ports, remove the volumes
 spwn install        # wire spwn into Claude Code, Herdr or Cursor
+spwn version        # print the version, Go toolchain and platform
 spwn --help         # every verb
 ```
 
