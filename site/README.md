@@ -14,9 +14,9 @@ python3 -m http.server 8787 -d site
 
 ## Deploy
 
-The site lives at <https://env.spwn.gg>, served by the Cloudflare Worker `spwn-env-site` as static assets.
+The site lives at <https://envs.spwn.gg>, served by the Cloudflare Worker `spwn-env-site` as static assets.
 `wrangler.jsonc` in this directory is the whole configuration: it uploads this directory (minus the files in
-`.assetsignore`) and binds the custom domain `env.spwn.gg`, which also creates the DNS record in the `spwn.gg`
+`.assetsignore`) and binds the custom domain `envs.spwn.gg` (and the old `env.spwn.gg`, kept so existing links work), which also creates the DNS record in the `spwn.gg`
 zone on the first deploy. Nothing is installed on the host; `npx` fetches wrangler on demand.
 
 Deploy by hand from the repo root (prints the account it will use first with `npx wrangler whoami`):
