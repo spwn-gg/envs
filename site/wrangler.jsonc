@@ -1,6 +1,6 @@
-// Cloudflare Worker that serves this directory as static assets at https://env.spwn.gg.
+// Cloudflare Worker that serves this directory as static assets at https://envs.spwn.gg.
 // Deploy from the repo root:  npx wrangler deploy --config site/wrangler.jsonc
-// The custom_domain route creates the env.spwn.gg DNS record in the spwn.gg zone on first deploy.
+// Each custom_domain route creates its DNS record in the spwn.gg zone on first deploy.
 {
   "$schema": "https://unpkg.com/wrangler@4/config-schema.json",
   "name": "spwn-env-site",
@@ -11,6 +11,8 @@
     "html_handling": "auto-trailing-slash"
   },
   "routes": [
+    { "pattern": "envs.spwn.gg", "custom_domain": true },
+    // The old address, kept so existing links still work.
     { "pattern": "env.spwn.gg", "custom_domain": true }
   ]
 }

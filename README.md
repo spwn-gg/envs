@@ -6,8 +6,8 @@ spwn gives every coding agent its own running copy of your stack: services, data
 browser URL. The world is described once in a committed `spwn.yaml`, shaped like Docker Compose. Any
 environment can be forked in seconds while it runs, and reset to a known state when the agent breaks it.
 
-- Website and docs: <https://env.spwn.gg>
-- `spwn.yaml` reference: <https://env.spwn.gg/docs/spwn-yaml.html>
+- Website and docs: <https://envs.spwn.gg>
+- `spwn.yaml` reference: <https://envs.spwn.gg/docs/spwn-yaml.html>
 - What we are building: [`product_requirements/`](product_requirements/README.md)
 - How it is built: [`design/001-architecture.md`](design/001-architecture.md)
 

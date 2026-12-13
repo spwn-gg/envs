@@ -1,6 +1,6 @@
 name: site
 
-# Deploys site/ to the spwn-env-site Worker (https://env.spwn.gg) when the site changes on main.
+# Deploys site/ to the spwn-env-site Worker (https://envs.spwn.gg) when the site changes on main.
 # Needs two repository secrets: CLOUDFLARE_API_TOKEN (Workers Scripts: Edit, Workers Routes: Edit,
 # DNS: Edit on the spwn.gg zone) and CLOUDFLARE_ACCOUNT_ID.
 
